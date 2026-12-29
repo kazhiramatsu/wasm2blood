@@ -165,7 +165,7 @@ fn record(tools: &Tools, out: &Path, results: &measure::Results) -> Result<(Stri
     let verdict = kpi::judge(results, &|id| rows[..at].last().and_then(|r| r.get(id)));
     history::write(&path, &rows)?;
 
-    let report = format!("# KPI（{commit}）\n\n{}\n## 内訳\n\n{}\n## 測り方\n\n{}", verdict.markdown, kpi::details(results), kpi::definitions());
+    let report = format!("# KPIs ({commit})\n\n{}\n## Details\n\n{}\n## How it is measured\n\n{}", verdict.markdown, kpi::details(results), kpi::definitions());
     if at + 1 == rows.len() {
         write_results(&out.join("results.tsv"), results)?;
         fs::write(out.join("KPI.md"), &report)?;

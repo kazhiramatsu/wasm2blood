@@ -71,245 +71,245 @@ const MEMORY: f64 = 0.06;
 pub const KPIS: [Kpi; 36] = [
     Kpi {
         id: "correct",
-        title: "結果の不一致",
+        title: "Wrong results",
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "全ワークロードの答えがwasm2go、各アロケータと一致しない回数。heap_stressが見つけた破損も含む",
+        how: "How often the answer of any workload differs from wasm2go or between allocators, plus the corruption that heap_stress finds",
         value: |r| get(r, "mismatches"),
     },
     Kpi {
         id: "run.time.worst",
-        title: "実行時間 対wasm2go（最悪）",
+        title: "Run time vs wasm2go (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: TIME,
-        how: "8ワークロードの時間比のうち最も悪い値",
+        how: "Worst time ratio among the 8 workloads",
         value: |r| worst(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "run.memory.worst",
-        title: "実行時ピークメモリ 対wasm2go（最悪）",
+        title: "Peak memory at run time vs wasm2go (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: MEMORY,
-        how: "同じワークロードを走らせたプロセスの最大RSSの比。最も悪い値",
+        how: "Worst ratio of the maximum RSS of processes that run the same workload",
         value: |r| worst(r, "run", GO, &WORKLOADS, "peak_mb"),
     },
     Kpi {
         id: "convert.time.worst",
-        title: "変換時間 対wasm2go（最悪）",
+        title: "Translation time vs wasm2go (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: 0.5,
-        how: "zstd、cJSON、SQLiteの変換時間の比。最も悪い値",
+        how: "Worst ratio of the time to translate zstd, cJSON and SQLite",
         value: |r| worst(r, "convert", GO, &CONVERTED, "ms"),
     },
     Kpi {
         id: "convert.memory.worst",
-        title: "変換ピークメモリ 対wasm2go（最悪）",
+        title: "Peak memory of translation vs wasm2go (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "同じ変換の最大RSSの比。最も悪い値",
+        how: "Worst ratio of the maximum RSS during the same translations",
         value: |r| worst(r, "convert", GO, &CONVERTED, "peak_mb"),
     },
     Kpi {
         id: "whole.time",
-        title: "変換＋ビルド時間 対wasm2go",
+        title: "Translate + build time vs wasm2go",
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の4割ほどを使う",
+        how: "Ratio of the time until a small program that uses zstd is finished, starting with empty caches. Blood needs about 40% of this even for an empty program",
         value: |r| ratio(r, "whole", GO, "zstd", "ms"),
     },
     Kpi {
         id: "whole.memory",
-        title: "変換＋ビルドのピークメモリ 対wasm2go",
+        title: "Peak memory of translate + build vs wasm2go",
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "上の手順の最大RSSの比。Bloodは、まっさらな環境では中身のないプログラムだけで約240MBを使う",
+        how: "Ratio of the maximum RSS of the steps above. On a clean machine, Blood needs about 240 MB for an empty program alone",
         value: |r| ratio(r, "whole", GO, "zstd", "peak_mb"),
     },
     Kpi {
         id: "heap.leak",
-        title: "繰り返しで増えるメモリ",
+        title: "Memory growth over repetitions",
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "JSON処理の2回目と12回目の線形メモリの差（ページ）",
+        how: "Difference in linear memory between the 2nd and the 12th round of JSON processing (pages)",
         value: |r| Some(get(r, "heap.json.12.pages")? - get(r, "heap.json.2.pages")?),
     },
     Kpi {
         id: "run.time.mean",
-        title: "実行時間 対wasm2go（平均）",
+        title: "Run time vs wasm2go (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: TIME,
-        how: "8ワークロードの時間比の幾何平均",
+        how: "Geometric mean of the time ratios of the 8 workloads",
         value: |r| mean(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "run.memory.mean",
-        title: "実行時ピークメモリ 対wasm2go（平均）",
+        title: "Peak memory at run time vs wasm2go (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.70),
         noise: MEMORY,
-        how: "最大RSSの比の幾何平均",
+        how: "Geometric mean of the ratios of maximum RSS",
         value: |r| mean(r, "run", GO, &WORKLOADS, "peak_mb"),
     },
     Kpi {
         id: "run.count.worst",
-        title: "命令数 対wasm2go（最悪）",
+        title: "Instructions vs wasm2go (worst)",
         kind: Kind::Goal,
         limit: Limit::AtMost(1.0),
         noise: COUNT,
-        how: "同じWASM関数を同じ入力で呼び、CPUが実行した命令の数の比。最も悪い値",
+        how: "Worst ratio of CPU instructions executed when the same Wasm function is called with the same input",
         value: |r| worst(r, "run", GO, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "run.count.mean",
-        title: "命令数 対wasm2go（平均）",
+        title: "Instructions vs wasm2go (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: COUNT,
-        how: "命令数の比の幾何平均",
+        how: "Geometric mean of the instruction ratios",
         value: |r| mean(r, "run", GO, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "goasm.time.worst",
-        title: "実行時間 対wasm2go標準（最悪）",
+        title: "Run time vs wasm2go default (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: TIME,
-        how: "`-pure`を付けないwasm2goとの比。変換中にGoコンパイラの出力をアセンブリとして書き出すモード",
+        how: "Ratio to wasm2go without `-pure`, the mode that writes the output of the Go compiler as assembly during translation",
         value: |r| worst(r, "run", GOASM, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "goasm.memory.worst",
-        title: "実行時ピークメモリ 対wasm2go標準（最悪）",
+        title: "Peak memory at run time vs wasm2go default (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: MEMORY,
-        how: "最大RSSの比のうち最も悪い値",
+        how: "Worst ratio of maximum RSS",
         value: |r| worst(r, "run", GOASM, &WORKLOADS, "peak_mb"),
     },
     Kpi {
         id: "goasm.convert.time.worst",
-        title: "変換時間 対wasm2go標準（最悪）",
+        title: "Translation time vs wasm2go default (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: 0.5,
-        how: "zstd、cJSON、SQLiteの変換時間の比。wasm2goが呼ぶGoコンパイラの時間を含む。最も悪い値",
+        how: "Worst ratio of the time to translate zstd, cJSON and SQLite, including the Go compiler that wasm2go calls",
         value: |r| worst(r, "convert", GOASM, &CONVERTED, "ms"),
     },
     Kpi {
         id: "goasm.convert.memory.worst",
-        title: "変換ピークメモリ 対wasm2go標準（最悪）",
+        title: "Peak memory of translation vs wasm2go default (worst)",
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "同じ変換の最大RSSの比。最も悪い値",
+        how: "Worst ratio of the maximum RSS during the same translations",
         value: |r| worst(r, "convert", GOASM, &CONVERTED, "peak_mb"),
     },
     Kpi {
         id: "goasm.whole.time",
-        title: "変換＋ビルド時間 対wasm2go標準",
+        title: "Translate + build time vs wasm2go default",
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "`whole.time`と同じ手順を標準モードで行った場合との比",
+        how: "Ratio to the steps of `whole.time` in the default mode",
         value: |r| ratio(r, "whole", GOASM, "zstd", "ms"),
     },
     Kpi {
         id: "goasm.whole.memory",
-        title: "変換＋ビルドのピークメモリ 対wasm2go標準",
+        title: "Peak memory of translate + build vs wasm2go default",
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "上の手順の最大RSSの比",
+        how: "Ratio of the maximum RSS of the steps above",
         value: |r| ratio(r, "whole", GOASM, "zstd", "peak_mb"),
     },
     Kpi {
         id: "goasm.time.mean",
-        title: "実行時間 対wasm2go標準（平均）",
+        title: "Run time vs wasm2go default (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: TIME,
-        how: "8ワークロードの時間比の幾何平均",
+        how: "Geometric mean of the time ratios of the 8 workloads",
         value: |r| mean(r, "run", GOASM, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "goasm.count.mean",
-        title: "命令数 対wasm2go標準（平均）",
+        title: "Instructions vs wasm2go default (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: COUNT,
-        how: "命令数の比の幾何平均",
+        how: "Geometric mean of the instruction ratios",
         value: |r| mean(r, "run", GOASM, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "wavm.time.mean",
-        title: "実行時間 対WAVM（平均）",
+        title: "Run time vs WAVM (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "WAVMで同じWASMを実行した時間との比の幾何平均。WAVMは事前にコンパイルし、実行だけを測る",
+        how: "Geometric mean of the ratios to the time that WAVM needs for the same Wasm. WAVM compiles ahead of time, and only execution is measured",
         value: |r| mean(r, "run", WAVM, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "wavm.time.worst",
-        title: "実行時間 対WAVM（最悪）",
+        title: "Run time vs WAVM (worst)",
         kind: Kind::Goal,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "8ワークロードの時間比のうち最も悪い値",
+        how: "Worst time ratio among the 8 workloads",
         value: |r| worst(r, "run", WAVM, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "wavm.count.mean",
-        title: "命令数 対WAVM（平均）",
+        title: "Instructions vs WAVM (mean)",
         kind: Kind::Goal,
         limit: Limit::AtMost(1.0),
         noise: COUNT,
-        how: "同じ処理の命令数の比の幾何平均",
+        how: "Geometric mean of the instruction ratios for the same work",
         value: |r| mean(r, "run", WAVM, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "native.time.mean",
-        title: "実行時間 対ネイティブ（平均）",
+        title: "Run time vs native (mean)",
         kind: Kind::Record,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "同じCのソースを`clang -O3`で直接ビルドしたものとの比（SQLiteを除く）。どこまで縮められるかの目安",
+        how: "Ratio to the same C source built directly with `clang -O3` (without SQLite). Shows how much room is left",
         value: |r| mean(r, "run", NATIVE, &WORKLOADS[..7], "ms"),
     },
     Kpi {
         id: "alloc.default",
-        title: "デフォルトのarena 対 元のmalloc",
+        title: "Default arena vs original malloc",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.90),
         noise: TIME,
-        how: "cJSONの時間比（6MB級1回と1KB級2万回の幾何平均）",
+        how: "Time ratio for cJSON (geometric mean of one 6 MB document and 20,000 documents of 1 KB)",
         value: |r| allocators(r, "", ".own"),
     },
     Kpi {
         id: "alloc.fast",
-        title: "--fast 対 デフォルト",
+        title: "--fast vs default",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.95),
         noise: TIME,
-        how: "同上。1に近いと、--fastのリスクを取る意味がない",
+        how: "As above. Close to 1, --fast is not worth its risks",
         value: |r| allocators(r, ".fast", ""),
     },
     Kpi {
         id: "heap.worst",
-        title: "ヒープの大きさ 対 元のmalloc（最悪）",
+        title: "Heap size vs original malloc (worst)",
         kind: Kind::Goal,
         limit: Limit::AtMost(1.5),
         noise: 0.0,
-        how: "ランダム、固定物あり、サイズ変化、JSONの4種で、線形メモリの最大ページ数の比",
+        how: "Ratio of the largest number of linear memory pages in four patterns: random, with long-lived blocks, changing sizes, JSON",
         value: |r| {
             ["random", "pinned", "sizes"]
                 .iter()
@@ -321,56 +321,56 @@ pub const KPIS: [Kpi; 36] = [
     },
     Kpi {
         id: "instance.kb",
-        title: "インスタンス1個の物理メモリ（KB）",
+        title: "Physical memory per instance (KB)",
         kind: Kind::Goal,
         limit: Limit::AtMost(64.0),
         noise: 0.1,
-        how: "zstdのインスタンスを32個増やしたときのRSSの増分",
+        how: "Growth of the RSS per instance when 32 zstd instances are added",
         value: |r| get(r, "instance.kb"),
     },
     Kpi {
         id: "convert.covered",
-        title: "変換できた関数（%）",
+        title: "Functions translated (%)",
         kind: Kind::Goal,
         limit: Limit::AtLeast(100.0),
         noise: 0.0,
-        how: "esbuild 0.28.2の全関数のうち",
+        how: "Of all functions in esbuild 0.28.2",
         value: |r| get(r, "convert.esbuild.covered"),
     },
     Kpi {
         id: "convert.growth",
-        title: "ソースの膨張（最悪、倍）",
+        title: "Source growth (worst, factor)",
         kind: Kind::Goal,
         limit: Limit::AtMost(8.0),
         noise: 0.01,
-        how: "生成したコード ÷ WASM。zstd、cJSON、SQLite、esbuild",
+        how: "Generated code ÷ Wasm, for zstd, cJSON, SQLite and esbuild",
         value: |r| ["zstd", "cjson", "sqlite", "esbuild"].iter().map(|n| get(r, &format!("convert.{n}.growth"))).try_fold(0f64, |a, b| Some(a.max(b?))),
     },
     Kpi {
         id: "convert.allocations",
-        title: "変換器のメモリ確保（回／関数）",
+        title: "Allocations in the translator (per function)",
         kind: Kind::Goal,
         limit: Limit::AtMost(0.5),
         noise: 0.05,
-        how: "esbuildの変換中にヒープ確保を呼んだ回数 ÷ 関数の数",
+        how: "Heap allocations while translating esbuild ÷ number of functions",
         value: |r| get(r, "convert.esbuild.allocations"),
     },
     Kpi {
         id: "spec",
-        title: "公式specテストの不合格",
+        title: "Official spec tests failed",
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "WebAssembly 2.0の公式テスト（SIMD以外）のうち、期待と違った項目の数。`--strict`、指定なし、`--state-machines`の3通りで実行した合計。指定なしで仕様と異なると決めた動作（範囲外アクセスとシグナリングNaN）は数えない",
+        how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)",
         value: |r| spec::MODES.iter().map(|m| get(r, &format!("spec.{}.failed", m.name))).sum(),
     },
     Kpi {
         id: "spec.coverage",
-        title: "公式specテストの対象率（%）",
+        title: "Official spec tests covered (%)",
         kind: Kind::Record,
         limit: Limit::AtLeast(100.0),
         noise: 0.0,
-        how: "全項目のうち、実行して合格した割合（`--strict`）。残りは、未対応の機能、モジュール間の連結、テキスト形式の検査",
+        how: "Share of all assertions that ran and passed (`--strict`). The others need unsupported features, link modules or test the text format",
         value: |r| {
             let of = |what: &str| get(r, &format!("spec.strict.{what}"));
             Some(100.0 * of("passed")? / (of("passed")? + of("failed")? + of("skipped")?))
@@ -378,29 +378,29 @@ pub const KPIS: [Kpi; 36] = [
     },
     Kpi {
         id: "fuzz",
-        title: "wasmtimeとの差分ファジングの不一致",
+        title: "Differences from wasmtime in fuzzing",
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "wasm-smithで作ったランダムなモジュール240個の関数を呼び、戻り値、停止の有無、メモリ全体の内容をwasmtimeと比べた不一致の数。公式specテストと同じ3通りの合計で、モジュールはコミットごとに変わる",
+        how: "Calls the functions of 240 random modules from wasm-smith and counts differences from wasmtime in results, traps and the whole memory. Total for the same three modes as the spec tests. The modules change with every commit",
         value: |r| spec::MODES.iter().map(|m| get(r, &format!("fuzz.{}.failed", m.name))).sum(),
     },
     Kpi {
         id: "strict",
-        title: "`--strict`で停止した範囲外アクセス（%）",
+        title: "Out-of-bounds accesses that trap with `--strict` (%)",
         kind: Kind::Must,
         limit: Limit::AtLeast(100.0),
         noise: 0.0,
-        how: "公式specテストにある、メモリ範囲外のアクセスのうち、停止した割合",
+        how: "Share of the out-of-bounds memory accesses in the official spec tests that trapped",
         value: |r| Some(100.0 * get(r, "spec.strict.stopped")? / get(r, "spec.strict.accesses")?),
     },
     Kpi {
         id: "strict.time",
-        title: "`--strict`の実行時間 対 指定なし",
+        title: "Run time with `--strict` vs default",
         kind: Kind::Record,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "zstdと6MB級のcJSONの時間比（幾何平均）",
+        how: "Time ratio for zstd and cJSON with a 6 MB document (geometric mean)",
         value: |r| {
             let one = |w: &str| Some(get(r, &format!("run.blood.{w}.strict.ms"))? / get(r, &format!("run.blood.{w}.ms"))?);
             Some((one("zstd")? * one("json")?).sqrt())
@@ -443,32 +443,32 @@ pub struct Verdict {
 /// Judges a run against the limits and against the previous commit's values.
 pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict {
     let mut failures = vec![];
-    let mut out = String::from("| 種別 | KPI | 目標 | 前回 | 今回 | 判定 |\n|---|---|---|---|---|---|\n");
+    let mut out = String::from("| Kind | KPI | Limit | Before | Now | Verdict |\n|---|---|---|---|---|---|\n");
     for kpi in &KPIS {
         let limit = match kpi.limit {
-            Limit::Below(l) => format!("{}未満", number(l)),
-            Limit::AtMost(l) => format!("{}以下", number(l)),
-            Limit::AtLeast(l) => format!("{}以上", number(l)),
+            Limit::Below(l) => format!("below {}", number(l)),
+            Limit::AtMost(l) => format!("at most {}", number(l)),
+            Limit::AtLeast(l) => format!("at least {}", number(l)),
         };
         let kind = match kpi.kind {
-            Kind::Must => "**必須**",
-            Kind::Goal => "目標",
-            Kind::Record => "記録",
+            Kind::Must => "**must**",
+            Kind::Goal => "goal",
+            Kind::Record => "record",
         };
         let (value, before) = (kpi.value(results), before(kpi.id));
         let worse = value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));
         let state = match value {
-            None if kpi.kind == Kind::Must => "❌ 測れていない",
-            None => "— 未計測",
+            None if kpi.kind == Kind::Must => "❌ could not be measured",
+            None => "— not measured",
             Some(_) if kpi.kind == Kind::Record => "—",
-            Some(v) if !kpi.met(v) && kpi.kind == Kind::Must => "❌ 必須条件に違反",
-            Some(_) if worse => "❌ 前回より悪化",
-            Some(v) if !kpi.met(v) => "⚠️ 未達",
+            Some(v) if !kpi.met(v) && kpi.kind == Kind::Must => "❌ required, but missed",
+            Some(_) if worse => "❌ worse than before",
+            Some(v) if !kpi.met(v) => "⚠️ not reached yet",
             Some(_) => "✅",
         };
         let show = |v: Option<f64>| v.map_or("—".into(), number);
         if state.starts_with('❌') {
-            failures.push(format!("{}: {} ({state}, 目標 {limit}, 前回 {})", kpi.title, show(value), show(before)));
+            failures.push(format!("{}: {} ({state}, limit: {limit}, before: {})", kpi.title, show(value), show(before)));
         }
         writeln!(out, "| {kind} | {} | {limit} | {} | {} | {state} |", kpi.title, show(before), show(value)).unwrap();
     }
@@ -476,7 +476,7 @@ pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict
 }
 
 pub fn definitions() -> String {
-    let mut out = String::from("| ID | KPI | 測り方 |\n|---|---|---|\n");
+    let mut out = String::from("| ID | KPI | How it is measured |\n|---|---|---|\n");
     KPIS.iter().for_each(|k| writeln!(out, "| `{}` | {} | {} |", k.id, k.title, k.how).unwrap());
     out
 }
@@ -484,14 +484,15 @@ pub fn definitions() -> String {
 /// Raw numbers side by side, for reading a KPI's cause.
 pub fn details(results: &Results) -> String {
     let mut out = String::new();
-    for (tool, title) in [("go", "wasm2go -pure"), ("goasm", "wasm2go標準")] {
-        writeln!(out, "**{title}との比較**（blood / wasm2go / 比）\n\n| 処理 | 時間 ms | ピークMB | 百万命令 |\n|---|---|---|---|").unwrap();
+    for (tool, title) in [("go", "wasm2go -pure"), ("goasm", "wasm2go default")] {
+        writeln!(out, "**Compared with {title}** (blood / wasm2go / ratio)\n\n| Step | Time, ms | Peak, MB | Million instructions |\n|---|---|---|---|")
+            .unwrap();
         let rows = WORKLOADS.iter().map(|w| ("run", *w)).chain(CONVERTED.iter().map(|w| ("convert", *w))).chain([("whole", "zstd")]);
         for (group, name) in rows {
             let step = match group {
-                "run" => "実行",
-                "convert" => "変換",
-                _ => "変換＋ビルド",
+                "run" => "run",
+                "convert" => "translate",
+                _ => "translate + build",
             };
             write!(out, "| {step} {name} |").unwrap();
             for what in ["ms", "peak_mb", "minstr"] {
@@ -505,8 +506,7 @@ pub fn details(results: &Results) -> String {
         }
         out.push('\n');
     }
-    out +=
-        "| 実行 | 時間 ms（blood / WAVM / ネイティブ） | 百万命令（blood / WAVM / ネイティブ） | ピークMB（blood / WAVM / ネイティブ） |\n|---|---|---|---|\n";
+    out += "| Run | Time, ms (blood / WAVM / native) | Million instructions (blood / WAVM / native) | Peak, MB (blood / WAVM / native) |\n|---|---|---|---|\n";
     for name in WORKLOADS {
         write!(out, "| {name} |").unwrap();
         for what in ["ms", "minstr", "peak_mb"] {

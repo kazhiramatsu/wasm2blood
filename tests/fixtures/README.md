@@ -1,20 +1,20 @@
-# テスト用データ
+# Test data
 
-| ファイル | 出どころ | ライセンス |
+| File | Source | License |
 |---|---|---|
 | `hash_*.wasm` | npm `hash-wasm` 4.13.0 | `LICENSE.hash-wasm` |
 | `zstd.wasm` | npm `zstddec` 0.3.4 | `LICENSE.zstddec` |
-| `cjson.wasm` | `src/cJSON.c`（1.7.18）と`src/cjson_app.c` | `LICENSE.cJSON` |
-| `heap_stress.wasm` | `src/heap_stress.c` | このリポジトリ |
-| `words.zst`、`records.json` | 乱数から生成 | このリポジトリ |
+| `cjson.wasm` | `src/cJSON.c` (1.7.18) and `src/cjson_app.c` | `LICENSE.cJSON` |
+| `heap_stress.wasm` | `src/heap_stress.c` | this repository |
+| `words.zst`, `records.json` | generated from random numbers | this repository |
 
-自前のWASMはwasi-sdk 35で作りました。
+Our own modules were built with wasi-sdk 35.
 
 ```sh
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o cjson.wasm src/cjson_app.c src/cJSON.c
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o heap_stress.wasm src/heap_stress.c
 ```
 
-`src/hash-wasm/`は`hash_*.wasm`の元になったCのソース（4.13.0、無変更）です。ネイティブ版の速さを測るために使います。
+`src/hash-wasm/` holds the unmodified C sources (4.13.0) behind `hash_*.wasm`. They are used to measure native speed.
 
-期待値は、変換結果とは別の実装で求めました。ハッシュはPythonの`hashlib`、`zlib`とNode.js（V8）、zstdは`zstd`コマンド、cJSONは同じソースのネイティブ版です。
+The expected results come from other implementations: Python's `hashlib` and `zlib` and Node.js (V8) for the hashes, the `zstd` command for zstd, and a native build of the same source for cJSON.

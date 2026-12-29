@@ -28,7 +28,7 @@ struct Svg(String);
 impl Svg {
     fn new(theme: &Theme, height: f64, title: &str, subtitle: &str) -> Self {
         let mut svg = Svg(format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {WIDTH} {height}\" width=\"{WIDTH}\" height=\"{height}\" role=\"img\" aria-label=\"{title}\" font-family=\"system-ui, 'Hiragino Sans', 'Noto Sans JP', sans-serif\">\n<rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {WIDTH} {height}\" width=\"{WIDTH}\" height=\"{height}\" role=\"img\" aria-label=\"{title}\" font-family=\"system-ui, sans-serif\">\n<rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
             theme.surface
         ));
         svg.text(16.0, 26.0, 15, theme.ink, "start", title);
@@ -58,7 +58,7 @@ pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String
     let value = |tool: &str, workload: &str, what: &str| ratio(results, "run", (tool, base), workload, what);
     // WAVM keeps a whole compiler in memory, so its peak says nothing about the code.
     let native = base == "wavm";
-    let panels: Vec<(&str, &str)> = [("実行時間", "ms"), ("ピークメモリ", "peak_mb"), ("命令数", "minstr")]
+    let panels: Vec<(&str, &str)> = [("Run time", "ms"), ("Peak memory", "peak_mb"), ("Instructions", "minstr")]
         .into_iter()
         .filter(|p| value("blood", WORKLOADS[0], p.1).is_some() && !(native && p.1 == "peak_mb"))
         .collect();
@@ -66,13 +66,13 @@ pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String
         return None;
     }
     let (name, subtitle) = match base {
-        "go" => ("wasm2go -pure", "Goのソースを出力するモード。同じWASMを同じ入力で実行したときの比で、破線より左なら勝っている"),
-        "goasm" => ("wasm2go標準", "アセンブリを出力するモード。同じWASMを同じ入力で実行したときの比で、破線より左なら勝っている"),
-        _ => ("WAVM", "WAVMは実行専用にコンパイル済み。縦の印は、同じCのソースを直接ビルドしたもの（ネイティブ）"),
+        "go" => ("wasm2go -pure", "The mode that writes Go source. Same Wasm, same input. Left of the dashed line, wasm2blood wins."),
+        "goasm" => ("wasm2go default", "The mode that writes assembly. Same Wasm, same input. Left of the dashed line, wasm2blood wins."),
+        _ => ("WAVM", "WAVM compiled ahead of time; only execution counts. Vertical marks: the same C source built natively."),
     };
     let (top, row, left) = (84.0, 26.0, 96.0);
     let height = top + row * WORKLOADS.len() as f64 + 20.0;
-    let title = format!("{name}との比較（{name} = 1.00、短いほど良い）");
+    let title = format!("Compared with {name} ({name} = 1.00, shorter is better)");
     let mut svg = Svg::new(theme, height, &title, subtitle);
     let width = (WIDTH - left - 16.0) / panels.len() as f64;
     let most = panels
@@ -116,16 +116,16 @@ pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String
 
 /// The KPI averages from the first commit to the latest one.
 pub fn progress(theme: &Theme, rows: &[Row]) -> String {
-    let series = [("実行時間", "run.time.mean"), ("ピークメモリ", "run.memory.mean"), ("命令数", "run.count.mean")];
+    let series = [("Run time", "run.time.mean"), ("Peak memory", "run.memory.mean"), ("Instructions", "run.count.mean")];
     let (left, right, top, bottom) = (52.0, WIDTH - 150.0, 68.0, 262.0);
     let subtitle = match rows {
-        [] => "まだ計測がない".into(),
-        [one] => format!("最初のコミット {}（{}）", one.commit, one.date),
+        [] => "No measurements yet".into(),
+        [one] => format!("First commit {} ({})", one.commit, one.date),
         [first, .., last] => {
-            format!("最初のコミット {}（{}）から最新の {}（{}）まで、{}回の計測", first.commit, first.date, last.commit, last.date, rows.len())
+            format!("From the first commit {} ({}) to the latest {} ({}), {} measurements", first.commit, first.date, last.commit, last.date, rows.len())
         }
     };
-    let mut svg = Svg::new(theme, 304.0, "コミットごとの進捗（wasm2go -pure = 1.00、低いほど良い）", &subtitle);
+    let mut svg = Svg::new(theme, 304.0, "Progress by commit (wasm2go -pure = 1.00, lower is better)", &subtitle);
     let values = rows.iter().flat_map(|r| series.iter().filter_map(|s| r.get(s.1)));
     let ticks = (values.fold(1.0, f64::max) / 0.25 + 0.2).ceil() as u32;
     let y = |v: f64| bottom - (bottom - top) * v / (f64::from(ticks) * 0.25);

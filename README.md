@@ -1,133 +1,133 @@
 # wasm2blood
 
-WebAssemblyモジュールを、[Blood](https://blood-lang.org)のソースパッケージに変換します。C/C++/RustのライブラリをWASMにしておけば、FFIなしでBloodから使えます。生成されるパッケージは`caps: []`で、ファイル、ネットワーク、時計には触れません。
+wasm2blood translates a WebAssembly module into a [Blood](https://blood-lang.org) source package. Compile a C, C++ or Rust library to Wasm, and Blood can use it without FFI. Generated packages have `caps: []`: they cannot touch files, the network or the clock.
 
-> 開発中です。対応範囲は「[対応状況](#対応状況)」を見てください。
+> This is work in progress. [What works](#what-works) lists what is covered.
 
-## 性能
+## Performance
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/comparison-dark.svg">
-  <img alt="ワークロードごとの、wasm2goの-pureモードに対する実行時間、ピークメモリ、命令数の比" src="../kpi/comparison-light.svg">
+  <img alt="Run time, peak memory and instructions of each workload, relative to wasm2go in -pure mode" src="../kpi/comparison-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/goasm-dark.svg">
-  <img alt="ワークロードごとの、wasm2goの標準モードに対する実行時間、ピークメモリ、命令数の比" src="../kpi/goasm-light.svg">
+  <img alt="Run time, peak memory and instructions of each workload, relative to wasm2go in its default mode" src="../kpi/goasm-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/progress-dark.svg">
-  <img alt="最初のコミットから最新のコミットまでの、wasm2goに対する比の推移" src="../kpi/progress-light.svg">
+  <img alt="Ratios to wasm2go from the first commit to the latest" src="../kpi/progress-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/wavm-dark.svg">
-  <img alt="ワークロードごとの、WAVMに対する実行時間と命令数の比。ネイティブビルドの位置も示す" src="../kpi/wavm-light.svg">
+  <img alt="Run time and instructions of each workload, relative to WAVM, with marks for native builds" src="../kpi/wavm-light.svg">
 </picture>
 
-どれも`main`へのプッシュごとにGitHub Actionsが測り直します。数値の一覧は[KPI.md](../kpi/KPI.md)、グラフの元データは[history.tsv](../kpi/history.tsv)にあります（いずれも`kpi`ブランチ）。
+GitHub Actions measures all of this again on every push to `main`. The numbers are in [KPI.md](../kpi/KPI.md) and the data behind the charts is in [history.tsv](../kpi/history.tsv), both on the `kpi` branch.
 
-比べている相手は、wasm2go v0.9.1の2つのモードです。`-pure`はGoのソースを出力し、標準モードは変換中にGoコンパイラを動かして、その出力をアセンブリとして書き出します。実行時の時間、ピークメモリ、命令数は、どちらに対しても8つの処理すべてで下回っています。
+The comparison covers both modes of wasm2go v0.9.1. `-pure` writes Go source. The default mode runs the Go compiler during translation and writes its output as assembly. At run time, wasm2blood needs less time, less peak memory and fewer instructions than either mode in all eight workloads.
 
-変換だけなら、どちらのモードの1/80以下の時間で終わります。ただしこれは、最適化をBloodのコンパイラに任せているためです。zstdを変換してからビルドし終えるまでの合計（Goの標準ライブラリはコンパイル済み）で比べると、次のようになります。
+Translation alone takes less than 1/80 of the time of either mode, but only because wasm2blood leaves optimization to the Blood compiler. This is the total for translating zstd and building it, with Go's standard library already compiled:
 
-| | wasm2blood | wasm2go `-pure` | wasm2go標準 |
+| | wasm2blood | wasm2go `-pure` | wasm2go default |
 |---|---:|---:|---:|
-| 時間 | 2.4秒 | **1.3秒** | 5.0秒 |
-| ピークメモリ | 約280〜340MB | **約140MB** | 約155MB |
+| Time | 2.4 s | **1.3 s** | 5.0 s |
+| Peak memory | about 280–340 MB | **about 140 MB** | about 155 MB |
 
-**合計では、`-pure`のほうが速く、メモリはどちらのモードも少なくて済みます。** これは、まだ何もビルドしていない環境での値です。Bloodは中身のないプログラムでも約240MB（2つ目以降のプロジェクトでは約145MB）を使います。残りの大半はzstdにある1つの巨大な関数の分で、WASMの関数を分割せずに変換しているためです。標準モードの時間には、変換中に2つのCPU向けにコンパイルする分（約3秒）が入っているので、生成済みのパッケージをビルドするだけなら短く済みます。
+**In total, `-pure` is faster, and both modes of wasm2go need less memory.** These numbers are for a machine that has not built anything yet. Blood takes about 240 MB even for an empty program (about 145 MB from the second project on). Most of the rest goes into one huge function in zstd, because wasm2blood does not split Wasm functions. The time of the default mode includes about 3 s of compiling for two CPU architectures during translation, so building a package that is already generated takes less.
 
-[WAVM](https://github.com/WAVM/WAVM)は、LLVMで最適化するWASMランタイムです。拡張命令を使わないWASMでは[最速という計測](https://00f.net/2026/06/23/webassembly-runtimes-2026/)があるので、目標にしています。事前にコンパイルを済ませ、実行だけを比べています。ネイティブは同じCのソースを`clang -O3`で直接ビルドしたもので、どこまで縮められるかの目安です。`zstd`だけは、Rustの`zstd`クレートに入っている公式ライブラリと比べています。大きく離れているのは、64ビット向けのビルドが一度に64ビットずつ読むのに対し、WASM版は32ビットずつ読むためと見ています。
+[WAVM](https://github.com/WAVM/WAVM) is a Wasm runtime that optimizes with LLVM. It is the target because it came out [fastest in one benchmark](https://00f.net/2026/06/23/webassembly-runtimes-2026/) for Wasm without extensions. It compiles ahead of time here, and only execution is compared. "Native" is the same C source built directly with `clang -O3`, which shows how much room is left. For `zstd` it is the official library from Rust's `zstd` crate instead. We believe that gap is so large because the 64-bit build reads 64 bits at a time, and the Wasm version 32.
 
-## 使い方
+## Usage
 
 ```sh
 cargo build --release
 target/release/wasm2blood zstd.wasm -o vendor/zstd
 ```
 
-出力先をBloodのワークスペースのメンバーに加え、依存として宣言します。
+Add the output directory to the members of your Blood workspace and declare it as a dependency.
 
 ```blood
 let i: zstd.Instance = zstd.new()
 let p: i32 = zstd.malloc(mut i, 100i32)
 zstd.write_bytes(mut i, p, bytes)
-let view: [u8] = zstd.bytes(i, p, 100i32)      // コピーせずに読む
+let view: [u8] = zstd.bytes(i, p, 100i32)      // reads without copying
 let copy: Vec<u8> = zstd.read_bytes(i, p, 100i32)
 ```
 
-WASMのエクスポートは同じ名前の関数になります。Bloodの予約語や内部の名前と重なるものには`_`が付きます（`buf` → `buf_`）。インポートがある場合は`imports.blood`にひな形ができるので、中身を書いてください。`package.blood`と`imports.blood`は、再変換しても上書きしません。
+Each Wasm export becomes a function of the same name. Names that collide with a Blood keyword or an internal name get a `_` (`buf` → `buf_`). If the module has imports, wasm2blood writes a skeleton to `imports.blood` for you to fill in. Translating again does not overwrite `package.blood` or `imports.blood`.
 
-## `malloc`の扱い
+## What happens to `malloc`
 
-| 指定 | `malloc` | 向いている用途 |
+| Option | `malloc` | Meant for |
 |---|---|---|
-| なし | 解放された場所を自分で再利用するarenaに置き換える | 通常はこれ |
-| `--fast` | 素のbump arenaに置き換える | 下の注意を理解して使う人 |
-| `--keep-malloc` | 元のまま | 比較や切り分け |
+| none | replaced with an arena that reuses freed memory by itself | normal use |
+| `--fast` | replaced with a plain bump arena | people who understand the risks below |
+| `--keep-malloc` | unchanged | comparing and debugging |
 
-**指定なし**の場合、置き換えるのは安全だと確認できたときだけです。`malloc`、`free`、`calloc`、`realloc`をすべて特定でき、元のアロケータが他から使われていないことが条件です。満たさなければ元の`malloc`を残し、理由を表示します。関数名が消されたWASMでは、`--malloc-fns malloc=75,free=78,calloc=80,realloc=81`のように関数番号で指定できます。
+**Without an option**, `malloc` is only replaced when that is known to be safe: `malloc`, `free`, `calloc` and `realloc` must all be identified, and nothing else may use the original allocator. Otherwise the module keeps its own `malloc`, and wasm2blood tells you why. For modules without function names, pass the function indices, e.g. `--malloc-fns malloc=75,free=78,calloc=80,realloc=81`.
 
-### `--fast`の注意点
+### Risks of `--fast`
 
-`--fast`は確保が最も軽い方式ですが、メモリの寿命は使う側が管理します。上のJSONの計測では指定なしとの差は数%なので、まず指定なしで試してください。次の3つを自分で確かめられる場合だけ使ってください。
+`--fast` makes allocation as cheap as it gets, but you manage the lifetime of the memory. In the JSON workloads it is only a few percent faster than the default, so try the default first. Use `--fast` only if you can check these three points yourself.
 
-1. **`free`は何もしません。** `arena_reset`を呼ぶまで、メモリは増え続けます。
-2. **リセット後に古いポインタを使うと、データが壊れます。** エラーにはなりません。
-3. **ライブラリが内部に持つポインタも対象です。** キャッシュなどをグローバル変数に残すライブラリでは、リセットするとそれも壊れます。
+1. **`free` does nothing.** Memory keeps growing until you call `arena_reset`.
+2. **Using an old pointer after a reset corrupts data.** There is no error.
+3. **This includes pointers that the library keeps for itself.** If it stores a cache or the like in global variables, a reset breaks that too.
 
 ```blood
 let mark: i32 = cjson.arena_mark(i)
-// 1リクエスト分の処理
+// handle one request
 cjson.arena_reset(mut i, mark)
 ```
 
-どのモードでも、壊れるのはそのインスタンスの線形メモリの中だけです。Blood側のメモリには影響しません。
+In every mode, the damage stays inside the linear memory of that instance. Blood's own memory is not affected.
 
-## 仕組み
+## How it works
 
-1. **読み込み** (`module.rs`、`calls.rs`): `wasmparser`で検証し、使われない関数を落とします。
-2. **IRの構築** (`lower.rs`、`ir.rs`): 関数ごとに、16バイトのノードを32ビット番号で管理するbump arenaへ組み立てます。番号には寿命が付いていて、関数の外へ持ち出すとコンパイルエラーになります。
-3. **出力** (`emit.rs`、`package.rs`): 関数単位で並列に変換し、できた順に書き出します。結果はスレッド数によって変わりません。Blood 0.0.26は`if`を93段までしか受け付けないので、それより深い関数は、番号の付いた区間を`match`で渡り歩く状態遷移の形に組み替えます。
+1. **Reading** (`module.rs`, `calls.rs`): validates the module with `wasmparser` and drops unused functions.
+2. **Building the IR** (`lower.rs`, `ir.rs`): builds each function in a bump arena of 16-byte nodes with 32-bit ids. Ids carry a lifetime, so taking one out of its function is a compile error.
+3. **Writing** (`emit.rs`, `package.rs`): translates functions in parallel and writes them as they are done. The result does not depend on the number of threads. Blood 0.0.26 accepts at most 93 nested `if`s, so a function that nests deeper becomes a state machine: numbered sections that a `match` moves between.
 
-線形メモリは4GiB + 16MiBの仮想メモリを予約し、スライス引数で渡します。どの32ビットアドレスに8MiBまでの定数オフセットを足しても長さに収まるので、Bloodのコンパイラが範囲チェックのほとんどを省けます。物理メモリは触れたページ分だけです。
+Linear memory reserves 4 GiB + 16 MiB of virtual memory and is passed as a slice argument. Any 32-bit address plus a constant offset of up to 8 MiB is within its length, so the Blood compiler can drop almost all bounds checks. Only pages that are touched take physical memory.
 
-## 対応状況
+## What works
 
-- **対応**: WebAssembly MVP（整数、浮動小数点、分岐、メモリ、間接呼び出し）、符号拡張、飽和変換、`memory.copy`、`memory.fill`
-- **未対応**: SIMD、スレッド、例外、GC、参照型、複数の戻り値、テーブルの一括操作、受動的なデータセグメント、関数以外のインポート、WASI。該当する関数を挙げてエラーにします。`--allow-unsupported`を付けると、呼ばれたときに停止する関数に置き換えます。
+- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy`, `memory.fill`
+- **Not supported**: SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, WASI. wasm2blood stops with a list of the functions that need them. With `--allow-unsupported`, these functions become ones that trap when called.
 
-### 公式テストの結果
+### Official test suite
 
-WebAssembly 2.0の[公式テスト](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core)からSIMDを除いた26,798項目のうち、22,941項目を実行し、すべて合格しています（`--strict`）。残りは次の理由で対象外です。
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0 have 26,798 assertions without SIMD. wasm2blood runs 22,941 of them and passes all (with `--strict`). The others are out of scope because they
 
-- 上の「未対応」の機能を使う項目
-- 複数のモジュールを連結する項目
-- テキスト形式の構文を調べる項目（変換器はバイナリだけを読みます）
+- use features listed above as not supported,
+- link several modules together, or
+- test the syntax of the text format, while wasm2blood reads only binaries.
 
-指定なしでも同じテストを実行し、仕様との違いが下の「範囲外アクセス」と「NaN」の2点だけであることを確かめています。`cargo harness spec`で再現できます。
+The same tests also run without options, to make sure that the default differs from the specification only in the two points below, out-of-bounds accesses and NaN. Run them with `cargo harness spec`.
 
-### 既知の制限
+### Known limits
 
-- **大きなモジュール**: 変換は10MBのWASMでも0.1秒ほどですが、Blood側の処理が重くなります。以前の版のesbuild（出力37MB）では、`blood check`に約3分半、メモリ約10GBかかりました。
-- **メモリ範囲外のアクセス**: 指定なしでは、予約済みの範囲内なら、`memory.size`を超えたアクセスでも停止しません。隔離は保たれますが、WASMの仕様とは異なります。仕様どおりに停止させるには`--strict`を付けてください。その分遅くなります。
-- **Linuxでの4GiB予約**: `vm.overcommit_memory`が0で、RAMとスワップの合計が4GiB未満の環境や、2に設定された環境では、予約に失敗する可能性があります。
-- **NaN**: 指定なしでは、シグナリングNaNの演算結果が、仕様と違ってシグナリングのまま残ることがあります。`--strict`では仕様どおりです。
+- **Large modules**: translating 10 MB of Wasm takes only about 0.1 s, but Blood then has a lot to do. With an earlier version of the output for esbuild (37 MB), `blood check` took about three and a half minutes and 10 GB of memory.
+- **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap as long as it stays inside the reserved range. The sandbox holds, but this is not what the specification says. Pass `--strict` to trap as specified, which is slower.
+- **Reserving 4 GiB on Linux**: this may fail if `vm.overcommit_memory` is 0 and RAM and swap together are below 4 GiB, or if it is 2.
+- **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, unlike the specification. `--strict` follows the specification.
 
-## 開発
+## Development
 
-必須条件は、**wasm2goの`-pure`と標準モードのどちらよりも速く、ピークメモリも低いこと**です。実行と変換のそれぞれで、最も悪いワークロードを基準に判定します。変換＋ビルドの合計は、上に書いた理由で記録だけにしています。1つでも外れるか、前のコミットより悪化すると、CIが失敗します。目標はその先に置き、WAVMと同じかそれより速いことです。
+wasm2blood **must be faster than both modes of wasm2go and use less peak memory**, for running and for translating, each judged by its worst workload. The total of translating and building is only recorded, for the reasons above. CI fails if a condition is missed or a value gets worse than in the previous commit. The goal lies beyond that: as fast as WAVM, or faster.
 
 ```sh
-cargo harness setup         # 固定版のBlood、wasm2go、計測用WASMを.toolsに取得（ホームは汚しません）
-cargo harness check         # 整形、lint、全テスト
-cargo harness spec          # WebAssemblyの公式テスト（数分）
-cargo harness measure       # KPIの計測と判定、グラフの生成
-cargo harness definitions   # 各KPIの測り方
+cargo harness setup         # download pinned versions of Blood and wasm2go and the sample modules into .tools (your home stays clean)
+cargo harness check         # formatting, lints, all tests
+cargo harness spec          # the official WebAssembly tests (a few minutes)
+cargo harness measure       # measure and judge the KPIs, draw the charts
+cargo harness definitions   # how each KPI is measured
 ```
 
-ビルドキャッシュは、`cargo harness`を実行するたびに大きさを調べ、`target`が2GB、Bloodのキャッシュが1GBを超えていたら自動で消します。
+Every `cargo harness` command checks the size of the build caches and clears `target` above 2 GB and Blood's cache above 1 GB.
 
-`check`と`measure`は重いので、普段はGitHub Actionsに任せてください。`cargo test`だけなら、`PATH`か環境変数`BLOOD`でBlood 0.0.26を指定すれば動きます。
+`check` and `measure` are heavy, so normally leave them to GitHub Actions. `cargo test` alone only needs Blood 0.0.26, in `PATH` or named by the environment variable `BLOOD`.
