@@ -89,6 +89,19 @@ fn jumps_across_loops_use_the_flag() {
 }
 
 #[test]
+fn a_loop_may_begin_with_another() {
+    let wasm = wat::parse_str(
+        r#"(module (func (export "f") (param i32)
+            (loop $outer
+                (loop $inner (br_if $inner (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+                (local.set 0 (i32.add (local.get 0) (i32.const 5)))
+                (br_if $outer (i32.and (local.get 0) (i32.const 2))))))"#,
+    );
+    let code = run(&wasm.unwrap(), &Options { restructure: true, ..options() }).unwrap().1.remove("code_0.blood").unwrap();
+    assert_eq!(code.matches("while true").count(), 2, "{code}");
+}
+
+#[test]
 fn pending_reads_are_saved_before_writes() {
     let code = code(
         r#"(module (memory 1) (func (export "f") (param i32) (result i32)

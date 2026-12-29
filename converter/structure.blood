@@ -286,13 +286,14 @@ priv fn Structure.read_stmt(mut s: Structure, ir: Arena, id: NodeId) {
     }
 }
 
-/// Where a jump to `block` ends up after blocks that only jump on.
+/// Where a jump to `block` ends up after blocks that only jump on. The first block of a loop stays, as all others in the
+/// loop refer to it.
 priv fn Structure.end_of(s: Structure, block: u32) -> u32 {
     let at = block
-    // Blocks may be empty all around a loop, so this has to stop at some point.
+    // Every block looks for itself, so this has to stop at some point.
     for _ in 0..100 {
         let b = s.blocks[at]
-        if b.first != b.last { break }
+        if b.first != b.last || b.inside == at { break }
         match b.end {
             .Jump(to) => { at = to }
             _ => break
