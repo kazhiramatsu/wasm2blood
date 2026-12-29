@@ -1075,13 +1075,48 @@ priv fn Emit.all_fit(mut e: Emit, ir: Arena, list: ListId, cost: u32) -> bool {
     true
 }
 
+/// A jump table over all values of a byte: a value with that byte, and what the index lacks to it.
+@derive(Copy)
+priv struct ByteTable { value: NodeId, less: u32 }
+
+@overflow(wrap)
+priv fn byte_table(ir: Arena, index: NodeId, arms: ListId) -> Option<ByteTable> {
+    let table = ByteTable { value: index, less: 0 }
+    let n = ir.get(index)
+    if n.kind == 0x6b || n.kind == 0x6a {
+        let by = ir.get(node_id(n.b))
+        if by.kind == I32 { table = ByteTable { value: node_id(n.a), less: if n.kind == 0x6b { by.a } else { 0u32 - by.a } } }
+    }
+    if byte_of(ir, table.value) is .Some(value) {
+        table.value = value
+        let cases: u32 = 0
+        for i in 0..ir.count(arms) {
+            let n = ir.get(ir.item(arms, i))
+            if n.kind == I32 && n.a + table.less < 256 { cases += 1 }
+        }
+        if cases >= MIN_BYTE_CASES { return .Some(table) }
+    }
+    .None
+}
+
 /// Writes a `match`. In a state machine, its arms may only lead to the states from `states` on, one for each arm.
+@overflow(wrap)
 priv fn Emit.table(mut e: Emit, ir: Arena, index: NodeId, arms: ListId, states: u32) {
     e.put("match ")
-    e.value(ir, index)
-    e.put(" {")
+    let of_byte = false
+    let less: u32 = 0
+    if byte_table(ir, index, arms) is .Some(table) {
+        of_byte = true
+        less = table.less
+        e.value(ir, table.value)
+        e.put(".to_u8() {")
+    } else {
+        e.value(ir, index)
+        e.put(" {")
+    }
     e.open(MATCH_COST)
     let count = ir.count(arms)
+    let seen: [bool; 256] = [false; 256]
     // Arms may contain tables, which put their values behind these.
     let base = e.cases.len()
     let state = states
@@ -1089,9 +1124,15 @@ priv fn Emit.table(mut e: Emit, ir: Arena, index: NodeId, arms: ListId, states: 
         let id = ir.item(arms, i)
         let n = ir.get(id)
         if n.kind == I32 {
-            e.cases.push(n.a)
+            let case = n.a + less
+            // The others never come up.
+            if of_byte && case > 255 { continue }
+            if of_byte { seen[case] = true }
+            e.cases.push(case)
             continue
         }
+        let is_default = i + 1 == count
+        if is_default && of_byte { for case in 0u32..256 { if !seen[case] { e.cases.push(case) } } }
         let first = base
         let last = e.cases.len()
         while first < last {
@@ -1100,13 +1141,13 @@ priv fn Emit.table(mut e: Emit, ir: Arena, index: NodeId, arms: ListId, states: 
             for k in first..end {
                 if k > first { e.put(" | ") }
                 e.number(e.cases[k])
-                e.put("i32")
+                e.put(if of_byte { "u8" } else { "i32" })
             }
             e.put(" => {")
             e.arm(ir, id, state)
             first = end
         }
-        if i + 1 == count {
+        if is_default && !of_byte {
             e.line()
             e.put("_ => {")
             e.arm(ir, id, state)

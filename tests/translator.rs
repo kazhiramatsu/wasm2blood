@@ -101,6 +101,32 @@ fn a_loop_may_begin_with_another() {
     assert_eq!(code.matches("while true").count(), 2, "{code}");
 }
 
+/// A function that branches on `index` with `cases` cases and a default.
+fn table(index: &str, cases: u32) -> String {
+    let arms: String = (0..cases).map(|case| format!(" {}", case % 2)).collect();
+    code(&format!(
+        r#"(module (memory 1) (func (export "f") (param i32) (result i32) (local i32)
+            (block (block (block {index} (br_table{arms} 2))
+                (return (i32.const 10))) (return (i32.const 11))) (i32.const 12)))"#
+    ))
+}
+
+#[test]
+fn tables_on_bytes_have_no_default() {
+    let byte = "(i32.load8_u (local.get 0))";
+    for index in [byte.to_string(), "(i32.and (local.get 0) (i32.const 255))".into(), format!("(local.set 1 {byte}) (local.get 1)")] {
+        let code = table(&index, 100);
+        assert!(code.contains(".to_u8() {") && code.contains("| 255u8 =>") && !code.contains("_ =>"), "{code}");
+    }
+    // The values of the byte, not of the index.
+    let code = table(&format!("(i32.sub {byte} (i32.const 3))"), 100);
+    assert!(code.contains(" 3u8 | 5u8 ") && code.contains(" 0u8 | 1u8 | 2u8 | 103u8 "), "{code}");
+    let word = "(local.set 1 (i32.load (local.get 0))) (local.get 1)";
+    for (index, cases) in [("(local.get 0)", 100), (byte, 10), (word, 100), ("(i32.and (local.get 0) (i32.const 511))", 100)] {
+        assert!(table(index, cases).contains("_ =>"));
+    }
+}
+
 #[test]
 fn pending_reads_are_saved_before_writes() {
     let code = code(

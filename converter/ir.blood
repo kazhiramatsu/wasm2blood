@@ -70,6 +70,10 @@ const F64: u32 = 0x44
 /// `a`: slot, `b`: type.
 const SLOT: u32 = 0xe0
 
+/// A jump table on a byte covers all 256 values if it has at least this many cases. LLVM then drops the check for the
+/// range of the table. Fewer cases are better off with comparisons.
+const MIN_BYTE_CASES: u32 = 64
+
 /// Where nodes and lists live: a bump arena that is emptied after each function. Every thread has its own.
 pub struct Arena { priv nodes: Vec<Node> = [], priv lists: Vec<u32> = [] }
 
@@ -113,4 +117,19 @@ fn Arena.reset(mut arena: Arena) {
 fn last_node(arena: Arena, list: ListId) -> Option<Node> {
     let count = arena.count(list)
     if count == 0 { .None } else { .Some(arena.get(arena.item(list, count - 1))) }
+}
+
+/// A value whose low byte is `id`, if `id` is never above 255.
+fn byte_of(ir: Arena, id: NodeId) -> Option<NodeId> {
+    let n = ir.get(id)
+    match n.kind {
+        0x2d | 0x31 => .Some(id)
+        0xa7 | 0xad => byte_of(ir, node_id(n.a))
+        0x71 | 0x83 => {
+            let mask = ir.get(node_id(n.b))
+            if mask.kind != I32 && (mask.kind != I64 || mask.b != 0) || mask.a > 255 { return .None }
+            .Some(if mask.a == 255 { node_id(n.a) } else { id })
+        }
+        _ => .None
+    }
 }

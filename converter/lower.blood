@@ -374,6 +374,32 @@ priv fn block_result(m: Module, mut r: Reader) -> Option<Ty> fails { Unsupported
     .Some(ty)
 }
 
+/// Interpreters often read the byte that they branch on into a local first. If the index is one, or a constant more or
+/// less, and a statement just before gave it a byte, this makes that visible in the index.
+priv fn Lower.byte_index(mut w: Lower, index: NodeId) -> NodeId {
+    let n = w.ir.get(index)
+    let shifted = (n.kind == 0x6a || n.kind == 0x6b) && w.ir.get(node_id(n.b)).kind == I32
+    let local = if shifted { node_id(n.a) } else { index }
+    let l = w.ir.get(local)
+    if l.kind != LOCAL { return index }
+    let at = w.stmts.len()
+    while at > w.frames[w.frames.len() - 1].first_stmt {
+        at -= 1
+        let s = w.ir.get(w.stmts[at].id)
+        if s.kind == SET_LOCAL && s.a == l.a {
+            if byte_of(w.ir, node_id(s.b)) is .None { return index }
+            let mask = w.ir.node(Node { kind: I32, a: 255 })
+            let byte = w.ir.node(Node { kind: 0x71, a: local.raw, b: mask.raw })
+            return if shifted { w.ir.node(Node { kind: n.kind, a: byte.raw, b: n.b }) } else { byte }
+        }
+        match s.kind {
+            SET_LOCAL | SET_SLOT | SET_GLOBAL | EVAL | BR_IF => {}
+            _ => { if s.kind < 0x36 || s.kind > 0x3e { return index } }
+        }
+    }
+    index
+}
+
 priv fn Lower.br_table(mut w: Lower, mut r: Reader) fails { Fault } {
     let count = r.u32()?
     w.cases.clear()
@@ -384,6 +410,7 @@ priv fn Lower.br_table(mut w: Lower, mut r: Reader) fails { Fault } {
     let default = r.u32()?
     let index = w.pop().id
     w.spill_memory(w.stack.len())
+    if count >= MIN_BYTE_CASES { index = w.byte_index(index) }
     w.cases.retain { c => c.depth != default }
     // Stable, so the values of each target stay in order.
     w.cases.sort_by { a, b => a.depth.cmp(b.depth) }

@@ -359,10 +359,17 @@ impl Body<'_> {
                     self.out.extend([0x02, 0x40]);
                     self.labels.push(None);
                 });
-                self.value(I32, 2);
-                self.masked(7);
-                let targets: Vec<u8> = (0..self.random.below(9)).map(|_| self.random.below(cases) as u8).collect();
-                self.out.extend([0x0e, targets.len() as u8]);
+                let table = if self.random.below(3) == 0 {
+                    self.byte();
+                    50 + self.random.below(210)
+                } else {
+                    self.value(I32, 2);
+                    self.masked(7);
+                    self.random.below(9)
+                };
+                let targets: Vec<u8> = (0..table).map(|_| self.random.below(cases) as u8).collect();
+                self.out.push(0x0e);
+                unsigned(&mut self.out, targets.len() as u64);
                 self.out.extend(targets);
                 let default = self.random.below(cases) as u8;
                 self.out.push(default);
@@ -449,6 +456,23 @@ impl Body<'_> {
         self.out.push(0x41);
         signed(&mut self.out, mask);
         self.out.push(0x71);
+    }
+
+    /// A byte like those that interpreters branch on: often in a local first, and often a constant more or less.
+    fn byte(&mut self) {
+        self.value(I32, 2);
+        self.masked(255);
+        if self.random.below(2) == 0 {
+            let local = self.locals.len();
+            self.locals.push(I32);
+            self.local(0x21, local);
+            self.local(0x20, local);
+        }
+        if self.random.below(2) == 0 {
+            self.out.push(0x41);
+            signed(&mut self.out, self.random.below(80) as i64 - 20);
+            self.out.push(0x6a + self.random.below(2) as u8);
+        }
     }
 
     fn address(&mut self) {

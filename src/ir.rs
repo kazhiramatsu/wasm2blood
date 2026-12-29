@@ -95,6 +95,10 @@ pub enum Node<'f> {
 
 const _: () = assert!(size_of::<Node>() == 16);
 
+/// A jump table on a byte covers all 256 values if it has at least this many cases. LLVM then drops the check for the
+/// range of the table. Fewer cases are better off with comparisons.
+pub const MIN_BYTE_CASES: usize = 64;
+
 pub fn split(v: u64) -> [u32; 2] {
     [v as u32, (v >> 32) as u32]
 }
@@ -119,6 +123,20 @@ impl<'f> Arena<'f> {
     #[inline]
     pub fn get(&self, id: Id<'f>) -> Node<'f> {
         self.nodes[id.0 as usize]
+    }
+
+    /// A value whose low byte is `id`, if `id` is never above 255.
+    pub fn byte(&self, id: Id<'f>) -> Option<Id<'f>> {
+        match self.get(id) {
+            Node::Load(0x2d | 0x31, ..) => Some(id),
+            Node::Unary(0xa7 | 0xad, value) => self.byte(value),
+            Node::Binary(0x71 | 0x83, value, mask) => match self.get(mask) {
+                Node::I32(255) | Node::I64([255, 0]) => Some(value),
+                Node::I32(0..255) | Node::I64([0..255, 0]) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub fn list(&mut self, items: impl ExactSizeIterator<Item = Id<'f>>) -> List<'f> {

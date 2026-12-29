@@ -5,7 +5,7 @@
 //! which measured faster than reaching them through one struct.
 
 use crate::{
-    ir::{Arena, Id, Label, List, Node, Ty, join},
+    ir::{Arena, Id, Label, List, MIN_BYTE_CASES, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
     structure::restructure,
@@ -895,31 +895,62 @@ impl<'f> Emit<'_, 'f, '_> {
         fits
     }
 
+    /// If a jump table over all values of a byte does for this index: the value with that byte, and what the index lacks to it.
+    fn byte_table(&self, index: Id<'f>, arms: List<'f>) -> Option<(Id<'f>, i32)> {
+        let (value, less) = match self.ir.get(index) {
+            Node::Binary(0x6b, value, by) if let Node::I32(by) = self.ir.get(by) => (value, by),
+            Node::Binary(0x6a, value, by) if let Node::I32(by) = self.ir.get(by) => (value, by.wrapping_neg()),
+            _ => (index, 0),
+        };
+        let value = self.ir.byte(value)?;
+        let cases = self.ir.items(arms).filter(|&id| matches!(self.ir.get(id), Node::I32(case) if (0..256).contains(&case.wrapping_add(less)))).count();
+        (cases >= MIN_BYTE_CASES).then_some((value, less))
+    }
+
     fn br_table(&mut self, index: Id<'f>, arms: List<'f>, mut arm: impl FnMut(&mut Self, Id<'f>, u32)) {
+        let byte = self.byte_table(index, arms);
         put!(self, "match ");
-        self.suffix(index, " {");
+        match byte {
+            Some((value, _)) => self.suffix(value, ".to_u8() {"),
+            None => self.suffix(index, " {"),
+        }
         self.nested(MATCH_COST, |e| {
             let ir = e.ir;
             let count = ir.items(arms).len();
             let mut cases = std::mem::take(&mut e.buffers.cases);
             cases.clear();
             let mut number_of_arm = 0;
+            let mut seen = [false; 256];
             for (i, id) in ir.items(arms).enumerate() {
                 if let Node::I32(case) = ir.get(id) {
-                    cases.push(case);
+                    match byte {
+                        None => cases.push(case),
+                        // The others never come up.
+                        Some((_, less)) => {
+                            let case = case.wrapping_add(less);
+                            if let Some(seen) = seen.get_mut(case as u32 as usize) {
+                                *seen = true;
+                                cases.push(case);
+                            }
+                        }
+                    }
                     continue;
+                }
+                let is_default = i + 1 == count;
+                if is_default && byte.is_some() {
+                    cases.extend((0..256).filter(|&case| !seen[case as usize]));
                 }
                 for cases in cases.chunks(MAX_CASES) {
                     e.line();
                     for (i, &case) in cases.iter().enumerate() {
                         put!(e, if i == 0 { "" } else { " | " });
                         number(e.out, case as u32 as u64);
-                        put!(e, "i32");
+                        put!(e, if byte.is_some() { "u8" } else { "i32" });
                     }
                     put!(e, " => {");
                     e.nested(0, |e| arm(e, id, number_of_arm));
                 }
-                if i + 1 == count {
+                if is_default && byte.is_none() {
                     e.line();
                     put!(e, "_ => {");
                     e.nested(0, |e| arm(e, id, number_of_arm));
