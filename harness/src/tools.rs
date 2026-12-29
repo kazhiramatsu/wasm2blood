@@ -49,6 +49,11 @@ impl Tools {
         self.root.join("target/release/wasm2blood")
     }
 
+    /// The converter that is written in Blood.
+    pub fn converter(&self) -> PathBuf {
+        self.root.join("target/converter/wasm2blood")
+    }
+
     pub fn wasm2go(&self) -> PathBuf {
         self.dir.join("bin/wasm2go")
     }

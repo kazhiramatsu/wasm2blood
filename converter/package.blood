@@ -1,0 +1,7 @@
+Package {
+    name: "wasm2blood"
+    version: "0.1.0"
+    entry: "wasm2blood.main"
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    deps: []
+}

@@ -1,0 +1,102 @@
+namespace wasm2blood
+
+/// Which functions call which. The calls of a function are a run of words: how many functions it calls directly, how many
+/// types it calls through the table, the functions, the types.
+///
+/// One thread fills this for the functions that it reads, and then all of them are merged.
+pub struct Calls { starts: Vec<u32>, words: Vec<u32> }
+
+/// Where the calls of `func` are, or 0 if there are none.
+@inline
+fn Calls.start(g: Calls, func: u32) -> u32 { g.starts[func] }
+
+@inline
+fn Calls.at(g: Calls, index: u32) -> u32 { g.words[index] }
+
+fn Calls.new() -> Calls { Calls { starts: [], words: [0] } }
+
+/// Notes the calls of the function after the last one noted.
+fn Calls.record(mut c: Calls, direct: Vec<u32>, indirect: Vec<u32>) {
+    if direct.len() + indirect.len() == 0 {
+        c.starts.push(0)
+        return
+    }
+    c.starts.push(c.words.len().to_u32())
+    c.words.push(direct.len().to_u32())
+    c.words.push(indirect.len().to_u32())
+    c.words.append_copy(direct)
+    c.words.append_copy(indirect)
+}
+
+/// Appends what the next thread found.
+fn Calls.merge(mut c: Calls, more: Calls) {
+    // Their word 0 is unused as well.
+    let shift = c.words.len().to_u32() - 1
+    for start in more.starts { c.starts.push(if start == 0 { 0u32 } else { start + shift }) }
+    c.words.reserve(more.words.len())
+    for i in 1..more.words.len() { c.words.push(more.words[i]) }
+}
+
+/// What is reachable from `queue`. The calls of the functions in `cut` do not count.
+fn reachable(g: Calls, move queue: Vec<u32>, funcs: u64, cut: Vec<u32>) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled(funcs, false)
+    while !queue.is_empty() {
+        let func = take_last(mut queue)
+        if seen[func] { continue }
+        seen[func] = true
+        if cut.contains(func) { continue }
+        let start = g.start(func)
+        if start == 0 { continue }
+        for i in 0..g.at(start) { queue.push(g.at(start + 2 + i)) }
+    }
+    seen
+}
+
+fn take_last(mut queue: Vec<u32>) -> u32 {
+    let last = queue.len() - 1
+    let item = queue[last]
+    queue.truncate(last)
+    item
+}
+
+/// What has to be translated.
+pub struct Live {
+    funcs: Vec<bool>
+    /// Canonical types that need a `call_indirect` dispatcher.
+    indirect: Vec<u32>
+}
+
+/// Functions that can run. A table entry only counts once a live function calls through the table with its type.
+fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
+    let seen: Vec<bool> = Vec.filled(m.funcs.len(), false)
+    let types: Vec<u32> = []
+    let queue: Vec<u32> = []
+    for e in m.exports { queue.push(e.func) }
+    if m.start is .Some(func) { queue.push(func) }
+    while !queue.is_empty() {
+        let func = take_last(mut queue)
+        if seen[func] { continue }
+        seen[func] = true
+        let start = g.start(func)
+        if start == 0 || cut.contains(func) { continue }
+        let direct = g.at(start)
+        for i in 0..direct { queue.push(g.at(start + 2 + i)) }
+        for i in 0..g.at(start + 1) {
+            let ty = g.at(start + 2 + direct + i)
+            if types.contains(ty) { continue }
+            types.push(ty)
+            for e in m.table { if m.funcs[e.func] == ty { queue.push(e.func) } }
+        }
+    }
+    types.sort_unstable()
+    Live { funcs: seen, indirect: types }
+}
+
+/// Everything that may be called from outside the call graph: exports, start and any function in a table.
+fn roots(m: Module) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for e in m.exports { all.push(e.func) }
+    if m.start is .Some(func) { all.push(func) }
+    all.append_copy(m.referenced)
+    all
+}

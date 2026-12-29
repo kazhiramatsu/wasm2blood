@@ -1,8 +1,8 @@
 //! One command for everything that decides whether a change is good: checks, KPIs, history and charts.
 
-mod allocations;
 mod cache;
 mod chart;
+mod converter;
 mod history;
 mod kpi;
 mod measure;
@@ -36,6 +36,10 @@ usage: cargo harness COMMAND
   spec [FILE...]                 run the official WebAssembly tests, or only the named files
   fuzz [--seed N] [--count N]    run random modules and compare with wasmtime
        [--again] [--mode MODE]     the modules of the last run; only one way of translating
+  converter                      build the converter that is written in Blood
+  converters [--rounds N]        time both converters with different numbers of threads
+  compare [WASM...]              translate all test modules, or the given files, with both converters
+          [--extract]              only write the modules to target/harness/compare/modules
   definitions                    print what each KPI means
 
 The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
@@ -80,6 +84,15 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
             }
             return spec(&tools, "fuzz", &spec::generated(&tools), &[], option("--mode"));
         }
+        Some("converter") => converter::build(&tools)?,
+        Some("converters") => {
+            run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
+            converter::build(&tools)?;
+            let mut results = measure::Results::new();
+            converter::measure(&tools, option("--rounds").map_or(Ok(5), |n| n.parse())?, &mut results)?;
+            println!("{}", kpi::converters(&results));
+        }
+        Some("compare") => return compare(&tools, &args[1..]),
         Some("definitions") => print!("{}", kpi::definitions()),
         _ => {
             print!("{USAGE}");
@@ -113,8 +126,19 @@ fn spec(tools: &Tools, group: &str, dir: &Path, only: &[String], mode: Option<&S
     Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
+fn compare(tools: &Tools, only: &[String]) -> Result<ExitCode> {
+    run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
+    converter::build(tools)?;
+    let extract = only.iter().any(|a| a == "--extract");
+    let (modules, found) = converter::compare(tools, if extract { &[] } else { only }, extract)?;
+    found.iter().take(100).for_each(|f| println!("DIFFERENT {f}"));
+    println!("{modules} modules, {} differences", found.len());
+    Ok(if found.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
 fn check(tools: &Tools) -> Result<ExitCode> {
     tools.require()?;
+    converter::check(tools)?;
     let fuzz = "fuzz/Cargo.toml";
     let steps: [&[&str]; 5] = [
         &["fmt", "--all", "--check"],
@@ -141,6 +165,8 @@ fn measure(tools: &Tools, out: &Path, rounds: u32) -> Result<ExitCode> {
     tools.require()?;
     fs::create_dir_all(out)?;
     run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
+    // By a child process, like everything large; see `measure::all`.
+    run(Command::new(std::env::current_exe()?).arg("converter"))?;
     let results = measure::all(tools, rounds)?;
     write_results(&tools.root.join("target/harness/results.tsv"), &results)?;
     let (report, failures) = record(tools, out, &results)?;

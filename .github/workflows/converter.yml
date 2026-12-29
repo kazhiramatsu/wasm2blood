@@ -1,0 +1,32 @@
+name: Converter
+
+# Quick answers about the converter in Blood while working on it.
+on:
+  push:
+    branches: ["try/converter*"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  converter:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Allow reading the CPU's instruction counter
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: nproc || sysctl -n hw.ncpu
+      - run: cargo harness converters --rounds 10 | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: cargo harness compare
+        if: ${{ !cancelled() }}

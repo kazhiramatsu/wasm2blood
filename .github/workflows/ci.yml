@@ -19,21 +19,25 @@ env:
 
 jobs:
   check:
-    name: Tests (${{ matrix.os }})
+    name: Tests (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
+        part: [official, others]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tools
-      - run: cargo harness check
       - run: cargo harness spec
-        if: ${{ !cancelled() }}
+        if: matrix.part == 'official'
+      - run: cargo harness check
+        if: matrix.part == 'others'
       - run: cargo harness fuzz --seed ${{ github.run_number }}
-        if: ${{ !cancelled() }}
+        if: ${{ matrix.part == 'others' && !cancelled() }}
+      - run: cargo harness compare # Also with the modules that `fuzz` made.
+        if: ${{ matrix.part == 'others' && !cancelled() }}
 
   # WAVM publishes no build for Linux on ARM. Built once, in a job that may not write anything here.
   wavm:

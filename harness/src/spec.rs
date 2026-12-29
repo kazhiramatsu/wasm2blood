@@ -139,6 +139,37 @@ pub fn official(tools: &Tools) -> PathBuf {
     tools.dir.join("spec").join(SPEC).join("test/core")
 }
 
+/// All modules in a directory of test files, valid or not. A directory that does not exist has none.
+pub fn modules(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut found = vec![];
+    for entry in fs::read_dir(dir).into_iter().flatten() {
+        let path = entry?.path();
+        if path.extension() != Some("wast".as_ref()) {
+            continue;
+        }
+        let (name, text) = (path.file_stem().unwrap().to_string_lossy().into_owned(), fs::read_to_string(&path)?);
+        let mut lexer = Lexer::new(&text);
+        lexer.allow_confusing_unicode(true);
+        let buffer = ParseBuffer::new_with_lexer(lexer)?;
+        let wast: Wast = parser::parse(&buffer).map_err(|e| format!("{name}: {e}"))?;
+        for directive in wast.directives {
+            let line = directive.span().linecol_in(&text).0 + 1;
+            let module = match directive {
+                WastDirective::Module(module) => Some(module),
+                WastDirective::AssertInvalid { module, .. } | WastDirective::AssertMalformed { module, .. } => Some(module),
+                WastDirective::AssertUnlinkable { module, .. } => Some(QuoteWat::Wat(module)),
+                WastDirective::AssertTrap { exec: WastExecute::Wat(module), .. } => Some(QuoteWat::Wat(module)),
+                _ => None,
+            };
+            // Text that is no module at all has no binary form.
+            if let Some(Ok(QuoteWatTest::Binary(wasm))) = module.map(|mut m| m.to_test()) {
+                found.push((format!("{name}-{line}"), wasm));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Runs the test files in `dir` that are named in `only`, or all of them.
 pub fn run(tools: &Tools, mode: &Mode, dir: &Path, only: &[String]) -> Result<Outcome> {
     let mut names: Vec<String> = fs::read_dir(dir)

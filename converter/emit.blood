@@ -1,0 +1,1086 @@
+namespace wasm2blood
+
+// IR -> Blood source text.
+//
+// Generated names: `f{n}` functions, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
+// `m` is linear memory and `g` holds the globals and allocator state; both are passed to every function, which measured
+// faster than reaching them through one struct.
+
+/// Blood 0.0.26 refuses a function with about 512 variables, less what is nested below them. Variables that share a
+/// `let` count once.
+const MAX_LETS: u64 = 256
+const LET_GROUP: u64 = 8
+/// Blood 0.0.26 refuses a `match` arm with more than about 1000 values.
+const MAX_CASES: u64 = 512
+
+/// Blood 0.0.26 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
+const IF_COST: u32 = 4
+const WHILE_COST: u32 = 3
+const MATCH_COST: u32 = 6
+const MAX_COST: u32 = 360
+
+/// "No region."
+const NO_REGION: u32 = 0xffff_ffff
+
+/// An enclosing `while true` that stands for a block or a loop.
+@derive(Copy)
+priv struct Region {
+    label: u32
+    is_loop: bool
+    /// A jump from a nested region targets this one, so `br` must be tested after that region.
+    hit: bool = false
+    /// Outermost region that a jump from inside leaves for.
+    outermost: u32 = NO_REGION
+}
+
+/// In a state machine: the state that a jump to an enclosing label leads to.
+@derive(Copy)
+priv struct State { label: u32, state: u32 }
+
+/// What is left to do in a state machine, the next thing last.
+@derive(Copy)
+priv enum Task {
+    /// Write the statements of `list` from `index` on.
+    Items { list: ListId, index: u32 }
+    /// End the current state, which continues with `next`, and start `state`.
+    Switch { next: u32, state: u32 }
+    LeaveRegion
+    Statement { id: NodeId }
+    /// Continue in a new state.
+    Continue
+}
+
+@derive(Copy)
+priv struct Variable { name: u8, index: u32, ty: Ty }
+
+/// Writes one function after the other to the end of `out`.
+pub struct Emit {
+    out: std.bytes.Bytes
+    /// Accesses compare with the current size of the memory.
+    strict: bool
+    /// Write every function as a state machine, with states as small as they can be. For testing.
+    state_machines: bool
+    /// Lists that `scan_all` still has to visit.
+    priv pending: Vec<ListId> = []
+    priv regions: Vec<Region> = []
+    priv states: Vec<State> = []
+    priv tasks: Vec<Task> = []
+    /// Labels inside the statement that `fits` looks at.
+    priv inner: Vec<u32> = []
+    priv locals: Vec<bool> = []
+    /// For each slot, a bit for each type it is used with.
+    priv slots: Vec<u8> = []
+    priv variables: Vec<Variable> = []
+    /// Values of a `br_table` that share the next jump.
+    priv cases: Vec<u32> = []
+    priv indent: u32 = 0
+    priv cost: u32 = 0
+    priv max_cost: u32 = 0
+    /// The cost beyond which the text will not be used.
+    priv give_up: u32 = 0
+    priv uses_flag: bool = false
+    /// The function reads or writes memory itself, so it holds its own view of it (`m`). Otherwise calls pass on `w`.
+    priv uses_memory: bool = false
+    /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
+    /// already ended with a jump.
+    priv piece: u32 = 0
+    priv state_count: u32 = 0
+    priv ended: bool = false
+}
+
+@inline(always)
+fn Emit.put(mut e: Emit, text: str) { e.out.push_str(text) }
+
+@inline(always)
+fn Emit.number(mut e: Emit, value: u32) { e.out.push_u64(value.to_u64()) }
+
+/// Appends one function, as a state machine if `flat` is set. Says whether it nests no deeper than Blood allows, which
+/// is always so for a state machine. Otherwise nothing is appended.
+fn Emit.function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) -> bool {
+    let start = e.out.len()
+    e.piece = if e.state_machines { WHILE_COST + MATCH_COST } else { MAX_COST }
+    e.write_function(ir, m, func, locals, body, flat)
+    if flat || e.max_cost <= MAX_COST { return true }
+    e.out.truncate(start)
+    false
+}
+
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
+fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, extra: str, t: FuncType) {
+    out.push_str("priv fn ")
+    out.push_str(name)
+    if index is .Some(i) { out.push_u64(i.to_u64()) }
+    out.push_str("(mut ")
+    out.push_str(memory)
+    out.push_str(": [u8], mut g: G")
+    out.push_str(extra)
+    for i in 0..t.params {
+        out.push_str(", p")
+        out.push_u64(i.to_u64())
+        out.push_str(": ")
+        out.push_str(m.values[t.at + i].name())
+    }
+    out.push_str(")")
+    if m.result(t) is .Some(ty) {
+        out.push_str(" -> ")
+        out.push_str(ty.name())
+    }
+    out.push_str(" {")
+}
+
+fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {
+    for i in 0..t.params {
+        out.push_str(", p")
+        out.push_u64(i.to_u64())
+    }
+}
+
+priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) {
+    e.indent = 0
+    e.cost = 0
+    e.max_cost = 0
+    e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
+    e.uses_flag = false
+    e.uses_memory = false
+    e.state_count = 0
+    e.ended = false
+    e.locals.clear()
+    for _ in 0..locals.len() { e.locals.push(false) }
+    e.slots.clear()
+    e.scan_all(ir, body)
+
+    // `w` is passed as a pointer to an address and a length, and the compiler reloads and rechecks both after every
+    // store and call. A local copy stays in registers, as long as its own address is never passed on. So calls go
+    // through `f`, which is inlined and hands `x` a fresh copy. Making that copy at each call instead takes Blood's
+    // borrow checker time quadratic in the number of calls.
+    let t = m.func_type(func)
+    e.put("@inline(always) ")
+    write_signature(mut e.out, m, "f", .Some(func), "m", "", t)
+    e.put(" x")
+    e.number(func)
+    e.put("(mut m[0..LEN], mut g")
+    write_arguments(mut e.out, t)
+    e.put(") }\n@overflow(wrap)\n")
+    write_signature(mut e.out, m, "x", .Some(func), "w", "", t)
+    e.indent = 1
+    if e.uses_memory {
+        e.line()
+        e.put("let m: [u8] = own(mut w)")
+    }
+    e.declare_variables(locals, t.params)
+    let after_lets = e.out.len()
+    let count = ir.count(body)
+    if flat {
+        e.state_machine(ir, body, t.results != 0)
+    } else {
+        for i in 0..count {
+            let id = ir.item(body, i)
+            let node = ir.get(id)
+            if node.kind == RETURN && i + 1 == count {
+                e.line()
+                e.value(ir, node_id(node.a))
+            } else {
+                e.stmt(ir, id)
+            }
+        }
+    }
+    if m.result(t) is .Some(ty) {
+        let returns = last_node(ir, body) is .Some(last) && last.kind == RETURN
+        if flat || !returns {
+            e.line()
+            e.put("assert false")
+            e.line()
+            e.put(ty.zero())
+        }
+    }
+    if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
+    e.put("\n}\n")
+}
+
+priv fn insert(mut out: std.bytes.Bytes, at: u64, text: str) {
+    let rest = out.len() - at
+    out.push_str(text)
+    out.copy_within(at + text.len(), at, rest)
+    for i in 0..text.len() { out.set(at + i, text.byte(i)) }
+}
+
+/// One `let` for each variable in use, or for groups of them if there are too many.
+priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
+    e.variables.clear()
+    for i in 0..locals.len() { if e.locals[i] { e.variables.push(Variable { name: 'v', index: i.to_u32(), ty: locals[i] }) } }
+    for i in 0..e.slots.len() {
+        for k in 0u8..4u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
+    }
+    let count = e.variables.len()
+    let size: u64 = if count > MAX_LETS { LET_GROUP } else { 1 }
+    let first: u64 = 0
+    while first < count {
+        let end = if count - first < size { count } else { first + size }
+        let several = end - first > 1
+        e.line()
+        e.put(if several { "let (" } else { "let " })
+        for i in first..end {
+            let v = e.variables[i]
+            if i > first { e.put(", ") }
+            e.out.push_byte(v.name)
+            e.number(v.index)
+            if v.name == 's' { e.put(v.ty.name()) }
+            if !several {
+                e.put(": ")
+                e.put(v.ty.name())
+            }
+        }
+        e.put(if several { ") = (" } else { " = " })
+        for i in first..end {
+            let v = e.variables[i]
+            if i > first { e.put(", ") }
+            if v.name == 'v' && v.index < params {
+                e.put("p")
+                e.number(v.index)
+            } else {
+                e.put(v.ty.zero())
+            }
+        }
+        if several { e.put(")") }
+        first = end
+    }
+}
+
+// ---- which variables exist ----
+
+/// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
+priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
+    e.pending.push(body)
+    while (try e.pending.pop()) is .Ok(list) { e.scan_list(ir, list) }
+}
+
+priv fn Emit.scan_list(mut e: Emit, ir: Arena, list: ListId) {
+    for i in 0..ir.count(list) { e.scan(ir, ir.item(list, i)) }
+}
+
+priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind >= 0x45 && n.kind <= 0xc4 {
+        e.scan(ir, node_id(n.a))
+        if SIGNATURES[n.kind].count == 2 { e.scan(ir, node_id(n.b)) }
+        return
+    }
+    if n.kind >= 0x28 && n.kind <= 0x3e {
+        e.uses_memory = true
+        e.scan(ir, node_id(n.b))
+        if n.kind >= 0x36 { e.scan(ir, node_id(n.c)) }
+        return
+    }
+    match n.kind {
+        LOCAL => { e.locals[n.a] = true }
+        SLOT => e.mark_slot(n)
+        SET_LOCAL => {
+            e.locals[n.a] = true
+            e.scan(ir, node_id(n.b))
+        }
+        SET_SLOT => {
+            e.mark_slot(n)
+            e.scan(ir, node_id(n.c))
+        }
+        MEM_GROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
+        SELECT | MEM_COPY | MEM_FILL => {
+            if n.kind != SELECT { e.uses_memory = true }
+            e.scan(ir, node_id(n.a))
+            e.scan(ir, node_id(n.b))
+            e.scan(ir, node_id(n.c))
+        }
+        CALL => e.scan_list(ir, list_id(n.b))
+        BLOCK | LOOP => e.pending.push(list_id(n.b))
+        SEQ => e.pending.push(list_id(n.a))
+        CALL_INDIRECT => {
+            e.scan(ir, node_id(n.b))
+            e.scan_list(ir, list_id(n.c))
+        }
+        BR_TABLE => {
+            e.scan(ir, node_id(n.a))
+            e.pending.push(list_id(n.b))
+        }
+        IF => {
+            e.scan(ir, node_id(n.a))
+            e.pending.push(list_id(n.b))
+            e.pending.push(list_id(n.c))
+        }
+        _ => ()
+    }
+}
+
+/// Notes the slot and type in `a` and `b`.
+priv fn Emit.mark_slot(mut e: Emit, n: Node) {
+    while e.slots.len() <= n.a { e.slots.push(0) }
+    e.slots[n.a] = e.slots[n.a] | (1u32 << n.b).to_u8()
+}
+
+// ---- text helpers ----
+
+const INDENT: str = "\n        "
+
+@inline
+priv fn Emit.line(mut e: Emit) {
+    // Deep nesting would otherwise make the text quadratic in the input size.
+    let depth = if e.indent > 8 { 8u32 } else { e.indent }
+    e.out.push_str_range(INDENT, 0, depth.to_u64() + 1)
+}
+
+@inline
+priv fn Emit.slot(mut e: Emit, n: Node) {
+    e.put("s")
+    e.number(n.a)
+    e.put(TYPE_NAMES[n.b])
+}
+
+priv fn Emit.open(mut e: Emit, cost: u32) {
+    e.cost += cost
+    if e.cost > e.max_cost { e.max_cost = e.cost }
+    e.indent += 1
+}
+
+priv fn Emit.close(mut e: Emit, cost: u32) {
+    e.indent -= 1
+    e.cost -= cost
+    e.line()
+    e.put("}")
+}
+
+// ---- expressions ----
+
+priv fn is_bool(n: Node) -> bool {
+    n.kind >= 0x45 && n.kind <= 0x66
+}
+
+const COMPARISONS: [str; 10] = [" == ", " != ", " < ", " < ", " > ", " > ", " <= ", " <= ", " >= ", " >= "]
+const FLOAT_COMPARISONS: [str; 6] = [" == ", " != ", " < ", " > ", " <= ", " >= "]
+
+/// Writes `id != 0` as a Blood `bool`.
+priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    let op = n.kind
+    let a = node_id(n.a)
+    let b = node_id(n.b)
+    if op == 0x45 {
+        if is_bool(ir.get(a)) {
+            e.put("!(")
+            e.cond(ir, a)
+            e.put(")")
+        } else {
+            e.value(ir, a)
+            e.put(" == 0i32")
+        }
+    } else if op == 0x50 {
+        e.value(ir, a)
+        e.put(" == 0i64")
+    } else if op >= 0x46 && op <= 0x5a {
+        let wide = op > 0x50
+        let index = if wide { op - 0x51 } else { op - 0x46 }
+        let unsigned = index >= 2 && index % 2 == 1
+        e.value(ir, a)
+        if unsigned { e.unsigned(wide) }
+        e.put(COMPARISONS[index])
+        e.value(ir, b)
+        if unsigned { e.unsigned(wide) }
+    } else if op >= 0x5b && op <= 0x66 {
+        e.value(ir, a)
+        e.put(FLOAT_COMPARISONS[(op - 0x5b) % 6])
+        e.value(ir, b)
+    } else {
+        e.value(ir, id)
+        e.put(" != 0i32")
+    }
+}
+
+@inline
+priv fn Emit.unsigned(mut e: Emit, wide: bool) { e.put(if wide { ".to_u64()" } else { ".to_u32()" }) }
+
+@inline
+priv fn Emit.signed(mut e: Emit, wide: bool) { e.put(if wide { ".to_i64()" } else { ".to_i32()" }) }
+
+priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
+    for i in 0..ir.count(args) {
+        e.put(", ")
+        e.value(ir, ir.item(args, i))
+    }
+    e.put(")")
+}
+
+/// The memory and the globals, which every call passes on.
+priv fn Emit.context(mut e: Emit) { e.put(if e.uses_memory { "(mut m, mut g" } else { "(mut w, mut g" }) }
+
+priv fn bits_of(n: Node) -> u64 { n.a.to_u64() | n.b.to_u64() << 32 }
+
+const LOADS: [str; 14] = ["ld32", "ld64", "ldf32", "ldf64", "ld8s", "ld8u", "ld16s", "ld16u", "ld8s64", "ld8u64", "ld16s64", "ld16u64", "ld32s64", "ld32u64"]
+const STORES: [str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w", "st16w", "st32w"]
+
+/// What stands before and after the operand of a unary instruction.
+@derive(Copy)
+priv struct Around { before: u8, after: u8 }
+
+/// Texts that [[around]] refers to.
+const PIECES: [str; 49] = [
+    "", ")", "(-", "std.f32.abs(", "std.f32.ceil(", "std.f32.floor(", "std.f32.trunc(", "std.f32.round_ties_even(", "std.f32.sqrt(", "std.f64.abs(",
+    "std.f64.ceil(", "std.f64.floor(", "std.f64.trunc(", "std.f64.round_ties_even(", "std.f64.sqrt(", "i32_trunc_f32_s(", "i32_trunc_f32_u(",
+    "i32_trunc_f64_s(", "i32_trunc_f64_u(", "i64_trunc_f32_s(", "i64_trunc_f32_u(", "i64_trunc_f64_s(", "i64_trunc_f64_u(", "std.f32.from_bits(",
+    "std.f64.from_bits(", ".to_u32().leading_zeros().to_i32()", ".to_u32().trailing_zeros().to_i32()", ".to_u32().popcount().to_i32()",
+    ".to_u64().leading_zeros().to_i64()", ".to_u64().trailing_zeros().to_i64()", ".to_u64().popcount().to_i64()", ".to_i32()", ".to_i64()",
+    ".to_u32().to_i64()", ".to_f32()", ".to_u32().to_f32()", ".to_u64().to_f32()", ".to_f64()", ".to_u32().to_f64()", ".to_u64().to_f64()",
+    ".to_bits().to_i32()", ".to_bits().to_i64()", ".to_u32())", ".to_u64())", ".to_i8().to_i32()", ".to_i16().to_i32()", ".to_i8().to_i64()",
+    ".to_i16().to_i64()", ".to_i32().to_i64()",
+]
+
+priv fn around(op: u32) -> Around {
+    let (before, after): (u8, u8) = match op {
+        0x67 => (0, 25)
+        0x68 => (0, 26)
+        0x69 => (0, 27)
+        0x79 => (0, 28)
+        0x7a => (0, 29)
+        0x7b => (0, 30)
+        0x8b => (3, 1)
+        0x8c | 0x9a => (2, 1)
+        0x8d => (4, 1)
+        0x8e => (5, 1)
+        0x8f => (6, 1)
+        0x90 => (7, 1)
+        0x91 => (8, 1)
+        0x99 => (9, 1)
+        0x9b => (10, 1)
+        0x9c => (11, 1)
+        0x9d => (12, 1)
+        0x9e => (13, 1)
+        0x9f => (14, 1)
+        0xa7 | 0xd0 | 0xd2 => (0, 31)
+        0xa8 => (15, 1)
+        0xa9 => (16, 1)
+        0xaa => (17, 1)
+        0xab => (18, 1)
+        0xac | 0xd4 | 0xd6 => (0, 32)
+        0xad => (0, 33)
+        0xae => (19, 1)
+        0xaf => (20, 1)
+        0xb0 => (21, 1)
+        0xb1 => (22, 1)
+        0xb2 | 0xb4 | 0xb6 => (0, 34)
+        0xb3 => (0, 35)
+        0xb5 => (0, 36)
+        0xb7 | 0xb9 | 0xbb => (0, 37)
+        0xb8 => (0, 38)
+        0xba => (0, 39)
+        0xbc => (0, 40)
+        0xbd => (0, 41)
+        0xbe => (23, 42)
+        0xbf => (24, 43)
+        0xc0 => (0, 44)
+        0xc1 => (0, 45)
+        0xc2 => (0, 46)
+        0xc3 => (0, 47)
+        0xc4 => (0, 48)
+        _ => (0, 0)
+    }
+    Around { before, after }
+}
+
+priv fn all_around() -> [Around; 256] {
+    let table = [around(0); 256]
+    for op in 0u32..256u32 { table[op] = around(op) }
+    table
+}
+
+const AROUND: [Around; 256] = all_around()
+
+priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    let op = n.kind
+    if op == LOCAL {
+        e.put("v")
+        e.number(n.a)
+    } else if op == SLOT {
+        e.slot(n)
+    } else if op == I32 {
+        if n.a == 0x8000_0000 {
+            e.put("std.i32.MIN")
+        } else if n.a >> 31 != 0 {
+            e.put("(-")
+            e.number(0u32.wrapping_sub(n.a))
+            e.put("i32)")
+        } else {
+            e.number(n.a)
+            e.put("i32")
+        }
+    } else if op >= 0x45 && op <= 0xc4 {
+        e.arithmetic(ir, id, n)
+    } else if op >= 0x28 && op <= 0x35 {
+        e.put(LOADS[op - 0x28])
+        e.put(if e.strict { "_in(m, " } else { "(m, " })
+        e.address(ir, node_id(n.b), n.a)
+        e.put(if e.strict { ", g.pages)" } else { ")" })
+    } else {
+        e.other_value(ir, n)
+    }
+}
+
+priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
+    match n.kind {
+        I64 => {
+            let v = bits_of(n)
+            if v == 0x8000_0000_0000_0000 {
+                e.put("std.i64.MIN")
+            } else if v >> 63 != 0 {
+                e.put("(-")
+                e.out.push_u64(0u64.wrapping_sub(v))
+                e.put("i64)")
+            } else {
+                e.out.push_u64(v)
+                e.put("i64")
+            }
+        }
+        F32 => {
+            e.put("std.f32.from_bits(")
+            e.number(n.a)
+            e.put("u32)")
+        }
+        F64 => {
+            e.put("std.f64.from_bits(")
+            e.out.push_u64(bits_of(n))
+            e.put("u64)")
+        }
+        GLOBAL => {
+            e.put("g.g")
+            e.number(n.a)
+        }
+        MEM_SIZE => e.put("g.pages")
+        MEM_GROW => {
+            e.put("grow(mut g, ")
+            e.value(ir, node_id(n.a))
+            e.put(")")
+        }
+        SELECT => {
+            e.put("(if ")
+            e.cond(ir, node_id(n.a))
+            e.put(" { ")
+            e.value(ir, node_id(n.b))
+            e.put(" } else { ")
+            e.value(ir, node_id(n.c))
+            e.put(" })")
+        }
+        CALL => {
+            e.put("f")
+            e.number(n.a)
+            e.context()
+            e.args(ir, list_id(n.b))
+        }
+        CALL_INDIRECT => {
+            e.put("ci")
+            e.number(n.a)
+            e.context()
+            e.put(", ")
+            e.value(ir, node_id(n.b))
+            e.args(ir, list_id(n.c))
+        }
+        // Saturating truncation: Blood's conversions already saturate and map NaN to 0.
+        0xd0 | 0xd2 => e.converted(ir, n, ".to_i32()")
+        0xd1 | 0xd3 => e.converted(ir, n, ".to_u32().to_i32()")
+        0xd4 | 0xd6 => e.converted(ir, n, ".to_i64()")
+        0xd5 | 0xd7 => e.converted(ir, n, ".to_u64().to_i64()")
+        // A statement in value position.
+        _ => { assert false }
+    }
+}
+
+priv fn Emit.converted(mut e: Emit, ir: Arena, n: Node, how: str) {
+    e.value(ir, node_id(n.a))
+    e.put(how)
+}
+
+priv fn Emit.arithmetic(mut e: Emit, ir: Arena, id: NodeId, n: Node) {
+    let op = n.kind
+    if op <= 0x66 {
+        e.put("(if ")
+        e.cond(ir, id)
+        e.put(" { 1i32 } else { 0i32 })")
+        return
+    }
+    // LLVM may turn `x * 1.0` into `x`, although the product of a signaling NaN is a quiet one.
+    let quiet = e.strict && (op >= 0x8d && op <= 0x97 || op == 0xb6 || op >= 0x9b && op <= 0xa5 || op == 0xbb)
+    if quiet { e.put(if op <= 0x97 || op == 0xb6 { "quiet32(" } else { "quiet64(" }) }
+    if SIGNATURES[op].count == 1 {
+        let text = AROUND[op]
+        e.put(PIECES[text.before])
+        e.value(ir, node_id(n.a))
+        e.put(PIECES[text.after])
+    } else {
+        e.binary(ir, op, node_id(n.a), node_id(n.b))
+    }
+    if quiet { e.put(")") }
+}
+
+priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+    // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
+    let far = offset >> 23 != 0 && !e.strict
+    if far { e.put("far(") }
+    e.value(ir, address)
+    e.put(", ")
+    e.number(offset)
+    e.put(if far { "u64), 0u64" } else { "u64" })
+}
+
+/// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s
+const OPERATORS: [str; 12] = [" + ", " - ", " * ", " / ", " / ", " % ", " % ", " & ", " | ", " ^ ", " << ", " >> "]
+const FLOAT_CALLS: [str; 6] = ["std.f32.minimum(", "std.f32.maximum(", "std.f32.copysign(", "std.f64.minimum(", "std.f64.maximum(", "std.f64.copysign("]
+
+priv fn is_integer(n: Node, value: u64) -> bool {
+    n.kind == I32 && n.a == value.to_u32() || n.kind == I64 && bits_of(n) == value
+}
+
+priv fn Emit.infix(mut e: Emit, ir: Arena, a: NodeId, op: str, b: NodeId) {
+    e.value(ir, a)
+    e.put(op)
+    e.value(ir, b)
+}
+
+priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
+    if op >= 0x92 {
+        let wide = op >= 0xa0
+        let index = if wide { op - 0xa0 } else { op - 0x92 }
+        if index < 4 {
+            e.put("(")
+            e.infix(ir, a, OPERATORS[index], b)
+        } else {
+            e.put(FLOAT_CALLS[if wide { index - 1 } else { index - 4 }])
+            e.infix(ir, a, ", ", b)
+        }
+        e.put(")")
+        return
+    }
+    let wide = op >= 0x7c
+    let index = if wide { op - 0x7c } else { op - 0x6a }
+    if index >= 3 && index <= 6 && is_integer(ir.get(b), 0) {
+        // Always traps, but Blood refuses to compile it.
+        e.put(if wide { "i64_by_zero(" } else { "i32_by_zero(" })
+        e.value(ir, a)
+        e.put(")")
+    } else if index == 5 && !is_safe_divisor(ir.get(b)) {
+        // The smallest number % -1 is 0 in wasm, but an overflow in Blood.
+        e.put(if wide { "i64_rem_s(" } else { "i32_rem_s(" })
+        e.infix(ir, a, ", ", b)
+        e.put(")")
+    } else if index == 4 || index == 6 || index == 12 {
+        e.put("(")
+        e.value(ir, a)
+        e.unsigned(wide)
+        e.put(if index == 12 { " >> " } else { OPERATORS[index] })
+        e.value(ir, b)
+        e.unsigned(wide)
+        e.put(")")
+        e.signed(wide)
+    } else if index >= 13 {
+        e.value(ir, a)
+        e.unsigned(wide)
+        e.put(if index == 13 { ".rotate_left((" } else { ".rotate_right((" })
+        e.value(ir, b)
+        e.put(if wide { " & 63i64)" } else { " & 31i32)" })
+        e.unsigned(wide)
+        e.put(")")
+        e.signed(wide)
+    } else {
+        e.put("(")
+        e.infix(ir, a, OPERATORS[index], b)
+        e.put(")")
+    }
+}
+
+/// A constant other than -1.
+priv fn is_safe_divisor(n: Node) -> bool {
+    (n.kind == I32 || n.kind == I64) && !is_integer(n, 0xffff_ffff_ffff_ffff)
+}
+
+// ---- statements ----
+
+priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId) {
+    for i in 0..ir.count(list) {
+        // Too deep already, so all this will be written again in another way.
+        if e.max_cost > e.give_up { return }
+        e.stmt(ir, ir.item(list, i))
+    }
+}
+
+priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind == SEQ {
+        e.stmts(ir, list_id(n.a))
+        return
+    }
+    e.line()
+    if n.kind >= 0x36 && n.kind <= 0x3e {
+        e.put(STORES[n.kind - 0x36])
+        e.put(if e.strict { "_in(mut m, " } else { "(mut m, " })
+        e.address(ir, node_id(n.b), n.a)
+        e.put(", ")
+        e.value(ir, node_id(n.c))
+        e.put(if e.strict { ", g.pages)" } else { ")" })
+        return
+    }
+    match n.kind {
+        SET_LOCAL => {
+            e.put("v")
+            e.number(n.a)
+            e.put(" = ")
+            e.value(ir, node_id(n.b))
+        }
+        SET_SLOT => {
+            e.slot(n)
+            e.put(" = ")
+            e.value(ir, node_id(n.c))
+        }
+        SET_GLOBAL => {
+            e.put("g.g")
+            e.number(n.a)
+            e.put(" = ")
+            e.value(ir, node_id(n.b))
+        }
+        EVAL => e.value(ir, node_id(n.a))
+        MEM_COPY => {
+            // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
+            let length = ir.get(node_id(n.c))
+            let short = length.kind == I32 && length.a == 16 && !e.strict
+            e.put(if short { "copy16(mut m, " } else if e.strict { "copy_in(mut m, " } else { "copy(mut m, " })
+            e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+            if !short {
+                e.put(", ")
+                e.value(ir, node_id(n.c))
+            }
+            e.put(if e.strict { ", g.pages)" } else { ")" })
+        }
+        MEM_FILL => {
+            e.put(if e.strict { "fill_in(mut m, " } else { "fill(mut m, " })
+            e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+            e.put(", ")
+            e.value(ir, node_id(n.c))
+            e.put(if e.strict { ", g.pages)" } else { ")" })
+        }
+        IF => {
+            e.put("if ")
+            e.cond(ir, node_id(n.a))
+            e.put(" {")
+            e.open(IF_COST)
+            e.stmts(ir, list_id(n.b))
+            e.close(IF_COST)
+            if ir.count(list_id(n.c)) > 0 {
+                e.put(" else {")
+                e.open(IF_COST)
+                e.stmts(ir, list_id(n.c))
+                e.close(IF_COST)
+            }
+        }
+        BLOCK => e.region(ir, n.a, false, list_id(n.b))
+        LOOP => e.region(ir, n.a, true, list_id(n.b))
+        BR => e.jump(n.a)
+        BR_IF => {
+            e.put("if ")
+            e.cond(ir, node_id(n.b))
+            e.put(" { ")
+            e.jump(n.a)
+            e.put(" }")
+        }
+        BR_TABLE => e.table(ir, node_id(n.a), list_id(n.b), NONE)
+        RETURN => {
+            e.put("return ")
+            e.value(ir, node_id(n.a))
+        }
+        RETURN_VOID => e.put("return")
+        TRAP => e.put("assert false")
+        // A value in statement position.
+        _ => { assert false }
+    }
+}
+
+priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
+    e.regions.push(Region { label, is_loop })
+    e.put("while true {")
+    e.open(WHILE_COST)
+    e.stmts(ir, body)
+    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID)
+    if !leaves {
+        e.line()
+        e.put("break")
+    }
+    e.close(WHILE_COST)
+    let index = e.regions.len() - 1
+    let outermost = e.regions[index].outermost
+    e.regions.truncate(index)
+    if index == 0 { return }
+    // A jump that crossed the region just closed has set `br` and left it with `break`.
+    let parent = e.regions[index - 1]
+    let crosses = outermost < index.to_u32() - 1
+    if crosses && outermost < parent.outermost { e.regions[index - 1].outermost = outermost }
+    if parent.hit {
+        e.regions[index - 1].hit = false
+        e.line()
+        e.put("if br == ")
+        e.number(parent.label)
+        e.put(if parent.is_loop { "i32 { br = 0i32; continue }" } else { "i32 { br = 0i32; break }" })
+    }
+    if crosses {
+        e.line()
+        e.put("if br != 0i32 { break }")
+    }
+}
+
+priv fn Emit.jump(mut e: Emit, label: u32) {
+    let count = e.regions.len()
+    if count == 0 {
+        e.go(state_of(e.states, label))
+        e.put("; continue")
+        return
+    }
+    let inner = e.regions[count - 1]
+    if inner.label == label {
+        e.put(if inner.is_loop { "continue" } else { "break" })
+        return
+    }
+    let target = region_of(e.regions, label)
+    e.regions[target].hit = true
+    if target < inner.outermost { e.regions[count - 1].outermost = target }
+    e.uses_flag = true
+    e.put("br = ")
+    e.number(label)
+    e.put("i32; break")
+}
+
+/// Labels increase with nesting.
+priv fn region_of(regions: Vec<Region>, label: u32) -> u32 {
+    std.slice.partition_point<Region>(regions, { r => r.label < label }).to_u32()
+}
+
+priv fn state_of(states: Vec<State>, label: u32) -> u32 {
+    states[std.slice.partition_point<State>(states, { s => s.label < label })].state
+}
+
+// ---- state machines ----
+
+/// `while true { match pc { 0 => {..} 1 => {..} } }`: every statement that is too deep, or that is left by a jump from
+/// inside a loop of its own, is cut into states. Everything else keeps its structure.
+priv fn Emit.state_machine(mut e: Emit, ir: Arena, body: ListId, returns: bool) {
+    e.line()
+    e.put("let pc: i32 = 0i32")
+    e.line()
+    e.put("while true {")
+    e.open(WHILE_COST)
+    e.line()
+    e.put("match pc {")
+    e.open(MATCH_COST)
+    e.state_count = 1
+    e.open_state(0)
+    e.tasks.clear()
+    e.tasks.push(.Items { list: body, index: 0 })
+    while (try e.tasks.pop()) is .Ok(task) {
+        match task {
+            .Items { list, index } => {
+                if index == ir.count(list) { continue }
+                e.tasks.push(.Items { list, index: index + 1 })
+                e.flat_stmt(ir, ir.item(list, index))
+            }
+            .Switch { next, state } => e.switch_state(next, state)
+            .Statement(id) => e.flat_stmt(ir, id)
+            .LeaveRegion => e.states.truncate(e.states.len() - 1)
+            .Continue => {
+                let after = e.new_state()
+                e.switch_state(after, after)
+            }
+        }
+    }
+    if !e.ended {
+        // Only a function without a result reaches its end this way.
+        e.line()
+        e.put(if returns { "assert false" } else { "return" })
+    }
+    e.line()
+    e.put("}")
+    e.line()
+    e.put("_ => { assert false }")
+    e.close(MATCH_COST)
+    e.close(WHILE_COST)
+}
+
+priv fn Emit.new_state(mut e: Emit) -> u32 {
+    e.state_count += 1
+    e.state_count - 1
+}
+
+priv fn Emit.open_state(mut e: Emit, state: u32) {
+    e.line()
+    e.number(state)
+    e.put("i32 => {")
+    e.ended = false
+}
+
+/// Ends the current state, continuing with `next` unless it has jumped already, and starts `state`.
+priv fn Emit.switch_state(mut e: Emit, next: u32, state: u32) {
+    if !e.ended {
+        e.line()
+        e.go(next)
+    }
+    e.line()
+    e.put("}")
+    e.open_state(state)
+}
+
+priv fn Emit.go(mut e: Emit, state: u32) {
+    e.put("pc = ")
+    e.number(state)
+    e.put("i32")
+}
+
+/// Leaves the statements inside to `tasks`, for the same reason as in `scan_all`.
+priv fn Emit.flat_stmt(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind == SEQ {
+        e.tasks.push(.Items { list: list_id(n.a), index: 0 })
+        return
+    }
+    if e.fits(ir, n, WHILE_COST + MATCH_COST) {
+        e.ended = n.kind == BR || n.kind == RETURN || n.kind == RETURN_VOID
+        e.stmt(ir, id)
+        return
+    }
+    match n.kind {
+        BLOCK => {
+            let after = e.new_state()
+            e.states.push(State { label: n.a, state: after })
+            e.tasks.push(.Switch { next: after, state: after })
+            e.tasks.push(.LeaveRegion)
+            e.tasks.push(.Items { list: list_id(n.b), index: 0 })
+        }
+        LOOP => {
+            let head = e.new_state()
+            e.switch_state(head, head)
+            e.states.push(State { label: n.a, state: head })
+            e.tasks.push(.Continue)
+            e.tasks.push(.LeaveRegion)
+            e.tasks.push(.Items { list: list_id(n.b), index: 0 })
+        }
+        BR_TABLE => {
+            let after = e.new_state()
+            // One state for each arm.
+            let arms = list_id(n.b)
+            let first = e.state_count
+            for i in 0..ir.count(arms) { if ir.get(ir.item(arms, i)).kind != I32 { e.state_count += 1 } }
+            e.line()
+            e.table(ir, node_id(n.a), arms, first)
+            e.ended = true
+            e.tasks.push(.Switch { next: after, state: after })
+            let state = e.state_count
+            for i in 1..ir.count(arms) + 1 {
+                let arm = ir.item(arms, ir.count(arms) - i)
+                if ir.get(arm).kind == I32 { continue }
+                state -= 1
+                e.tasks.push(.Statement { id: arm })
+                e.tasks.push(.Switch { next: after, state })
+            }
+        }
+        // Only nested statements can fail to fit, so this is an `if`.
+        _ => {
+            let then = e.new_state()
+            let after = e.new_state()
+            let has_else = ir.count(list_id(n.c)) > 0
+            let other = if has_else { e.new_state() } else { after }
+            e.line()
+            e.put("pc = if ")
+            e.cond(ir, node_id(n.a))
+            e.put(" { ")
+            e.number(then)
+            e.put("i32 } else { ")
+            e.number(other)
+            e.put("i32 }")
+            e.ended = true
+            e.switch_state(then, then)
+            e.tasks.push(.Switch { next: after, state: after })
+            if has_else {
+                e.tasks.push(.Items { list: list_id(n.c), index: 0 })
+                e.tasks.push(.Switch { next: after, state: other })
+            }
+            e.tasks.push(.Items { list: list_id(n.b), index: 0 })
+        }
+    }
+}
+
+/// Whether a statement can stay in one piece inside a state.
+priv fn Emit.fits(mut e: Emit, ir: Arena, n: Node, cost: u32) -> bool {
+    match n.kind {
+        SEQ => cost <= e.piece && e.all_fit(ir, list_id(n.a), cost)
+        IF => cost + IF_COST <= e.piece && e.all_fit(ir, list_id(n.b), cost + IF_COST) && e.all_fit(ir, list_id(n.c), cost + IF_COST)
+        // Where all arms just jump, the depth of the `match` itself does not matter.
+        BR_TABLE => e.all_fit(ir, list_id(n.b), cost + MATCH_COST)
+        BLOCK | LOOP => {
+            if cost + WHILE_COST > e.piece { return false }
+            e.inner.push(n.a)
+            let fit = e.all_fit(ir, list_id(n.b), cost + WHILE_COST)
+            e.inner.truncate(e.inner.len() - 1)
+            fit
+        }
+        // `continue` reaches the state machine only if no loop is in between.
+        BR | BR_IF => e.inner.is_empty() || e.inner.contains(n.a)
+        _ => true
+    }
+}
+
+priv fn Emit.all_fit(mut e: Emit, ir: Arena, list: ListId, cost: u32) -> bool {
+    for i in 0..ir.count(list) { if !e.fits(ir, ir.get(ir.item(list, i)), cost) { return false } }
+    true
+}
+
+/// Writes a `match`. In a state machine, its arms may only lead to the states from `states` on, one for each arm.
+priv fn Emit.table(mut e: Emit, ir: Arena, index: NodeId, arms: ListId, states: u32) {
+    e.put("match ")
+    e.value(ir, index)
+    e.put(" {")
+    e.open(MATCH_COST)
+    let count = ir.count(arms)
+    // Arms may contain tables, which put their values behind these.
+    let base = e.cases.len()
+    let state = states
+    for i in 0..count {
+        let id = ir.item(arms, i)
+        let n = ir.get(id)
+        if n.kind == I32 {
+            e.cases.push(n.a)
+            continue
+        }
+        let first = base
+        let last = e.cases.len()
+        while first < last {
+            let end = if last - first < MAX_CASES { last } else { first + MAX_CASES }
+            e.line()
+            for k in first..end {
+                if k > first { e.put(" | ") }
+                e.number(e.cases[k])
+                e.put("i32")
+            }
+            e.put(" => {")
+            e.arm(ir, id, state)
+            first = end
+        }
+        if i + 1 == count {
+            e.line()
+            e.put("_ => {")
+            e.arm(ir, id, state)
+        }
+        e.cases.truncate(base)
+        if state != NONE { state += 1 }
+    }
+    e.close(MATCH_COST)
+}
+
+priv fn Emit.arm(mut e: Emit, ir: Arena, id: NodeId, state: u32) {
+    e.open(0)
+    if state == NONE {
+        e.stmt(ir, id)
+    } else {
+        e.line()
+        e.go(state)
+    }
+    e.close(0)
+}

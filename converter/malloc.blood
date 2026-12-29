@@ -1,0 +1,115 @@
+namespace wasm2blood
+
+/// The functions of the module's `malloc`, by index.
+@derive(Copy)
+pub struct Family {
+    malloc: Option<u32> = .None
+    free: Option<u32> = .None
+    calloc: Option<u32> = .None
+    realloc: Option<u32> = .None
+}
+
+pub struct Member { name: str, func: u32 }
+
+fn Family.members(f: Family) -> Vec<Member> {
+    let all: Vec<Member> = []
+    if f.malloc is .Some(func) { all.push(Member { name: "malloc", func }) }
+    if f.free is .Some(func) { all.push(Member { name: "free", func }) }
+    if f.calloc is .Some(func) { all.push(Member { name: "calloc", func }) }
+    if f.realloc is .Some(func) { all.push(Member { name: "realloc", func }) }
+    all
+}
+
+fn Family.funcs(f: Family) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for m in f.members() { all.push(m.func) }
+    all
+}
+
+/// Parses `malloc=75,free=78,calloc=80,realloc=81`.
+fn Family.parse(text: str) -> Option<Family> {
+    let family = Family {}
+    for part in text.split(",") {
+        let sides = part.split("=")
+        if sides.len() != 2 { return .None }
+        let index = std.num.parse_u32(sides[1].trim()) catch { _ => return .None }
+        match sides[0].trim() {
+            "malloc" => { family.malloc = .Some(index) }
+            "free" => { family.free = .Some(index) }
+            "calloc" => { family.calloc = .Some(index) }
+            "realloc" => { family.realloc = .Some(index) }
+            _ => return .None
+        }
+    }
+    .Some(family)
+}
+
+/// Shared with the rest of the program by every libc, and independent of allocator state.
+const STATELESS: [str; 6] = ["memcpy", "memmove", "memset", "abort", "__wasi_proc_exit", "__errno_location"]
+
+/// The family if every member is known and nothing else touches the original allocator; otherwise the reason.
+fn find_malloc(m: Module, wasm: [u8], g: Calls, given: Option<Family>) -> Family fails { Error } {
+    let family = match given {
+        .Some(f) => f
+        .None => malloc_by_name(m, wasm)?
+    }
+    if family.malloc is .None || family.free is .None { fail Error { message: "both malloc and free are needed" } }
+    for member in family.members() {
+        let label = "${member.name} (#${member.func})"
+        if member.func < m.imported() || member.func >= m.funcs.len() {
+            fail Error { message: "$label is not a function defined in this module" }
+        }
+        let t = m.func_type(member.func)
+        let params: u32 = if member.name == "malloc" || member.name == "free" { 1 } else { 2 }
+        let results: u32 = if member.name == "free" { 0 } else { 1 }
+        let expected = t.params == params && t.results == results
+        let all = Span { at: t.at, len: t.params + t.results }
+        for ty in all.of(m.values) { if ty != .I32 { expected = false } }
+        if !expected { fail Error { message: "$label has an unexpected signature" } }
+    }
+
+    // What only the old allocator used becomes dead. Anything of it that stays alive may share its state.
+    let members = family.funcs()
+    let inside = reachable(g, members.clone(), m.funcs.len(), [])
+    let alive = reachable(g, roots(m), m.funcs.len(), members)
+    for func in m.imported()..m.funcs.len().to_u32() {
+        if !inside[func] || !alive[func] || members.contains(func) { continue }
+        let allowed = match m.name_of(func) {
+            .Some(name) => is_stateless(wasm, name)
+            // The user vouched for the family, and without names there is nothing to check against.
+            .None => given is .Some(_)
+        }
+        if !allowed {
+            fail Error { message: "${m.describe(wasm, func)} belongs to the original allocator but is also used elsewhere" }
+        }
+    }
+    family
+}
+
+fn is_stateless(wasm: [u8], name: Span) -> bool {
+    for s in STATELESS { if is_text(wasm, name, s) { return true } }
+    false
+}
+
+fn malloc_by_name(m: Module, wasm: [u8]) -> Family fails { Error } {
+    let family = Family {
+        malloc: function_named(m, wasm, "malloc")
+        free: function_named(m, wasm, "free")
+        calloc: function_named(m, wasm, "calloc")
+        realloc: function_named(m, wasm, "realloc")
+    }
+    if family.malloc is .None || family.free is .None { fail Error { message: "no malloc and free found by name" } }
+    if !m.has_names && (family.calloc is .None || family.realloc is .None) {
+        fail Error { message: "the module has no name section, so malloc, free, calloc and realloc cannot all be identified" }
+    }
+    family
+}
+
+fn function_named(m: Module, wasm: [u8], name: str) -> Option<u32> {
+    let found: Option<u32> = .None
+    for n in m.names {
+        if is_text(wasm, n.name, name) && n.func < (found ?? 0xffff_ffff) { found = .Some(n.func) }
+    }
+    if found is .None { found = m.export_named(wasm, name) }
+    found
+}

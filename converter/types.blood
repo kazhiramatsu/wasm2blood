@@ -1,0 +1,161 @@
+namespace wasm2blood
+
+/// A value type. Only the first four can be translated; the validator needs the rest. `OtherRef` stands for all
+/// reference types of newer proposals.
+@derive(Copy, Eq)
+pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, OtherRef, Any }
+
+/// The types that can be translated, by [[Ty.index]].
+const TYPES: [Ty; 4] = [.I32, .I64, .F32, .F64]
+const TYPE_NAMES: [str; 4] = ["i32", "i64", "f32", "f64"]
+const TYPE_ZEROS: [str; 4] = ["0i32", "0i64", "0.0f32", "0.0f64"]
+
+@inline
+fn Ty.index(t: Ty) -> u64 {
+    match t {
+        .I32 => 0
+        .I64 => 1
+        .F32 => 2
+        .F64 => 3
+        .V128 => 4
+        .FuncRef => 5
+        .ExternRef => 6
+        .OtherRef => 7
+        .Any => 8
+    }
+}
+
+@inline
+fn Ty.is_number(t: Ty) -> bool { t.index() < 4 }
+
+/// Whether a value of type `t` may go where `want` is asked for. How newer reference types relate to others is not
+/// checked: a function that uses one is never translated.
+@inline
+fn Ty.fits(t: Ty, want: Ty) -> bool {
+    t == want || t == .Any || t == .OtherRef && want.is_reference() || want == .OtherRef && t.is_reference()
+}
+
+@inline
+fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .OtherRef }
+
+/// The type in Blood. Functions with other types than numbers only trap, so there anything will do.
+fn Ty.name(t: Ty) -> str { TYPE_NAMES[if t.is_number() { t.index() } else { 1 }] }
+
+fn Ty.zero(t: Ty) -> str { TYPE_ZEROS[if t.is_number() { t.index() } else { 1 }] }
+
+/// A run of items in a larger array.
+@derive(Copy, Eq)
+pub struct Span { at: u32, len: u32 }
+
+fn Span.end(s: Span) -> u64 { s.at.to_u64() + s.len.to_u64() }
+
+@inline
+fn Span.of<T>(s: Span, items: [T]) -> [T] { items[s.at.to_u64()..s.end()] }
+
+/// Why a module is not valid WebAssembly.
+@derive(Copy, Eq)
+pub enum Fault {
+    Truncated
+    Number
+    Magic
+    SectionOrder
+    SectionSize
+    Name
+    Type
+    Index
+    Limits
+    Count
+    Constant
+    Duplicate
+    Start
+    Opcode
+    Mismatch
+    StackEmpty
+    StackHeight
+    Control
+    Alignment
+    Locals
+    NoMemory
+    Declared
+    DataCount
+}
+
+fn Fault.text(f: Fault) -> str {
+    match f {
+        .Truncated => "unexpected end"
+        .Number => "malformed number"
+        .Magic => "not a WebAssembly module"
+        .SectionOrder => "section out of order"
+        .SectionSize => "section size mismatch"
+        .Name => "malformed UTF-8 in a name"
+        .Type => "malformed type"
+        .Index => "unknown type, function, table, memory, global, local or segment"
+        .Limits => "malformed limits"
+        .Count => "function and code section have inconsistent lengths"
+        .Constant => "constant expression required"
+        .Duplicate => "duplicate export name"
+        .Start => "start function has parameters or results"
+        .Opcode => "unknown opcode"
+        .Mismatch => "type mismatch"
+        .StackEmpty => "type mismatch: nothing on the stack"
+        .StackHeight => "type mismatch: values remain on the stack"
+        .Control => "malformed block structure"
+        .Alignment => "alignment must not be larger than natural"
+        .Locals => "too many locals"
+        .NoMemory => "unknown memory"
+        .Declared => "undeclared function reference"
+        .DataCount => "data count and data section have inconsistent lengths"
+    }
+}
+
+/// Why a function cannot be translated.
+@derive(Copy, Eq)
+pub enum Reason {
+    Signature
+    MultiValueBlock
+    ValueType
+    Bulk
+    Memories
+    Exceptions
+    TailCalls
+    References
+    GarbageCollection
+    Simd
+    Threads
+    Opcode
+}
+
+fn Reason.text(u: Reason) -> str {
+    match u {
+        .Signature => "v128, reference or multi-value signature"
+        .MultiValueBlock => "multi-value block"
+        .ValueType => "v128 or reference type"
+        .Bulk => "bulk table or passive segment operation"
+        .Memories => "several memories"
+        .Exceptions => "exception handling"
+        .TailCalls => "tail call or typed function reference"
+        .References => "reference type operation"
+        .GarbageCollection => "garbage collection"
+        .Simd => "SIMD"
+        .Threads => "threads"
+        .Opcode => "unknown opcode"
+    }
+}
+
+/// The reason for an opcode that lowering does not know.
+fn Reason.from_opcode(op: u8) -> Reason {
+    if op >= 0x06 && op <= 0x0a || op == 0x18 || op == 0x19 || op == 0x1f { return .Exceptions }
+    if op >= 0x12 && op <= 0x15 { return .TailCalls }
+    if op == 0x25 || op == 0x26 || op >= 0xd0 && op <= 0xd6 { return .References }
+    if op == 0xfb { return .GarbageCollection }
+    if op == 0xfd { return .Simd }
+    if op == 0xfe { return .Threads }
+    .Opcode
+}
+
+/// The function cannot be translated.
+@derive(Copy)
+pub struct Unsupported { why: Reason }
+
+/// A message for the user.
+pub struct Error { message: str }

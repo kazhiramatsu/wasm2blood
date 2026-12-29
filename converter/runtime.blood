@@ -1,0 +1,624 @@
+namespace wasm2blood
+
+// Made from `runtime/*.blood` by `cargo harness converter`. Do not edit.
+
+const MEMORY: str = r##"// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
+// once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
+// the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
+priv const LEN: u64 = 4311744512u64
+
+/// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
+@inline(always)
+priv fn own(mut w: [u8]) -> [u8] from { w } {
+  if w.len() != LEN { assert false }
+  w
+}
+
+// Every access first cuts the view at the dynamic address and then adds the constant offset. Code that reaches for
+// many fields of one struct or stack frame then keeps a single base pointer, instead of one pointer per offset.
+@inline(always)
+priv fn put8(mut m: [u8], at: u64, value: u8) { m[at] = value }
+
+/// The address itself, for the rare offsets of more than 23 bits.
+@inline(always) @overflow(wrap)
+priv fn far(address: i32, offset: u64) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a > 4294967295u64 { assert false }
+  a.to_u32().to_i32()
+}
+
+@inline(always) @overflow(wrap)
+priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld64(m: [u8], address: i32, offset: u64) -> i64 {
+  std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ldf32(m: [u8], address: i32, offset: u64) -> f32 {
+  std.f32.from_bits(std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64))
+}
+@inline(always) @overflow(wrap)
+priv fn ldf64(m: [u8], address: i32, offset: u64) -> f64 {
+  std.f64.from_bits(std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64))
+}
+@inline(always) @overflow(wrap)
+priv fn ld8s(m: [u8], address: i32, offset: u64) -> i32 {
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i8().to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16s(m: [u8], address: i32, offset: u64) -> i32 {
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16u(m: [u8], address: i32, offset: u64) -> i32 {
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8s64(m: [u8], address: i32, offset: u64) -> i64 {
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i8().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8u64(m: [u8], address: i32, offset: u64) -> i64 {
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16s64(m: [u8], address: i32, offset: u64) -> i64 {
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16u64(m: [u8], address: i32, offset: u64) -> i64 {
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld32s64(m: [u8], address: i32, offset: u64) -> i64 {
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld32u64(m: [u8], address: i32, offset: u64) -> i64 {
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn st32(mut m: [u8], address: i32, offset: u64, value: i32) {
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32())
+}
+@inline(always) @overflow(wrap)
+priv fn st64(mut m: [u8], address: i32, offset: u64, value: i64) {
+  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u64())
+}
+@inline(always) @overflow(wrap)
+priv fn stf32(mut m: [u8], address: i32, offset: u64, value: f32) {
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_bits())
+}
+@inline(always) @overflow(wrap)
+priv fn stf64(mut m: [u8], address: i32, offset: u64, value: f64) {
+  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_bits())
+}
+@inline(always) @overflow(wrap)
+priv fn st8(mut m: [u8], address: i32, offset: u64, value: i32) {
+  put8(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u8())
+}
+@inline(always) @overflow(wrap)
+priv fn st16(mut m: [u8], address: i32, offset: u64, value: i32) {
+  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u16())
+}
+@inline(always) @overflow(wrap)
+priv fn st8w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  put8(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u8())
+}
+@inline(always) @overflow(wrap)
+priv fn st16w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u16())
+}
+@inline(always) @overflow(wrap)
+priv fn st32w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32())
+}
+
+priv fn grow(mut g: G, pages: i32) -> i32 {
+  let old: i32 = g.pages
+  if pages.to_u32().to_u64() + old.to_u32().to_u64() > g.max_pages.to_u32().to_u64() { return -1 }
+  g.pages = old + pages
+  old
+}
+
+// Like every function that is not inlined, these get a fresh copy of the caller's view: see `own`.
+@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(mut m[0..LEN], d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(mut m[0..LEN], d, v, n) }
+
+// Word-sized steps: std.slice.copy_within moves one element at a time.
+@inline(never) @overflow(wrap)
+priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+  let m: [u8] = own(mut w)
+  let a: u64 = d.to_u32().to_u64()
+  let b: u64 = s.to_u32().to_u64()
+  let c: u64 = n.to_u32().to_u64()
+  assert a + c <= m.len() && b + c <= m.len()
+  if a <= b || a >= b + c {
+    let i: u64 = 0
+    while i + 16u64 <= c {
+      let x: u64 = std.bytes.load_u64_le(m, b + i)
+      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
+      std.bytes.store_u64_le_slice(mut m, a + i, x)
+      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
+      i = i + 16u64
+    }
+    if i + 8u64 <= c { std.bytes.store_u64_le_slice(mut m, a + i, std.bytes.load_u64_le(m, b + i)); i = i + 8u64 }
+    while i < c { m[a + i] = m[b + i]; i = i + 1u64 }
+  } else {
+    let i: u64 = c
+    while i >= 16u64 {
+      i = i - 16u64
+      let x: u64 = std.bytes.load_u64_le(m, b + i)
+      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
+      std.bytes.store_u64_le_slice(mut m, a + i, x)
+      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
+    }
+    while i > 0u64 { i = i - 1u64; m[a + i] = m[b + i] }
+  }
+}
+@inline(always) @overflow(wrap)
+priv fn copy16(mut m: [u8], d: i32, s: i32) {
+  let b: u64 = s.to_u32().to_u64()
+  let a: u64 = d.to_u32().to_u64()
+  let x: u64 = std.bytes.load_u64_le(m, b)
+  let y: u64 = std.bytes.load_u64_le(m, b + 8u64)
+  std.bytes.store_u64_le_slice(mut m, a, x)
+  std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
+}
+priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {
+  let m: [u8] = own(mut w)
+  let a: u64 = d.to_u32().to_u64()
+  std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
+}
+
+// Trapping float-to-int conversions. The bounds are the nearest values outside the target range.
+priv fn i32_trunc_f32_s(x: f32) -> i32 {
+  assert x > (-2147483904.0f32) && x < 2147483648.0f32
+  x.to_i32()
+}
+priv fn i32_trunc_f32_u(x: f32) -> i32 {
+  assert x > (-1.0f32) && x < 4294967296.0f32
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f32_s(x: f32) -> i64 {
+  assert x > (-9223373136366403584.0f32) && x < 9223372036854775808.0f32
+  x.to_i64()
+}
+priv fn i64_trunc_f32_u(x: f32) -> i64 {
+  assert x > (-1.0f32) && x < 18446744073709551616.0f32
+  x.to_u64().to_i64()
+}
+priv fn i32_trunc_f64_s(x: f64) -> i32 {
+  assert x > (-2147483649.0f64) && x < 2147483648.0f64
+  x.to_i32()
+}
+priv fn i32_trunc_f64_u(x: f64) -> i32 {
+  assert x > (-1.0f64) && x < 4294967296.0f64
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f64_s(x: f64) -> i64 {
+  assert x > (-9223372036854777856.0f64) && x < 9223372036854775808.0f64
+  x.to_i64()
+}
+priv fn i64_trunc_f64_u(x: f64) -> i64 {
+  assert x > (-1.0f64) && x < 18446744073709551616.0f64
+  x.to_u64().to_i64()
+}
+
+// Data segments are stored as printable ASCII, six bits per byte: literals full of \x escapes compile
+// about 25 times slower. Digit d is the character 40 + d, except that a backslash is written as a tilde.
+@inline(always)
+priv fn digit(c: u8) -> u32 { if c == 126u8 { 52u32 } else { c.to_u32() - 40u32 } }
+
+@overflow(wrap)
+priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
+  let at: u64 = start
+  let end: u64 = start + len
+  let i: u64 = 0u64
+  while at < end {
+    let w: u32 = digit(text[i]) | digit(text[i + 1u64]) << 6u32 | digit(text[i + 2u64]) << 12u32 | digit(text[i + 3u64]) << 18u32
+    m[at] = w.to_u8()
+    if at + 1u64 < end { m[at + 1u64] = (w >> 8u32).to_u8() }
+    if at + 2u64 < end { m[at + 2u64] = (w >> 16u32).to_u8() }
+    at = at + 3u64
+    i = i + 4u64
+  }
+}
+
+priv fn i32_by_zero(a: i32) -> i32 {
+  assert false
+  a
+}
+priv fn i64_by_zero(a: i64) -> i64 {
+  assert false
+  a
+}
+@inline(always) priv fn i32_rem_s(a: i32, b: i32) -> i32 { if b == -1i32 { 0i32 } else { a % b } }
+@inline(always) priv fn i64_rem_s(a: i64, b: i64) -> i64 { if b == -1i64 { 0i64 } else { a % b } }
+"##
+
+const STRICT: str = r##"
+// Strict mode: every access is compared with the current size of the memory, and no signaling NaN survives arithmetic.
+
+/// The sum of address and offset, which fits 32 bits as the memory ends there.
+@inline(always) @overflow(wrap)
+priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a + size > pages.to_u32().to_u64() << 16u64 { assert false }
+  a.to_u32().to_i32()
+}
+
+@inline(always) priv fn ld32_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld32(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ld64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld64(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn ldf32_in(m: [u8], address: i32, offset: u64, pages: i32) -> f32 { ldf32(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ldf64_in(m: [u8], address: i32, offset: u64, pages: i32) -> f64 { ldf64(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn ld8s_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld8s(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld8u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld8u(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld16s_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld16s(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld16u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld16u(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld8s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld8s64(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld8u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld8u64(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld16s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld16s64(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld16u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld16u64(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld32s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld32s64(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ld32u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld32u64(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn st32_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st32(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+@inline(always) priv fn st64_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st64(mut m, within(address, offset, 8u64, pages), 0u64, value) }
+@inline(always) priv fn stf32_in(mut m: [u8], address: i32, offset: u64, value: f32, pages: i32) { stf32(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+@inline(always) priv fn stf64_in(mut m: [u8], address: i32, offset: u64, value: f64, pages: i32) { stf64(mut m, within(address, offset, 8u64, pages), 0u64, value) }
+@inline(always) priv fn st8_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st8(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn st16_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st16(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn st8w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st8w(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn st16w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st16w(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn st32w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st32w(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+
+@inline(always)
+priv fn copy_in(mut m: [u8], d: i32, s: i32, n: i32, pages: i32) {
+  let size: u64 = n.to_u32().to_u64()
+  copy(mut m, within(d, 0u64, size, pages), within(s, 0u64, size, pages), n)
+}
+@inline(always)
+priv fn fill_in(mut m: [u8], d: i32, v: i32, n: i32, pages: i32) { fill(mut m, within(d, 0u64, n.to_u32().to_u64(), pages), v, n) }
+
+@inline(always) priv fn quiet32(x: f32) -> f32 { if x != x { std.f32.from_bits(x.to_bits() | 4194304u32) } else { x } }
+@inline(always) priv fn quiet64(x: f64) -> f64 { if x != x { std.f64.from_bits(x.to_bits() | 2251799813685248u64) } else { x } }
+"##
+
+const HEAP: str = r##"// The default allocator: a bump arena that finds its own free space.
+//
+// malloc moves a pointer through the current hole. free marks the block and subtracts its size from the live
+// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. The current one then starts over, so work
+// that frees all it allocated stays within the same few cache lines. When a hole is used up, a few chunks are
+// looked at, and the free runs of one with at least 24 KiB to spare become the next holes. Failing that, the hole is
+// a free chunk, or new memory. Blocks that do not fit a chunk are runs of whole chunks.
+//
+// chunk:  +0 live bytes, +8 first header ... +65528 end
+// header: block size, | 2 once freed; or (chunks << 4) | 1 for a run of whole chunks
+// g.heap: one byte per chunk of the address space: 2 = free, 1 = retired and searchable, 0 = anything else.
+// The lowest free chunks are taken first, so free space joins up by itself and there is nothing to merge.
+
+// Changes the live bytes of the chunk that a is in.
+@inline(always) @overflow(wrap)
+priv fn live_add(mut m: [u8], a: i32, t: i32) {
+  let c: i32 = a & (-65536i32)
+  st32(mut m, c, 0u64, ld32(m, c, 0u64) + t)
+}
+@inline(always) @overflow(wrap)
+priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
+  if n.to_u32() > 32000u32 { return heap_run(mut m[0..LEN], mut g, n) }
+  let t: i32 = (n + 23i32) & (-16i32)
+  let a: i32 = g.bump
+  if (a + t).to_u32() > g.end.to_u32() { return heap_refill(mut m[0..LEN], mut g, t) }
+  g.bump = a + t
+  live_add(mut m, a, t)
+  st32(mut m, a, 0u64, t)
+  a + 8i32
+}
+@inline(always) @overflow(wrap)
+priv fn heap_free(mut m: [u8], mut g: G, p: i32) {
+  if p == 0i32 { return }
+  let h: i32 = ld32(m, p - 8i32, 0u64)
+  st32(mut m, p - 8i32, 0u64, h | 2i32)
+  let c: i32 = p & (-65536i32)
+  let v: i32 = ld32(m, c, 0u64) - (h & (-16i32))
+  st32(mut m, c, 0u64, v)
+  if v == 0i32 { chunk_release(mut m[0..LEN], mut g, c) }
+}
+@inline(always) @overflow(wrap)
+priv fn chunk_index(a: i32) -> i32 { a >> 16i32 & 65535i32 }
+// Marks chunks i to i + k as free.
+@overflow(wrap)
+priv fn chunks_free(mut m: [u8], mut g: G, i: i32, k: i32) {
+  if k == 1i32 { st8(mut m, g.heap + i, 0u64, 2i32) } else { fill(mut m, g.heap + i, 2i32, k) }
+  g.free = g.free + k
+  if i < g.low { g.low = i }
+}
+@inline(never) @overflow(wrap)
+priv fn chunk_release(mut w: [u8], mut g: G, c: i32) {
+  let m: [u8] = own(mut w)
+  let h: i32 = ld32(m, c, 8u64)
+  if (h & 1i32) != 0i32 { chunks_free(mut m, mut g, chunk_index(c), h >> 4i32); return }
+  if ld8u(m, g.heap + chunk_index(c), 0u64) == 1i32 {
+    g.kept = g.kept - 1i32
+    chunks_free(mut m, mut g, chunk_index(c), 1i32)
+    return
+  }
+  // One of the two current chunks.
+  if (g.end - 1i32) & (-65536i32) == c { g.bump = c + 8i32; g.end = c + 65528i32 } else { g.bump2 = c + 8i32; g.end2 = c + 65528i32 }
+}
+// The lowest k free chunks in a row, extended by growing memory if it ends in free chunks. Zero if out of memory.
+// g.clean says whether all of it is new and therefore still zero.
+@overflow(wrap)
+priv fn chunks_take(mut m: [u8], mut g: G, k: i32) -> i32 {
+  let n: i32 = 0i32
+  g.clean = 0i32
+  if g.free != 0i32 {
+    let i: i32 = g.low
+    let first: i32 = -1i32
+    while i < g.pages {
+      if ld8u(m, g.heap + i, 0u64) == 2i32 {
+        if first < 0i32 { first = i; g.low = i }
+        n = n + 1i32
+        i = i + 1i32
+        if n == k {
+          if first == i - k { g.low = i }
+          break
+        }
+      } else {
+        n = 0i32
+        i = i + 1i32
+        while (i & 7i32) == 0i32 && i + 8i32 <= g.pages && (ld64(m, g.heap + i, 0u64) & 144680345676153346i64) == 0i64 { i = i + 8i32 }
+      }
+    }
+    if n == k {
+      fill(mut m, g.heap + i - k, 0i32, k)
+      g.free = g.free - k
+      return (i - k) << 16i32
+    }
+  }
+  let end: i32 = g.pages
+  if !heap_grow(mut g, k - n) { return 0i32 }
+  if n != 0i32 { fill(mut m, g.heap + end - n, 0i32, n); g.free = g.free - n } else { g.clean = 1i32 }
+  (end - n) << 16i32
+}
+@overflow(wrap)
+priv fn heap_grow(mut g: G, k: i32) -> bool {
+  // The last chunk stays unused, so that a pointer just past a block never wraps to zero.
+  if k > 65535i32 - g.pages { return false }
+  grow(mut g, k) != (-1i32)
+}
+// Makes the next free run of at least t bytes, from a header onwards, the current hole of chunk c.
+@overflow(wrap)
+priv fn next_hole(mut m: [u8], mut g: G, c: i32, from: i32, t: i32) -> bool {
+  let top: i32 = c + 65528i32
+  let x: i32 = from
+  while x != top {
+    let h: i32 = ld32(m, x, 0u64)
+    if (h & 2i32) == 0i32 { x = x + h } else {
+      let y: i32 = x + (h & (-16i32))
+      while y != top {
+        let k: i32 = ld32(m, y, 0u64)
+        if (k & 2i32) == 0i32 { break }
+        y = y + (k & (-16i32))
+      }
+      st32(mut m, x, 0u64, (y - x) | 2i32)
+      if y - x >= t { g.bump = x; g.end = y; return true }
+      x = y
+    }
+  }
+  false
+}
+@inline(always) @overflow(wrap)
+priv fn bump_take(mut m: [u8], mut g: G, t: i32) -> i32 {
+  let a: i32 = g.bump
+  g.bump = a + t
+  live_add(mut m, a, t)
+  st32(mut m, a, 0u64, t)
+  a + 8i32
+}
+@overflow(wrap)
+priv fn chunk_reset(mut m: [u8], mut g: G, c: i32) {
+  st32(mut m, c, 0u64, 0i32)
+  g.bump = c + 8i32
+  g.end = c + 65528i32
+}
+@overflow(wrap)
+priv fn swap_holes(mut g: G) {
+  let bump: i32 = g.bump
+  let end: i32 = g.end
+  g.bump = g.bump2
+  g.end = g.end2
+  g.bump2 = bump
+  g.end2 = end
+}
+// Larger blocks have a hole of their own. One of them would otherwise discard many small holes that it does not fit.
+@inline(never) @overflow(wrap)
+priv fn heap_refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if t <= 1024i32 { return refill(mut m[0..LEN], mut g, t) }
+  swap_holes(mut g)
+  let p: i32 = if (g.bump + t).to_u32() <= g.end.to_u32() { bump_take(mut m, mut g, t) } else { refill(mut m[0..LEN], mut g, t) }
+  swap_holes(mut g)
+  p
+}
+@inline(never) @overflow(wrap)
+priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if g.end != 0i32 {
+    let o: i32 = (g.end - 1i32) & (-65536i32)
+    if g.bump != g.end { st32(mut m, g.bump, 0u64, (g.end - g.bump) | 2i32) }
+    if g.end != o + 65528i32 { if next_hole(mut m, mut g, o, g.end, t) { return bump_take(mut m, mut g, t) } }
+    g.end = 0i32
+    g.bump = 0i32
+    st8(mut m, g.heap + chunk_index(o), 0u64, 1i32)
+    g.kept = g.kept + 1i32
+  }
+  // Walking a chunk takes time, so while there are free ones this waits until enough memory is at stake. The first one
+  // is always left alone: what stays for good often ends up there, and everything after it can then start over.
+  let i: i32 = if g.kept > 1i32 + (if g.free == 0i32 { 0i32 } else { g.pages >> 4i32 }) { 0i32 } else { 16i32 }
+  while i < 16i32 {
+    i = i + 1i32
+    g.cursor = g.cursor + 1i32
+    if g.cursor >= g.pages { g.cursor = chunk_index(g.heap) + 1i32; if g.cursor >= g.pages { break } }
+    if ld8u(m, g.heap + g.cursor, 0u64) == 1i32 {
+      let c: i32 = g.cursor << 16i32
+      if ld32(m, c, 0u64) <= 40960i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
+        st8(mut m, g.heap + g.cursor, 0u64, 0i32)
+        g.kept = g.kept - 1i32
+        return bump_take(mut m, mut g, t)
+      }
+    }
+  }
+  let c: i32 = chunks_take(mut m, mut g, 1i32)
+  if c == 0i32 { return 0i32 }
+  chunk_reset(mut m, mut g, c)
+  bump_take(mut m, mut g, t)
+}
+@inline(always) @overflow(wrap)
+priv fn run_chunks(n: i32) -> i32 { ((n.to_u32().to_u64() + 65551u64) >> 16u64).to_i32() }
+@inline(always) @overflow(wrap)
+priv fn run_header(mut m: [u8], p: i32, k: i32) {
+  st32(mut m, p - 16i32, 0u64, k << 4i32)
+  st32(mut m, p - 8i32, 0u64, (k << 4i32) | 1i32)
+}
+@inline(never) @overflow(wrap)
+priv fn heap_run(mut w: [u8], mut g: G, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let k: i32 = run_chunks(n)
+  let c: i32 = chunks_take(mut m, mut g, k)
+  if c == 0i32 { return 0i32 }
+  run_header(mut m, c + 16i32, k)
+  c + 16i32
+}
+// Resizes a run where it is: gives chunks back, or takes the free ones behind it and grows memory at its end.
+@overflow(wrap)
+priv fn run_resize(mut m: [u8], mut g: G, p: i32, old: i32, k: i32) -> bool {
+  let end: i32 = chunk_index(p) + old
+  if k < old { chunks_free(mut m, mut g, end + k - old, old - k) } else {
+    let more: i32 = k - old
+    let i: i32 = 0i32
+    while i < more && end + i < g.pages { if ld8u(m, g.heap + end + i, 0u64) != 2i32 { return false }; i = i + 1i32 }
+    if i < more { if !heap_grow(mut g, more - i) { return false } }
+    if i != 0i32 { fill(mut m, g.heap + end, 0i32, i); g.free = g.free - i }
+  }
+  run_header(mut m, p, k)
+  true
+}
+@overflow(wrap)
+priv fn heap_calloc(mut w: [u8], mut g: G, a: i32, b: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let n: u64 = a.to_u32().to_u64() * b.to_u32().to_u64()
+  if n > 4294900000u64 { return 0i32 }
+  let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
+  if p != 0i32 && (n <= 32000u64 || g.clean == 0i32) { fill(mut m, p, 0i32, n.to_i32()) }
+  p
+}
+@overflow(wrap)
+priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if p == 0i32 { return heap_malloc(mut m, mut g, n) }
+  let h: i32 = ld32(m, p - 8i32, 0u64)
+  let cap: i32 = h - 8i32
+  if (h & 1i32) != 0i32 {
+    let old: i32 = h >> 4i32
+    let k: i32 = run_chunks(n)
+    if k == old || run_resize(mut m, mut g, p, old, k) { return p }
+    cap = (old << 16i32) - 16i32
+  } else {
+    if n.to_u32() <= cap.to_u32() { return p }
+    let t: i32 = (n + 23i32) & (-16i32)
+    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; live_add(mut m, p - 8i32, t - h); st32(mut m, p - 8i32, 0u64, t); return p }
+  }
+  let q: i32 = heap_malloc(mut m, mut g, n)
+  if q == 0i32 { return 0i32 }
+  copy(mut m, q, p, cap)
+  heap_free(mut m, mut g, p)
+  q
+}
+"##
+
+const FAST: str = r##"// The --fast allocator: a bump arena. free does nothing; only arena_reset gives memory back.
+//
+// region: +0 end of the previous region, +4 its start, +8 first header. Regions follow each other in memory
+// and are merged, except where the module has grown memory for itself in between.
+// header: requested size
+
+priv fn heap_init(mut m: [u8], mut g: G) { assert heap_extend(mut m, mut g, 0i32) }
+
+@cold @overflow(wrap)
+priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
+  let pages: i32 = ((size.to_u32().to_u64() + 65543u64) >> 16u64).to_i32()
+  if g.pages.to_u32().to_u64() + pages.to_u32().to_u64() > 65535u64 { return false }
+  let old: i32 = grow(mut g, pages)
+  if old == (-1i32) { return false }
+  let start: i32 = old << 16i32
+  if start != g.end {
+    st32(mut m, start, 0u64, g.end)
+    st32(mut m, start, 4u64, g.first)
+    g.first = start
+    g.bump = start + 8i32
+  }
+  g.end = start + (pages << 16i32)
+  true
+}
+
+@inline(always) @overflow(wrap)
+priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
+  if n < 0i32 { return 0i32 }
+  let size: i32 = (n + 23i32) & (-16i32)
+  if g.bump.to_u32().to_u64() + size.to_u32().to_u64() > g.end.to_u32().to_u64() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
+  let a: i32 = g.bump
+  g.bump = a + size
+  st32(mut m, a, 0u64, n)
+  a + 8i32
+}
+
+@overflow(wrap)
+priv fn heap_calloc(mut w: [u8], mut g: G, count: i32, size: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let n: u64 = count.to_u32().to_u64() * size.to_u32().to_u64()
+  if n > 2147483647u64 { return 0i32 }
+  let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
+  if p != 0i32 { fill(mut m, p, 0i32, n.to_i32()) }
+  p
+}
+
+@overflow(wrap)
+priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if p == 0i32 { return heap_malloc(mut m, mut g, n) }
+  if n < 0i32 { return 0i32 }
+  let old: i32 = ld32(m, p - 8i32, 0u64)
+  if n <= old { return p }
+  let last: bool = g.bump == p - 8i32 + ((old + 23i32) & (-16i32))
+  let end: u64 = p.to_u32().to_u64() - 8u64 + ((n.to_u32().to_u64() + 23u64) & 8589934576u64)
+  if last && end <= g.end.to_u32().to_u64() {
+    g.bump = end.to_i32()
+    st32(mut m, p - 8i32, 0u64, n)
+    return p
+  }
+  let q: i32 = heap_malloc(mut m, mut g, n)
+  if q != 0i32 { copy(mut m, q, p, old) }
+  q
+}
+
+/// The current position of the arena. Pass it to `arena_reset` to discard everything allocated since.
+pub fn arena_mark(i: Instance) -> i32 { i.g.bump }
+
+/// Discards every allocation made after `mark` was taken. The caller must make sure that nothing uses them
+/// any more, including pointers that the library itself keeps in its global variables.
+pub fn arena_reset(mut i: Instance, mark: i32) {
+  while i.g.first != 0i32 && (mark.to_u32() < i.g.first.to_u32() || mark.to_u32() > i.g.end.to_u32()) {
+    let start: i32 = i.g.first
+    i.g.end = ld32(i.mem, start, 0u64)
+    i.g.first = ld32(i.mem, start, 4u64)
+  }
+  i.g.bump = mark
+}
+"##

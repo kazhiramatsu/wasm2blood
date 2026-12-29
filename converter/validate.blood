@@ -1,0 +1,522 @@
+namespace wasm2blood
+
+/// What an instruction without immediates pops (`a` below `b`) and pushes. `count` is 0 for all others.
+@derive(Copy)
+priv struct Signature { a: Ty, b: Ty, out: Ty, count: u8 }
+
+priv fn one(a: Ty, out: Ty) -> Signature { Signature { a, b: a, out, count: 1 } }
+
+priv fn two(a: Ty, out: Ty) -> Signature { Signature { a, b: a, out, count: 2 } }
+
+priv fn signature_of(op: u64) -> Signature {
+    if op < 0x45 || op > 0xc4 { return Signature { a: .I32, b: .I32, out: .I32, count: 0 } }
+    if op == 0x45 { return one(.I32, .I32) }
+    if op <= 0x4f { return two(.I32, .I32) }
+    if op == 0x50 { return one(.I64, .I32) }
+    if op <= 0x5a { return two(.I64, .I32) }
+    if op <= 0x60 { return two(.F32, .I32) }
+    if op <= 0x66 { return two(.F64, .I32) }
+    if op <= 0x69 { return one(.I32, .I32) }
+    if op <= 0x78 { return two(.I32, .I32) }
+    if op <= 0x7b { return one(.I64, .I64) }
+    if op <= 0x8a { return two(.I64, .I64) }
+    if op <= 0x91 { return one(.F32, .F32) }
+    if op <= 0x98 { return two(.F32, .F32) }
+    if op <= 0x9f { return one(.F64, .F64) }
+    if op <= 0xa6 { return two(.F64, .F64) }
+    match op {
+        0xa7 => one(.I64, .I32)
+        0xa8 | 0xa9 | 0xbc => one(.F32, .I32)
+        0xaa | 0xab => one(.F64, .I32)
+        0xac | 0xad => one(.I32, .I64)
+        0xae | 0xaf => one(.F32, .I64)
+        0xb0 | 0xb1 | 0xbd => one(.F64, .I64)
+        0xb2 | 0xb3 | 0xbe => one(.I32, .F32)
+        0xb4 | 0xb5 => one(.I64, .F32)
+        0xb6 => one(.F64, .F32)
+        0xb7 | 0xb8 => one(.I32, .F64)
+        0xb9 | 0xba | 0xbf => one(.I64, .F64)
+        0xbb => one(.F32, .F64)
+        0xc0 | 0xc1 => one(.I32, .I32)
+        _ => one(.I64, .I64)
+    }
+}
+
+priv fn signatures() -> [Signature; 256] {
+    let table = [signature_of(0); 256]
+    for op in 0u64..256u64 { table[op] = signature_of(op) }
+    table
+}
+
+const SIGNATURES: [Signature; 256] = signatures()
+
+/// The value and the largest alignment of loads and stores, from opcode 0x28.
+@derive(Copy)
+priv struct Access { ty: Ty, align: u8 }
+
+const ACCESSES: [Access; 23] = [
+    Access { ty: .I32, align: 2 }, Access { ty: .I64, align: 3 }, Access { ty: .F32, align: 2 }, Access { ty: .F64, align: 3 },
+    Access { ty: .I32, align: 0 }, Access { ty: .I32, align: 0 }, Access { ty: .I32, align: 1 }, Access { ty: .I32, align: 1 },
+    Access { ty: .I64, align: 0 }, Access { ty: .I64, align: 0 }, Access { ty: .I64, align: 1 }, Access { ty: .I64, align: 1 },
+    Access { ty: .I64, align: 2 }, Access { ty: .I64, align: 2 },
+    Access { ty: .I32, align: 2 }, Access { ty: .I64, align: 3 }, Access { ty: .F32, align: 2 }, Access { ty: .F64, align: 3 },
+    Access { ty: .I32, align: 0 }, Access { ty: .I32, align: 1 },
+    Access { ty: .I64, align: 0 }, Access { ty: .I64, align: 1 }, Access { ty: .I64, align: 2 },
+]
+
+/// An open block. Its types are runs in the module's `values`.
+@derive(Copy)
+priv struct Block {
+    op: u8
+    /// The end of the block cannot be reached from here.
+    dead: bool
+    params: Span
+    results: Span
+    /// Height of the stack at entry, without the parameters.
+    base: u32
+}
+
+const FUNCTION: u8 = 0
+const NOTHING: Span = Span { at: 0, len: 0 }
+/// More locals than this are refused, as by other tools.
+const MAX_LOCALS: u64 = 50_000
+
+/// Checks function bodies and notes what they call. One serves many functions, so it allocates next to nothing.
+pub struct Validator {
+    priv stack: Vec<Ty> = []
+    priv blocks: Vec<Block> = []
+    priv locals: Vec<Ty> = []
+    /// Functions that the last body calls, each once, and the canonical types of its indirect calls.
+    callees: Vec<u32> = []
+    indirect: Vec<u32> = []
+    /// For each function, the last body in which a call of it was seen, plus one.
+    priv seen: Vec<u32> = []
+    /// Calls behind something that cannot be translated do not count: the function becomes a trap.
+    priv scanning: bool = false
+}
+
+/// The types that a jump to a block carries.
+@inline
+fn Block.carried(b: Block) -> Span { if b.op == 0x03 { b.params } else { b.results } }
+
+/// Checks the body of `func`. What this version does not know at all ends the check: such a function is never translated.
+fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails { Fault } {
+    let r = m.body(wasm, func)
+    let t = m.func_type(func)
+    v.stack.clear()
+    v.blocks.clear()
+    v.locals.clear()
+    v.callees.clear()
+    v.indirect.clear()
+    v.scanning = true
+    if v.seen.len() != m.funcs.len() { v.seen = Vec.filled(m.funcs.len(), 0u32) }
+    for ty in m.params(t) { v.locals.push(ty) }
+    for _ in 0..r.u32()? {
+        let count = r.u32()?.to_u64()
+        let ty = r.value_type(m.types.len())?
+        if v.locals.len() + count > MAX_LOCALS { fail Fault.Locals }
+        if !ty.is_number() { v.scanning = false }
+        for _ in 0..count { v.locals.push(ty) }
+    }
+    v.blocks.push(Block { op: FUNCTION, dead: false, params: NOTHING, results: t.results_span(), base: 0 })
+    while !v.blocks.is_empty() {
+        let op = r.byte()?
+        let s = SIGNATURES[op]
+        if s.count == 2 {
+            v.pop(s.b)?
+            v.pop(s.a)?
+            v.stack.push(s.out)
+        } else if s.count == 1 {
+            v.pop(s.a)?
+            v.stack.push(s.out)
+        } else if op >= 0x28 && op <= 0x3e {
+            v.access(m, mut r, op)?
+        } else {
+            if !v.instruction(m, mut r, op, func)? {
+                // All that can be said about the rest is how it ends.
+                if r.bytes[r.end - 1] != 0x0b { fail Fault.Truncated }
+                return
+            }
+        }
+    }
+    if !r.is_empty() { fail Fault.SectionSize }
+}
+
+@inline
+fn Validator.pop(mut v: Validator, want: Ty) fails { Fault } {
+    let height = v.stack.len()
+    let block = v.blocks[v.blocks.len() - 1]
+    if height > block.base {
+        let found = v.stack[height - 1]
+        v.stack.truncate(height - 1)
+        if !found.fits(want) { fail Fault.Mismatch }
+    } else if !block.dead {
+        fail Fault.StackEmpty
+    }
+}
+
+fn Validator.pop_any(mut v: Validator) -> Ty fails { Fault } {
+    let height = v.stack.len()
+    let block = v.blocks[v.blocks.len() - 1]
+    if height > block.base {
+        let found = v.stack[height - 1]
+        v.stack.truncate(height - 1)
+        return found
+    }
+    if !block.dead { fail Fault.StackEmpty }
+    .Any
+}
+
+fn Validator.pop_all(mut v: Validator, m: Module, types: Span) fails { Fault } {
+    for i in 0..types.len { v.pop(m.values[types.at + types.len - 1 - i])? }
+}
+
+fn Validator.push_all(mut v: Validator, m: Module, types: Span) {
+    for i in 0..types.len { v.stack.push(m.values[types.at + i]) }
+}
+
+/// Everything after an unconditional jump is dead, and its stack holds whatever is asked for.
+fn Validator.kill(mut v: Validator) {
+    let last = v.blocks.len() - 1
+    v.stack.truncate(v.blocks[last].base.to_u64())
+    v.blocks[last].dead = true
+}
+
+fn Validator.label(v: Validator, depth: u32) -> Span fails { Fault } {
+    let count = v.blocks.len()
+    if depth >= count { fail Fault.Index }
+    v.blocks[count - 1 - depth.to_u64()].carried()
+}
+
+fn Validator.open(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { Fault } {
+    let (params, results) = block_type(m, mut r)?
+    if op == 0x04 { v.pop(.I32)? }
+    v.pop_all(m, params)?
+    v.blocks.push(Block { op, dead: false, params, results, base: v.stack.len().to_u32() })
+    v.push_all(m, params)
+}
+
+/// The parameters and the results of a block.
+fn block_type(m: Module, mut r: Reader) -> (Span, Span) fails { Fault } {
+    if r.is_empty() { fail Fault.Truncated }
+    let first = r.bytes[r.at]
+    if first == 0x40 {
+        r.at += 1
+        return (NOTHING, NOTHING)
+    }
+    if first > 0x40 && first < 0x80 {
+        let ty = r.value_type(m.types.len())?
+        return (NOTHING, Span { at: ty.index().to_u32(), len: 1 })
+    }
+    let index = r.signed(33)?
+    if index < 0 || index.to_u64() >= m.types.len() { fail Fault.Index }
+    let t = m.types[index.to_u64()]
+    (t.params_span(), t.results_span())
+}
+
+/// Closes the innermost block and checks what is left on the stack.
+fn Validator.close(mut v: Validator, m: Module) -> Block fails { Fault } {
+    let last = v.blocks.len() - 1
+    let block = v.blocks[last]
+    v.pop_all(m, block.results)?
+    if v.stack.len() != block.base.to_u64() { fail Fault.StackHeight }
+    v.blocks.truncate(last)
+    block
+}
+
+/// Reads alignment and offset.
+fn Validator.memory_argument(mut v: Validator, m: Module, mut r: Reader, most: u8) fails { Fault } {
+    let align = r.u32()?
+    let memory = 0u32
+    if align & 64 != 0 {
+        memory = r.u32()?
+        v.scanning = false
+    }
+    if (align & ~64u32) > most { fail Fault.Alignment }
+    let _offset = r.u32()?
+    if memory >= m.memories { fail Fault.NoMemory }
+}
+
+fn Validator.access(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { Fault } {
+    let access = ACCESSES[op - 0x28]
+    v.memory_argument(m, mut r, access.align)?
+    if op < 0x36 {
+        v.pop(.I32)?
+        v.stack.push(access.ty)
+    } else {
+        v.pop(access.ty)?
+        v.pop(.I32)?
+    }
+}
+
+fn Validator.local(v: Validator, mut r: Reader) -> Ty fails { Fault } {
+    let index = r.u32()?
+    if index >= v.locals.len() { fail Fault.Index }
+    v.locals[index]
+}
+
+fn memory_index(m: Module, mut r: Reader) fails { Fault } {
+    if r.u32()? >= m.memories { fail Fault.NoMemory }
+}
+
+fn table_index(m: Module, mut r: Reader) -> Ty fails { Fault } {
+    let index = r.u32()?
+    if index >= m.tables.len() { fail Fault.Index }
+    m.tables[index]
+}
+
+/// Instructions with immediates or with effects on control. Returns false if this version does not know the opcode.
+fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, func: u32) -> bool fails { Fault } {
+    match op {
+        0x00 => v.kill()
+        0x01 => ()
+        0x02 | 0x03 | 0x04 => v.open(m, mut r, op)?
+        0x05 => {
+            let block = v.close(m)?
+            if block.op != 0x04 { fail Fault.Control }
+            v.blocks.push(Block { op, dead: false, ..block })
+            v.push_all(m, block.params)
+        }
+        0x0b => {
+            let block = v.close(m)?
+            // Without an `else`, the parameters are the results.
+            if block.op == 0x04 && !same_types(m, block.params, block.results) { fail Fault.Mismatch }
+            v.push_all(m, block.results)
+        }
+        0x0c => {
+            let types = v.label(r.u32()?)?
+            v.pop_all(m, types)?
+            v.kill()
+        }
+        0x0d => {
+            let types = v.label(r.u32()?)?
+            v.pop(.I32)?
+            v.pop_all(m, types)?
+            v.push_all(m, types)
+        }
+        0x0e => v.table_jump(m, mut r)?
+        0x0f => {
+            let types = v.blocks[0].results
+            v.pop_all(m, types)?
+            v.kill()
+        }
+        0x10 => {
+            let callee = r.u32()?
+            if callee >= m.funcs.len() { fail Fault.Index }
+            if v.scanning && v.seen[callee] != func + 1 {
+                v.seen[callee] = func + 1
+                v.callees.push(callee)
+            }
+            let t = m.func_type(callee)
+            v.pop_all(m, t.params_span())?
+            v.push_all(m, t.results_span())
+        }
+        0x11 => {
+            let index = r.u32()?
+            if index >= m.types.len() { fail Fault.Index }
+            if !table_index(m, mut r)?.fits(.FuncRef) { fail Fault.Mismatch }
+            let canonical = m.canonical[index]
+            if v.scanning && !v.indirect.contains(canonical) { v.indirect.push(canonical) }
+            let t = m.types[index]
+            v.pop(.I32)?
+            v.pop_all(m, t.params_span())?
+            v.push_all(m, t.results_span())
+        }
+        0x1a => { let _ = v.pop_any()? }
+        0x1b => {
+            v.pop(.I32)?
+            let b = v.pop_any()?
+            let a = v.pop_any()?
+            if a.is_reference() || b.is_reference() || a != b && a != .Any && b != .Any { fail Fault.Mismatch }
+            v.stack.push(if a == .Any { b } else { a })
+        }
+        0x1c => {
+            if r.u32()? != 1 { fail Fault.Type }
+            let ty = r.value_type(m.types.len())?
+            if !ty.is_number() { v.scanning = false }
+            v.pop(.I32)?
+            v.pop(ty)?
+            v.pop(ty)?
+            v.stack.push(ty)
+        }
+        0x20 => v.stack.push(v.local(mut r)?)
+        0x21 => {
+            let ty = v.local(mut r)?
+            v.pop(ty)?
+        }
+        0x22 => {
+            let ty = v.local(mut r)?
+            v.pop(ty)?
+            v.stack.push(ty)
+        }
+        0x23 | 0x24 => {
+            let index = r.u32()?
+            if index >= m.globals.len() { fail Fault.Index }
+            let global = m.globals[index]
+            if op == 0x23 {
+                v.stack.push(global.ty)
+            } else {
+                if !global.mutable { fail Fault.Index }
+                v.pop(global.ty)?
+            }
+        }
+        0x25 => {
+            let ty = table_index(m, mut r)?
+            v.scanning = false
+            v.pop(.I32)?
+            v.stack.push(ty)
+        }
+        0x26 => {
+            let ty = table_index(m, mut r)?
+            v.scanning = false
+            v.pop(ty)?
+            v.pop(.I32)?
+        }
+        0x3f => {
+            memory_index(m, mut r)?
+            v.stack.push(.I32)
+        }
+        0x40 => {
+            memory_index(m, mut r)?
+            v.pop(.I32)?
+            v.stack.push(.I32)
+        }
+        0x41 => {
+            let _ = r.signed(32)?
+            v.stack.push(.I32)
+        }
+        0x42 => {
+            let _ = r.signed(64)?
+            v.stack.push(.I64)
+        }
+        0x43 => {
+            let _ = r.fixed32()?
+            v.stack.push(.F32)
+        }
+        0x44 => {
+            let _ = r.fixed64()?
+            v.stack.push(.F64)
+        }
+        0xd0 => {
+            v.scanning = false
+            v.stack.push(r.heap_type(m.types.len())?)
+        }
+        0xd1 => {
+            v.scanning = false
+            let ty = v.pop_any()?
+            if !ty.is_reference() && ty != .Any { fail Fault.Mismatch }
+            v.stack.push(.I32)
+        }
+        0xd2 => {
+            v.scanning = false
+            let index = r.u32()?
+            if index >= m.funcs.len() { fail Fault.Index }
+            if m.declared.is_empty() || !m.declared[index] { fail Fault.Declared }
+            v.stack.push(.FuncRef)
+        }
+        0xfc => return v.prefixed(m, mut r)?
+        // The other proposals. A function that uses one is replaced or refused, never translated.
+        0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x12 | 0x13 | 0x14 | 0x15 | 0x18 | 0x19 | 0x1f | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfd | 0xfe => return false
+        _ => fail Fault.Opcode
+    }
+    true
+}
+
+fn same_types(m: Module, a: Span, b: Span) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if !m.values[a.at + i].fits(m.values[b.at + i]) { return false } }
+    true
+}
+
+fn Validator.table_jump(mut v: Validator, m: Module, mut r: Reader) fails { Fault } {
+    v.pop(.I32)?
+    let count = r.u32()?
+    let arity: Option<u32> = .None
+    let types = NOTHING
+    for _ in 0..count.to_u64() + 1 {
+        types = v.label(r.u32()?)?
+        if arity is .Some(a) && a != types.len { fail Fault.Mismatch }
+        arity = .Some(types.len)
+        v.peek_all(m, types)?
+    }
+    v.kill()
+}
+
+/// Checks the top of the stack without taking anything off.
+fn Validator.peek_all(v: Validator, m: Module, types: Span) fails { Fault } {
+    let block = v.blocks[v.blocks.len() - 1]
+    let height = v.stack.len()
+    for i in 0..types.len.to_u64() {
+        let want = m.values[types.end() - 1 - i]
+        if height > block.base.to_u64() + i {
+            let found = v.stack[height - 1 - i]
+            if !found.fits(want) { fail Fault.Mismatch }
+        } else if !block.dead {
+            fail Fault.StackEmpty
+        }
+    }
+}
+
+fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails { Fault } {
+    let op = r.u32()?
+    if op <= 7 {
+        let from: Ty = if op % 4 < 2 { .F32 } else { .F64 }
+        let to: Ty = if op < 4 { .I32 } else { .I64 }
+        v.pop(from)?
+        v.stack.push(to)
+        return true
+    }
+    if op == 10 || op == 11 {
+        for _ in op..12 { memory_index(m, mut r)? }
+        v.pop_numbers(3)?
+        return true
+    }
+    v.scanning = false
+    match op {
+        8 | 9 => {
+            let segment = r.u32()?
+            let count = m.data_count ?? 0
+            if m.data_count is .None || segment >= count { fail Fault.Index }
+            if op == 8 {
+                memory_index(m, mut r)?
+                v.pop_numbers(3)?
+            }
+        }
+        12 => {
+            let segment = r.u32()?
+            let ty = table_index(m, mut r)?
+            if segment >= m.elements.len() { fail Fault.Index }
+            if !m.elements[segment].fits(ty) { fail Fault.Mismatch }
+            v.pop_numbers(3)?
+        }
+        13 => { if r.u32()? >= m.elements.len() { fail Fault.Index } }
+        14 => {
+            let to = table_index(m, mut r)?
+            let from = table_index(m, mut r)?
+            if !from.fits(to) { fail Fault.Mismatch }
+            v.pop_numbers(3)?
+        }
+        15 => {
+            let ty = table_index(m, mut r)?
+            v.pop(.I32)?
+            v.pop(ty)?
+            v.stack.push(.I32)
+        }
+        16 => {
+            let _ = table_index(m, mut r)?
+            v.stack.push(.I32)
+        }
+        17 => {
+            let ty = table_index(m, mut r)?
+            v.pop(.I32)?
+            v.pop(ty)?
+            v.pop(.I32)?
+        }
+        _ => fail Fault.Opcode
+    }
+    true
+}
+
+fn Validator.pop_numbers(mut v: Validator, count: u32) fails { Fault } {
+    for _ in 0..count { v.pop(.I32)? }
+}

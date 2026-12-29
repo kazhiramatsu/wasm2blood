@@ -1,0 +1,139 @@
+namespace wasm2blood
+
+/// A cursor over part of the module.
+@derive(Copy)
+pub struct Reader { bytes: [u8], at: u64, end: u64 }
+
+fn Reader.over(bytes: [u8], span: Span) -> Reader {
+    Reader { bytes, at: span.at.to_u64(), end: span.end() }
+}
+
+@inline
+fn Reader.is_empty(r: Reader) -> bool { r.at >= r.end }
+
+@inline(always)
+fn Reader.byte(mut r: Reader) -> u8 fails { Fault } {
+    let at = r.at
+    if at >= r.end { fail Fault.Truncated }
+    r.at = at + 1
+    r.bytes[at]
+}
+
+/// An unsigned LEB128 number of up to 32 bits.
+@inline
+fn Reader.u32(mut r: Reader) -> u32 fails { Fault } {
+    let first = r.byte()?
+    if first < 128 { return first.to_u32() }
+    r.long_unsigned(first, 32)?.to_u32()
+}
+
+fn Reader.long_unsigned(mut r: Reader, first: u8, bits: u64) -> u64 fails { Fault } {
+    let value = (first & 127).to_u64()
+    let shift: u64 = 7
+    while true {
+        let byte = r.byte()?
+        let part = (byte & 127).to_u64()
+        // Nothing but the last byte may reach the end, and only as far as there is room.
+        if shift + 7 > bits && (byte >= 128 || part >> (bits - shift) != 0) { fail Fault.Number }
+        value |= part << shift
+        if byte < 128 { return value }
+        shift += 7
+    }
+    0
+}
+
+/// A signed LEB128 number of up to `bits` bits, sign-extended.
+@inline
+fn Reader.signed(mut r: Reader, bits: u64) -> i64 fails { Fault } {
+    let first = r.byte()?
+    if first < 128 { return ((first.to_u64() << 57).to_i64()) >> 57 }
+    r.long_signed(first, bits)?
+}
+
+fn Reader.long_signed(mut r: Reader, first: u8, bits: u64) -> i64 fails { Fault } {
+    let value = (first & 127).to_u64()
+    let shift: u64 = 7
+    while true {
+        let byte = r.byte()?
+        if shift + 7 > bits {
+            // The last byte: what does not fit must repeat the sign.
+            let used = bits - shift
+            let rest = ((byte.to_u64() << 57).to_i64()) >> (56 + used).to_i64()
+            if byte >= 128 || rest != 0 && rest != -1 { fail Fault.Number }
+        }
+        value |= (byte & 127).to_u64() << shift
+        shift += 7
+        if byte < 128 {
+            return if shift < 64 { ((value << (64 - shift)).to_i64()) >> (64 - shift).to_i64() } else { value.to_i64() }
+        }
+    }
+    0
+}
+
+fn Reader.fixed32(mut r: Reader) -> u32 fails { Fault } {
+    if r.end - r.at < 4 { fail Fault.Truncated }
+    let value = std.bytes.load_u32_le(r.bytes, r.at)
+    r.at += 4
+    value
+}
+
+fn Reader.fixed64(mut r: Reader) -> u64 fails { Fault } {
+    if r.end - r.at < 8 { fail Fault.Truncated }
+    let value = std.bytes.load_u64_le(r.bytes, r.at)
+    r.at += 8
+    value
+}
+
+/// A vector of bytes: its length, then the bytes. Returns where they are.
+fn Reader.span(mut r: Reader) -> Span fails { Fault } {
+    let len = r.u32()?
+    if len.to_u64() > r.end - r.at { fail Fault.Truncated }
+    let span = Span { at: r.at.to_u32(), len }
+    r.at += len.to_u64()
+    span
+}
+
+fn Reader.name(mut r: Reader) -> Span fails { Fault } {
+    let span = r.span()?
+    std.bytes.validate_utf8(span.of(r.bytes)) catch { std.Malformed { .. } => fail Fault.Name }
+    span
+}
+
+/// A value type. `types` is the number of types that it may refer to.
+fn Reader.value_type(mut r: Reader, types: u64) -> Ty fails { Fault } {
+    let first = r.byte()?
+    match first {
+        0x7f => .I32
+        0x7e => .I64
+        0x7d => .F32
+        0x7c => .F64
+        0x7b => .V128
+        0x63 => r.heap_type(types)?
+        // Never null, and so not the same as `funcref` and `externref`.
+        0x64 => {
+            let _ = r.heap_type(types)?
+            .OtherRef
+        }
+        _ => {
+            r.at -= 1
+            if first < 0x40 { fail Fault.Type }
+            r.heap_type(types)?
+        }
+    }
+}
+
+/// The type of a reference that may be null, by what it refers to.
+fn Reader.heap_type(mut r: Reader, types: u64) -> Ty fails { Fault } {
+    let index = r.signed(33)?
+    if index >= 0 {
+        if index.to_u64() >= types { fail Fault.Index }
+        return .OtherRef
+    }
+    match index {
+        -16 => .FuncRef
+        -17 => .ExternRef
+        // From the proposals for garbage collection, exceptions and stack switching.
+        -11 | -12 | -13 | -14 | -15 | -18 | -19 | -20 | -21 | -22 | -23 | -24 => .OtherRef
+        _ => fail Fault.Type
+    }
+}

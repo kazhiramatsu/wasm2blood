@@ -1,0 +1,731 @@
+namespace wasm2blood
+
+// Wasm function body -> IR.
+//
+// The operand stack is simulated at translation time. Each entry is an expression that has not been emitted yet; it is
+// *spilled* into the variable of its stack height ("slot") only when something could change its value or when control
+// flow merges. Slots are shared by height, so a function needs few variables.
+//
+// The body has been validated, so nothing here checks for damaged input.
+
+/// Expressions deeper than this are spilled, which keeps Blood's parser well inside its nesting limit.
+const MAX_EXPR_DEPTH: u8 = 10
+/// Stop turning jumps into nested `if`s beyond this statement depth. Blood 0.0.26 accepts 93 nested `if`s.
+const MAX_IF_DEPTH: u64 = 40
+
+/// What evaluating an expression depends on. Locals and slots are 64-bit Bloom sets: a false match only costs an extra
+/// spill.
+@derive(Copy)
+priv struct Deps {
+    locals: u64 = 0
+    slots: u64 = 0
+    /// Reads memory or a global, or may trap: must not move across a side effect.
+    memory: bool = false
+}
+
+@inline
+priv fn Deps.union(a: Deps, b: Deps) -> Deps {
+    Deps { locals: a.locals | b.locals, slots: a.slots | b.slots, memory: a.memory || b.memory }
+}
+
+@inline
+priv fn bit(index: u32) -> u64 { 1u64 << (index & 63) }
+
+@derive(Copy)
+priv struct Operand { id: NodeId, ty: Ty, deps: Deps, depth: u8, constant: bool }
+
+@derive(Copy)
+priv struct Stmt {
+    id: NodeId
+    /// Levels of nested blocks inside this statement.
+    height: u32
+}
+
+/// A finished run of statements and its height.
+@derive(Copy)
+priv struct Body { list: ListId, height: u32 }
+
+@derive(Copy, Eq)
+priv enum FrameKind { Function, Block, Loop, Then, Else }
+
+@derive(Copy)
+priv struct Frame {
+    kind: FrameKind
+    label: u32
+    /// Operand stack height at entry; also the slot that receives the result.
+    base: u32
+    result: Option<Ty>
+    first_stmt: u32
+    /// Jumps to this label that are still in the IR.
+    uses: u32 = 0
+    cond: Option<NodeId>
+    then: Option<Body> = .None
+}
+
+@derive(Copy)
+priv struct Case { depth: u32, value: u32 }
+
+/// Translates one function after the other into `ir`.
+pub struct Lower {
+    ir: Arena = Arena {}
+    /// Parameters, then declared locals.
+    locals: Vec<Ty> = []
+    priv stack: Vec<Operand> = []
+    priv stmts: Vec<Stmt> = []
+    priv frames: Vec<Frame> = []
+    priv cases: Vec<Case> = []
+    priv arms: Vec<NodeId> = []
+    priv labels: u32 = 0
+    priv structure: Structure = Structure {}
+}
+
+/// Returns the statements of `func`. They live in `ir` until the next call.
+fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fails { Unsupported, Fault } {
+    let t = m.func_type(func)
+    if t.unsupported { fail Unsupported { why: .Signature } }
+    let r = m.body(wasm, func)
+    w.ir.reset()
+    w.locals.clear()
+    w.stack.clear()
+    w.stmts.clear()
+    w.frames.clear()
+    w.labels = 0
+    for ty in m.params(t) { w.locals.push(ty) }
+    for _ in 0..r.u32()? {
+        let count = r.u32()?
+        let ty = r.value_type(m.types.len())?
+        if !ty.is_number() { fail Unsupported { why: .ValueType } }
+        for _ in 0..count { w.locals.push(ty) }
+    }
+    w.enter(.Function, m.result(t), .None)
+    w.run(m, mut r)?
+}
+
+// ---- operand stack ----
+
+@inline
+priv fn Lower.push(mut w: Lower, node: Node, ty: Ty, deps: Deps, depth: u8) {
+    let id = w.ir.node(node)
+    w.stack.push(Operand { id, ty, deps, depth, constant: false })
+    if depth > MAX_EXPR_DEPTH { w.spill(w.stack.len() - 1) }
+}
+
+@inline
+priv fn Lower.push_constant(mut w: Lower, node: Node, ty: Ty) {
+    let id = w.ir.node(node)
+    w.stack.push(Operand { id, ty, deps: Deps {}, depth: 0, constant: true })
+}
+
+priv fn Lower.push_slot(mut w: Lower, slot: u32, ty: Ty) {
+    w.push(slot_node(slot, ty), ty, Deps { slots: bit(slot) }, 0)
+}
+
+@inline
+priv fn slot_node(slot: u32, ty: Ty) -> Node { Node { kind: SLOT, a: slot, b: ty.index().to_u32() } }
+
+@inline
+priv fn Lower.pop(mut w: Lower) -> Operand {
+    let last = w.stack.len() - 1
+    let top = w.stack[last]
+    w.stack.truncate(last)
+    top
+}
+
+@inline
+priv fn Lower.unary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
+    let a = w.pop()
+    w.push(Node { kind: op, a: a.id.raw }, ty, Deps { memory: a.deps.memory || traps, ..a.deps }, a.depth + 1)
+}
+
+@inline
+priv fn Lower.binary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
+    let b = w.pop()
+    let a = w.pop()
+    let deps = a.deps.union(b.deps)
+    if traps { deps.memory = true }
+    let depth = if a.depth > b.depth { a.depth } else { b.depth }
+    w.push(Node { kind: op, a: a.id.raw, b: b.id.raw }, ty, deps, depth + 1)
+}
+
+// ---- spilling ----
+
+/// Emits `slot = value`, first saving entries below that still read the slot's old value.
+priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
+    let mask = bit(slot)
+    let below = if slot < w.stack.len() { slot.to_u64() } else { w.stack.len() }
+    for i in 0..below { if w.stack[i].deps.slots & mask != 0 { w.spill(i) } }
+    w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.index().to_u32(), c: value.raw }, 0)
+}
+
+priv fn Lower.spill(mut w: Lower, at: u64) {
+    let operand = w.stack[at]
+    let slot = at.to_u32()
+    let id = w.ir.node(slot_node(slot, operand.ty))
+    w.stack[at] = Operand { id, ty: operand.ty, deps: Deps { slots: bit(slot) }, depth: 0, constant: false }
+    let old = w.ir.get(operand.id)
+    if old.kind != SLOT || old.a != slot { w.set_slot(slot, operand.ty, operand.id) }
+}
+
+/// Before a side effect: loads, global reads and possible traps must happen first.
+priv fn Lower.spill_memory(mut w: Lower, below: u64) {
+    for i in 0..below { if w.stack[i].deps.memory { w.spill(i) } }
+}
+
+priv fn Lower.spill_variables(mut w: Lower) {
+    for i in 0..w.stack.len() { if !w.stack[i].constant { w.spill(i) } }
+}
+
+// ---- statements ----
+
+@inline
+priv fn Lower.stmt(mut w: Lower, node: Node, height: u32) {
+    let id = w.ir.node(node)
+    w.stmts.push(Stmt { id, height })
+}
+
+priv fn Lower.take_stmts(mut w: Lower, first: u64) -> Body {
+    let height = 0u32
+    let count = (w.stmts.len() - first).to_u32()
+    let list = w.ir.list(count)
+    for i in 0..count {
+        let s = w.stmts[first + i.to_u64()]
+        if s.height > height { height = s.height }
+        w.ir.set_item(list, i, s.id)
+    }
+    w.stmts.truncate(first)
+    Body { list, height }
+}
+
+priv fn Lower.nothing(mut w: Lower) -> Body { Body { list: w.ir.list(0), height: 0 } }
+
+priv fn Lower.if_stmt(mut w: Lower, cond: NodeId, yes: Body, no: Body) {
+    let height = if yes.height > no.height { yes.height } else { no.height }
+    w.stmt(Node { kind: IF, a: cond.raw, b: yes.list.raw, c: no.list.raw }, height + 1)
+}
+
+/// eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u -> the index of the opposite comparison.
+const INVERSE: [u32; 10] = [1, 0, 8, 9, 6, 7, 4, 5, 2, 3]
+
+/// Integer comparisons are flipped instead of wrapped, `!!x` collapses.
+fn negate(mut ir: Arena, cond: NodeId) -> NodeId {
+    let node = ir.get(cond)
+    let op = node.kind
+    if op == 0x45 { return NodeId { raw: node.a } }
+    let opposite = if op >= 0x46 && op <= 0x4f {
+        Node { kind: 0x46 + INVERSE[op - 0x46], ..node }
+    } else if op >= 0x51 && op <= 0x5a {
+        Node { kind: 0x51 + INVERSE[op - 0x51], ..node }
+    } else {
+        Node { kind: 0x45, a: cond.raw }
+    }
+    ir.node(opposite)
+}
+
+// ---- control flow ----
+
+priv fn Lower.enter(mut w: Lower, kind: FrameKind, result: Option<Ty>, cond: Option<NodeId>) {
+    w.frames.push(Frame { kind, label: w.labels, base: w.stack.len().to_u32(), result, first_stmt: w.stmts.len().to_u32(), cond })
+    w.labels += 1
+}
+
+/// The type carried by a jump to this frame.
+priv fn Frame.carried(f: Frame) -> Option<Ty> { if f.kind == .Loop { .None } else { f.result } }
+
+/// Builds the jump to `depth`. A carried value is read from the top of the stack and stays there.
+priv fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
+    let target = w.frames.len() - 1 - depth.to_u64()
+    let frame = w.frames[target]
+    let carried = frame.carried()
+    let top: u32 = 0
+    if carried is .Some(_) {
+        top = w.stack.len().to_u32() - 1
+        w.spill(top.to_u64())
+    }
+    if frame.kind == .Function {
+        return match carried {
+            .Some(ty) => {
+                let value = w.ir.node(slot_node(top, ty))
+                w.ir.node(Node { kind: RETURN, a: value.raw })
+            }
+            .None => w.ir.node(Node { kind: RETURN_VOID })
+        }
+    }
+    w.frames[target].uses += 1
+    let br = w.ir.node(Node { kind: BR, a: frame.label })
+    if carried is .Some(ty) && top != frame.base {
+        let value = w.ir.node(slot_node(top, ty))
+        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base, b: ty.index().to_u32(), c: value.raw })
+        let both = w.ir.list(2)
+        w.ir.set_item(both, 0, set)
+        w.ir.set_item(both, 1, br)
+        return w.ir.node(Node { kind: SEQ, a: both.raw })
+    }
+    br
+}
+
+/// Removes jumps at the end of a region that only lead to its end. Not for loops, where they lead to the start.
+priv fn Lower.strip_trailing_jumps(mut w: Lower, mut frame: Frame) {
+    while w.stmts.len() > frame.first_stmt {
+        let last = w.stmts.len() - 1
+        let node = w.ir.get(w.stmts[last].id)
+        if node.kind != BR || node.a != frame.label { return }
+        w.stmts.truncate(last)
+        frame.uses -= 1
+    }
+}
+
+/// Rewrites forward jumps out of a block as `if`/`else`:
+/// `br_if L c; rest` becomes `if !c { rest }`, and `if c { a; br L } rest` becomes `if c { a } else { rest }`.
+/// Blood has no labels, so every jump that remains costs a loop, and a flag when it crosses another loop.
+priv fn Lower.structure_jumps(mut w: Lower, mut frame: Frame) {
+    let at = w.stmts.len()
+    // Height of the statements after `at`.
+    let rest = 0u32
+    while at > frame.first_stmt && frame.uses > 0 {
+        at -= 1
+        let stmt = w.stmts[at]
+        let node = w.ir.get(stmt.id)
+        let exits = if node.kind == BR_IF {
+            node.a == frame.label
+        } else if node.kind == IF && w.ir.count(ListId { raw: node.c }) == 0 {
+            last_node(w.ir, ListId { raw: node.b }) is .Some(last) && last.kind == BR && last.a == frame.label
+        } else {
+            false
+        }
+        if !exits || w.frames.len() + rest.to_u64() >= MAX_IF_DEPTH {
+            if stmt.height > rest { rest = stmt.height }
+            continue
+        }
+        let after = w.take_stmts(at + 1)
+        w.stmts.truncate(at)
+        if node.kind == BR_IF {
+            let cond = negate(mut w.ir, NodeId { raw: node.b })
+            let nothing = w.nothing()
+            w.if_stmt(cond, after, nothing)
+        } else {
+            let yes = ListId { raw: node.b }
+            w.ir.drop_last(yes)
+            w.if_stmt(NodeId { raw: node.a }, Body { list: yes, height: stmt.height - 1 }, after)
+        }
+        rest = w.stmts[at].height
+        frame.uses -= 1
+    }
+}
+
+/// Moves a value left by the fallthrough path into the frame's result slot.
+priv fn Lower.fall_through(mut w: Lower) {
+    let frame = w.frames[w.frames.len() - 1]
+    if frame.result is .Some(_) { w.spill(frame.base.to_u64()) }
+}
+
+priv fn Lower.end(mut w: Lower, dead: bool) {
+    if !dead { w.fall_through() }
+    let last = w.frames.len() - 1
+    let frame = w.frames[last]
+    w.frames.truncate(last)
+    if frame.kind != .Loop { w.strip_trailing_jumps(mut frame) }
+    match frame.kind {
+        .Function => { assert false }
+        .Block => {
+            w.structure_jumps(mut frame)
+            if frame.uses > 0 { w.wrap(BLOCK, frame.label, frame.first_stmt.to_u64()) }
+        }
+        // A loop nobody continues runs once, so its statements just stay in the parent.
+        .Loop => { if frame.uses > 0 { w.wrap(LOOP, frame.label, frame.first_stmt.to_u64()) } }
+        .Then | .Else => {
+            let end = w.take_stmts(frame.first_stmt.to_u64())
+            let nothing = w.nothing()
+            if frame.cond is .Some(cond) {
+                match frame.then {
+                    .Some(then) => w.if_stmt(cond, then, end)
+                    .None => w.if_stmt(cond, end, nothing)
+                }
+            }
+            if frame.uses > 0 { w.wrap(BLOCK, frame.label, w.stmts.len() - 1) }
+        }
+    }
+    w.stack.truncate(frame.base.to_u64())
+    if frame.result is .Some(ty) { w.push_slot(frame.base, ty) }
+}
+
+/// Puts the statements from `first` on into a block or a loop.
+priv fn Lower.wrap(mut w: Lower, kind: u32, label: u32, first: u64) {
+    let body = w.take_stmts(first)
+    w.stmt(Node { kind, a: label, b: body.list.raw }, body.height + 1)
+}
+
+priv fn Lower.else_(mut w: Lower, dead: bool) {
+    if !dead { w.fall_through() }
+    let last = w.frames.len() - 1
+    let frame = w.frames[last]
+    w.strip_trailing_jumps(mut frame)
+    frame.then = .Some(w.take_stmts(frame.first_stmt.to_u64()))
+    frame.kind = .Else
+    w.stack.truncate(frame.base.to_u64())
+    w.frames[last] = frame
+}
+
+priv fn block_result(m: Module, mut r: Reader) -> Option<Ty> fails { Unsupported, Fault } {
+    let (params, results) = block_type(m, mut r)?
+    if params.len != 0 || results.len > 1 { fail Unsupported { why: .MultiValueBlock } }
+    if results.len == 0 { return .None }
+    let ty = m.values[results.at]
+    if !ty.is_number() { fail Unsupported { why: .ValueType } }
+    .Some(ty)
+}
+
+priv fn Lower.br_table(mut w: Lower, mut r: Reader) fails { Fault } {
+    let count = r.u32()?
+    w.cases.clear()
+    for value in 0..count {
+        let depth = r.u32()?
+        w.cases.push(Case { depth, value })
+    }
+    let default = r.u32()?
+    let index = w.pop().id
+    w.spill_memory(w.stack.len())
+    w.cases.retain { c => c.depth != default }
+    // Stable, so the values of each target stay in order.
+    w.cases.sort_by { a, b => a.depth.cmp(b.depth) }
+    w.arms.clear()
+    for i in 0..w.cases.len() {
+        let case = w.cases[i]
+        let value = w.ir.node(Node { kind: I32, a: case.value })
+        w.arms.push(value)
+        if i + 1 == w.cases.len() || w.cases[i + 1].depth != case.depth {
+            let jump = w.jump(case.depth)
+            w.arms.push(jump)
+        }
+    }
+    let jump = w.jump(default)
+    w.arms.push(jump)
+    let list = w.ir.list(w.arms.len().to_u32())
+    for i in 0..w.arms.len().to_u32() { w.ir.set_item(list, i, w.arms[i]) }
+    w.stmt(Node { kind: BR_TABLE, a: index.raw, b: list.raw }, 2)
+}
+
+priv fn Lower.br_if(mut w: Lower, depth: u32) {
+    let cond = w.pop().id
+    w.spill_memory(w.stack.len())
+    let target = w.frames.len() - 1 - depth.to_u64()
+    let frame = w.frames[target]
+    if frame.carried() is .None && frame.kind != .Function {
+        w.frames[target].uses += 1
+        w.stmt(Node { kind: BR_IF, a: frame.label, b: cond.raw }, 1)
+        return
+    }
+    let jump = w.jump(depth)
+    let yes = w.ir.list(1)
+    w.ir.set_item(yes, 0, jump)
+    let no = w.nothing()
+    w.if_stmt(cond, Body { list: yes, height: 0 }, no)
+}
+
+/// A call of `callee`, or through the table if there is an `index`.
+priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<NodeId>) fails { Unsupported } {
+    let t = m.types[ty]
+    if t.unsupported { fail Unsupported { why: .Signature } }
+    let first = w.stack.len() - t.params.to_u64()
+    w.spill_memory(first)
+    let args = w.ir.list(t.params)
+    for i in 0..t.params { w.ir.set_item(args, i, w.stack[first + i.to_u64()].id) }
+    w.stack.truncate(first)
+    let call = w.ir.node(match index {
+        .Some(at) => Node { kind: CALL_INDIRECT, a: ty, b: at.raw, c: args.raw }
+        .None => Node { kind: CALL, a: callee, b: args.raw }
+    })
+    match m.result(t) {
+        .Some(result) => {
+            w.set_slot(first.to_u32(), result, call)
+            w.push_slot(first.to_u32(), result)
+        }
+        .None => w.stmt(Node { kind: EVAL, a: call.raw }, 0)
+    }
+}
+
+priv fn Lower.set_local(mut w: Lower, local: u32) {
+    let value = w.pop().id
+    let mask = bit(local)
+    for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }
+    // `s0 = f(); l1 = s0` -> `l1 = f()`: the slot was popped, so nothing else reads it.
+    let node = w.ir.get(value)
+    if node.kind == SLOT && w.stmts.len() > w.frames[w.frames.len() - 1].first_stmt {
+        let last = w.stmts.len() - 1
+        let set = w.ir.get(w.stmts[last].id)
+        if set.kind == SET_SLOT && set.a == node.a {
+            w.stmts.truncate(last)
+            value = NodeId { raw: set.c }
+        }
+    }
+    w.stmt(Node { kind: SET_LOCAL, a: local, b: value.raw }, 0)
+}
+
+priv fn Lower.select(mut w: Lower) {
+    let cond = w.pop()
+    let top = w.stack.len()
+    // Wasm evaluates both sides; Blood's `if` would skip a trap in the one not taken.
+    for i in top - 2..top { if w.stack[i].deps.memory { w.spill(i) } }
+    let no = w.pop()
+    let yes = w.pop()
+    let depth = if yes.depth > no.depth { yes.depth } else { no.depth }
+    if cond.depth > depth { depth = cond.depth }
+    w.push(Node { kind: SELECT, a: cond.id.raw, b: yes.id.raw, c: no.id.raw }, yes.ty, cond.deps.union(yes.deps).union(no.deps), depth + 1)
+}
+
+// ---- main loop ----
+
+/// The types of loads, from opcode 0x28.
+const LOADED: [Ty; 14] = [.I32, .I64, .F32, .F64, .I32, .I32, .I32, .I32, .I64, .I64, .I64, .I64, .I64, .I64]
+
+/// Which arithmetic may trap: integer division and float to integer conversion.
+priv fn may_trap(op: u8) -> bool {
+    op >= 0x6d && op <= 0x70 || op >= 0x7f && op <= 0x82 || op >= 0xa8 && op <= 0xab || op >= 0xae && op <= 0xb1
+}
+
+/// What follows an instruction.
+@derive(Copy, Eq)
+priv enum Next {
+    Instruction
+    /// Nothing can jump to the code after an unconditional transfer until the block closes.
+    DeadCode
+    End
+}
+
+priv fn Lower.run(mut w: Lower, m: Module, mut r: Reader) -> ListId fails { Unsupported, Fault } {
+    while true {
+        let next = w.instruction(m, mut r)?
+        if next == .Instruction || next == .DeadCode && !w.leave_dead_code(mut r)? { continue }
+        return w.finish(next == .End)
+    }
+    w.finish(false)
+}
+
+@inline
+priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails { Unsupported, Fault } {
+    let op = r.byte()?
+    let kind = op.to_u32()
+    let s = SIGNATURES[op]
+    if s.count == 2 {
+        w.binary(kind, s.out, may_trap(op))
+    } else if s.count == 1 {
+        w.unary(kind, s.out, may_trap(op))
+    } else if op >= 0x28 && op <= 0x35 {
+        let offset = r.offset()?
+        let address = w.pop()
+        w.push(Node { kind, a: offset, b: address.id.raw }, LOADED[op - 0x28], Deps { memory: true, ..address.deps }, address.depth + 1)
+    } else if op >= 0x36 && op <= 0x3e {
+        let offset = r.offset()?
+        let value = w.pop().id
+        let address = w.pop().id
+        w.spill_memory(w.stack.len())
+        w.stmt(Node { kind, a: offset, b: address.raw, c: value.raw }, 0)
+    } else {
+        match op {
+            0x20 => {
+                let local = r.u32()?
+                w.push(Node { kind: LOCAL, a: local }, w.locals[local], Deps { locals: bit(local) }, 0)
+            }
+            0x21 => w.set_local(r.u32()?)
+            0x22 => {
+                let local = r.u32()?
+                w.set_local(local)
+                w.push(Node { kind: LOCAL, a: local }, w.locals[local], Deps { locals: bit(local) }, 0)
+            }
+            0x41 => w.push_constant(Node { kind: I32, a: r.signed(32)?.to_u32() }, .I32)
+            0x42 => {
+                let bits = r.signed(64)?.to_u64()
+                w.push_constant(Node { kind: I64, a: bits.to_u32(), b: (bits >> 32).to_u32() }, .I64)
+            }
+            0x43 => w.push_constant(Node { kind: F32, a: r.fixed32()? }, .F32)
+            0x44 => {
+                let bits = r.fixed64()?
+                w.push_constant(Node { kind: F64, a: bits.to_u32(), b: (bits >> 32).to_u32() }, .F64)
+            }
+            0x00 => {
+                w.spill_memory(w.stack.len())
+                w.stmt(Node { kind: TRAP }, 0)
+                return .DeadCode
+            }
+            0x01 => ()
+            0x02 | 0x03 => {
+                let result = block_result(m, mut r)?
+                w.spill_variables()
+                w.enter(if op == 2 { .Block } else { .Loop }, result, .None)
+            }
+            0x04 => {
+                let result = block_result(m, mut r)?
+                let cond = w.pop().id
+                w.spill_variables()
+                w.enter(.Then, result, .Some(cond))
+            }
+            0x05 => w.else_(false)
+            0x0b => {
+                if w.frames.len() == 1 { return .End }
+                w.end(false)
+            }
+            0x0c => {
+                let depth = r.u32()?
+                w.spill_memory(w.stack.len())
+                let id = w.jump(depth)
+                w.stmts.push(Stmt { id, height: 0 })
+                return .DeadCode
+            }
+            0x0d => w.br_if(r.u32()?)
+            0x0e => {
+                w.br_table(mut r)?
+                return .DeadCode
+            }
+            0x0f => {
+                w.return_()
+                return .DeadCode
+            }
+            0x10 => {
+                let callee = r.u32()?
+                w.call(m, m.funcs[callee], callee, .None)?
+            }
+            0x11 => {
+                let ty = m.canonical[r.u32()?]
+                let _ = r.u32()?
+                let index = w.pop().id
+                w.call(m, ty, 0, .Some(index))?
+            }
+            0x1a => {
+                // Only a dropped expression that may trap still has to run.
+                let value = w.pop()
+                if value.deps.memory { w.set_slot(w.stack.len().to_u32(), value.ty, value.id) }
+            }
+            0x1b => w.select()
+            0x1c => {
+                let _ = r.u32()?
+                if !r.value_type(m.types.len())?.is_number() { fail Unsupported { why: .ValueType } }
+                w.select()
+            }
+            0x23 => {
+                let global = r.u32()?
+                w.push(Node { kind: GLOBAL, a: global }, m.globals[global].ty, Deps { memory: true }, 0)
+            }
+            0x24 => {
+                let global = r.u32()?
+                let value = w.pop().id
+                w.spill_memory(w.stack.len())
+                w.stmt(Node { kind: SET_GLOBAL, a: global, b: value.raw }, 0)
+            }
+            0x3f => {
+                let _ = r.u32()?
+                w.push(Node { kind: MEM_SIZE }, .I32, Deps { memory: true }, 0)
+            }
+            0x40 => {
+                let _ = r.u32()?
+                let pages = w.pop().id
+                w.spill_memory(w.stack.len())
+                let slot = w.stack.len().to_u32()
+                let grow = w.ir.node(Node { kind: MEM_GROW, a: pages.raw })
+                w.set_slot(slot, .I32, grow)
+                w.push_slot(slot, .I32)
+            }
+            0xfc => w.prefixed(mut r)?
+            _ => fail Unsupported { why: Reason.from_opcode(op) }
+        }
+    }
+    .Instruction
+}
+
+priv fn Lower.return_(mut w: Lower) {
+    let node = Node { kind: RETURN_VOID }
+    if w.frames[0].result is .Some(_) { node = Node { kind: RETURN, a: w.pop().id.raw } }
+    w.spill_memory(w.stack.len())
+    w.stmt(node, 0)
+}
+
+/// Continues where code can be reached again. Says whether that is the end of the function.
+priv fn Lower.leave_dead_code(mut w: Lower, mut r: Reader) -> bool fails { Unsupported, Fault } {
+    skip_dead_code(mut r)?
+    let op = r.byte()?
+    if op == 0x05 {
+        w.else_(true)
+        return false
+    }
+    if w.frames.len() == 1 { return true }
+    w.end(true)
+    false
+}
+
+priv fn Lower.prefixed(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
+    let op = r.u32()?
+    if op <= 7 {
+        w.unary(0xd0 + op, if op < 4 { .I32 } else { .I64 }, false)
+        return
+    }
+    if op != 10 && op != 11 { fail Unsupported { why: .Bulk } }
+    for _ in op..12 { let _ = r.u32()? }
+    let n = w.pop().id
+    let b = w.pop().id
+    let a = w.pop().id
+    w.spill_memory(w.stack.len())
+    w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
+}
+
+priv fn Lower.finish(mut w: Lower, falls: bool) -> ListId {
+    if falls && w.frames[0].result is .Some(_) {
+        let value = w.pop().id
+        w.stmt(Node { kind: RETURN, a: value.raw }, 0)
+    }
+    w.take_stmts(0).list
+}
+
+// ---- reading what is not translated ----
+
+/// Alignment is only a hint, so just the offset is returned.
+@inline
+priv fn Reader.offset(mut r: Reader) -> u32 fails { Unsupported, Fault } {
+    if r.u32()? & 64 != 0 { fail Unsupported { why: .Memories } }
+    r.u32()?
+}
+
+/// After an unconditional jump: moves to the `else` or `end` that closes the current block.
+priv fn skip_dead_code(mut r: Reader) fails { Unsupported, Fault } {
+    let depth = 0u32
+    while true {
+        let at = r.at
+        let op = r.byte()?
+        if op >= 0x02 && op <= 0x04 {
+            depth += 1
+        } else if op == 0x05 || op == 0x0b {
+            if depth == 0 {
+                r.at = at
+                return
+            }
+            if op == 0x0b { depth -= 1 }
+        }
+        skip_immediates(mut r, op)?
+    }
+}
+
+priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
+    if op >= 0x45 && op <= 0xc4 { return }
+    if op >= 0x28 && op <= 0x3e {
+        let _ = r.offset()?
+        return
+    }
+    match op {
+        0x00 | 0x01 | 0x05 | 0x0b | 0x0f | 0x1a | 0x1b => ()
+        0x02 | 0x03 | 0x04 | 0x41 | 0x42 => { let _ = r.signed(64)? }
+        0x0c | 0x0d | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x3f | 0x40 => { let _ = r.u32()? }
+        0x0e => { for _ in 0..r.u32()?.to_u64() + 1 { let _ = r.u32()? } }
+        0x11 => {
+            let _ = r.u32()?
+            let _ = r.u32()?
+        }
+        0x1c => { for _ in 0..r.u32()? { if !r.value_type(0xffff_ffff)?.is_number() { fail Unsupported { why: .ValueType } } } }
+        0x43 => { let _ = r.fixed32()? }
+        0x44 => { let _ = r.fixed64()? }
+        0xfc => {
+            let more = r.u32()?
+            if more > 7 {
+                if more != 10 && more != 11 { fail Unsupported { why: .Bulk } }
+                for _ in more..12 { let _ = r.u32()? }
+            }
+        }
+        _ => fail Unsupported { why: Reason.from_opcode(op) }
+    }
+}

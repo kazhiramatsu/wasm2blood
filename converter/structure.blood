@@ -1,0 +1,658 @@
+namespace wasm2blood
+
+// Rebuilds the nesting of a function from its control flow, for functions that nest too deeply for Blood.
+//
+// In wasm, every case of a `switch` ends a block of its own, so hundreds of cases nest hundreds of blocks deep. Here the
+// statements first become a graph of basic blocks. A block that is reached in one way only then goes right where the
+// jump to it was, for example into an arm of a `match`. What is left are the blocks where several ways meet: each goes
+// behind a region that the jumps leave, inside the block that dominates it. This is the method of Norman Ramsey, "Beyond
+// Relooper" (2022), except that what follows a loop is kept out of it.
+//
+// Nothing here is recursive: wasm may nest as deeply as it likes.
+
+/// Limits searches that take quadratic time for some graphs.
+const STEPS_PER_BLOCK: u64 = 64
+
+/// No block, or the end of the function.
+const NONE: u32 = 0xffff_ffff
+
+/// How a basic block ends.
+@derive(Copy)
+priv enum End {
+    /// Leaves the function by its last statement.
+    Stop
+    Jump { to: u32 }
+    Branch { cond: NodeId, yes: u32, no: u32 }
+    /// A `br_table` with its arms, and where the targets of the arms begin in `targets`.
+    Table { index: NodeId, arms: ListId, targets: u32 }
+}
+
+@derive(Copy)
+priv struct Basic {
+    /// Range of `flow`.
+    first: u32 = 0
+    last: u32 = 0
+    end: End = .Stop
+    /// The first block of the innermost loop around this one, or `NONE`.
+    inside: u32
+}
+
+/// What is left to do while reading, the next thing last.
+@derive(Copy)
+priv enum Read {
+    Items { list: ListId, index: u32 }
+    /// Continue in this block. The code before it leads there too, if its end can be reached.
+    Enter { block: u32 }
+    /// The same, but the code before it leads to `after`.
+    Other { block: u32, after: u32 }
+    /// One arm of a table, which leaves by a jump.
+    Arm { block: u32, id: NodeId }
+    /// The end of the loop that is inside this one.
+    Leave { outer: u32 }
+}
+
+/// A jump forward, from where, and the next one in the list of those with the same target.
+@derive(Copy)
+priv struct Edge { from: u32, next: u32 }
+
+@derive(Copy)
+priv struct Visit { block: u32, done: bool }
+
+/// A list that is finished, and whether its end cannot be reached.
+@derive(Copy)
+priv struct Finished { list: ListId, leaves: bool }
+
+/// A statement of a list that is not finished, and whether the code after it cannot be reached.
+@derive(Copy)
+priv struct Written { id: NodeId, leaves: bool }
+
+/// What is left to do while writing, the next thing last. `follow` is the block that comes next when the code just ends,
+/// so that no jump there is needed.
+@derive(Copy)
+priv enum Write {
+    /// A block with everything that it dominates.
+    Tree { block: u32, follow: u32 }
+    /// The statements of a block and its end.
+    Body { block: u32, follow: u32 }
+    /// Continue with a block from another one.
+    Go { from: u32, to: u32, follow: u32 }
+    /// Turn the statements from `start` on into a region.
+    Region { label: u32, kind: u32, start: u32 }
+    Then { cond: NodeId, start: u32, from: u32, other: u32, follow: u32 }
+    Else { cond: NodeId, start: u32, yes: ListId }
+    /// The arms of the table that are done are in `arms` from `first` on.
+    Arm { block: u32, item: u32, arm: u32, first: u32, start: u32, leaves: bool, follow: u32 }
+}
+
+/// How to get from one block to another.
+@derive(Copy, Eq)
+priv enum Way {
+    /// By a jump to a label.
+    Jump { label: u32 }
+    /// By doing nothing.
+    Follow
+    /// By writing the block right here.
+    Inline
+}
+
+pub struct Structure {
+    priv blocks: Vec<Basic> = []
+    /// The statements of all blocks.
+    priv flow: Vec<NodeId> = []
+    /// Blocks that the arms of tables lead to.
+    priv targets: Vec<u32> = []
+    /// The block being filled, or `NONE` after a jump.
+    priv current: u32 = NONE
+    /// The first block of the loop being read, or `NONE`.
+    priv inside: u32 = NONE
+    /// For the first block of a loop, that of the loop around it.
+    priv around: Vec<u32> = []
+    /// Where a jump to each label leads.
+    priv labels: Vec<u32> = []
+    priv reads: Vec<Read> = []
+    /// The new ends of the blocks, only used by `skip_empty_blocks`.
+    priv ends: Vec<End> = []
+
+    /// Blocks in reverse postorder: every block comes after those that lead to it, except for jumps back. From here on,
+    /// blocks are known by their place in this order.
+    priv order: Vec<u32> = []
+    priv place: Vec<u32> = []
+    priv is_loop: Vec<bool> = []
+    /// The block does not go where the jump to it is, because there are several such jumps, or because it belongs
+    /// outside of the loop that the jump is in.
+    priv is_apart: Vec<bool> = []
+    /// Those blocks for each block that they come after, the last one first: `apart[b]` starts a list through `next`.
+    priv apart: Vec<u32> = []
+    /// The same for blocks that come after the whole loop that starts with the block.
+    priv after_loop: Vec<u32> = []
+    priv next: Vec<u32> = []
+
+    // Only used by `find_order`, and kept so that it need not allocate for each function.
+    priv visits: Vec<Visit> = []
+    priv seen: Vec<bool> = []
+    priv ways: Vec<Successor> = []
+    /// How often a jump to each block will be written, jumps back aside, and those jumps: `from[b]` starts a list.
+    priv times: Vec<u32> = []
+    priv from: Vec<u32> = []
+    priv edges: Vec<Edge> = []
+    priv dominator: Vec<u32> = []
+    /// How many loops are around each block, itself included.
+    priv depth: Vec<u32> = []
+
+    priv written: Vec<Written> = []
+    priv arms: Vec<NodeId> = []
+    priv writes: Vec<Write> = []
+    /// Labels of the regions that jumps leave, or continue, to get to a block.
+    priv exits: Vec<u32> = []
+    priv heads: Vec<u32> = []
+    /// Whether there is a jump to each label.
+    priv used: Vec<bool> = []
+}
+
+priv fn fill(mut items: Vec<u32>, count: u64, value: u32) {
+    items.clear()
+    for _ in 0..count { items.push(value) }
+}
+
+priv fn clear_flags(mut items: Vec<bool>, count: u64) {
+    items.clear()
+    for _ in 0..count { items.push(false) }
+}
+
+// ---- reading ----
+
+priv fn Structure.new_block(mut s: Structure) -> u32 {
+    s.blocks.push(Basic { inside: s.inside })
+    s.blocks.len().to_u32() - 1
+}
+
+priv fn Structure.start(mut s: Structure, block: u32) {
+    s.blocks[block].first = s.flow.len().to_u32()
+    s.current = block
+}
+
+priv fn Structure.finish(mut s: Structure, end: End) {
+    if s.current != NONE {
+        s.blocks[s.current].last = s.flow.len().to_u32()
+        s.blocks[s.current].end = end
+        s.current = NONE
+    }
+}
+
+priv fn Structure.set_label(mut s: Structure, label: u32, block: u32) {
+    while s.labels.len() <= label { s.labels.push(NONE) }
+    s.labels[label] = block
+}
+
+priv fn Structure.read(mut s: Structure, ir: Arena, body: ListId) {
+    s.blocks.clear()
+    s.flow.clear()
+    s.targets.clear()
+    s.around.clear()
+    s.labels.clear()
+    s.reads.clear()
+    s.inside = NONE
+    let entry = s.new_block()
+    s.start(entry)
+    s.reads.push(.Items { list: body, index: 0 })
+    while (try s.reads.pop()) is .Ok(task) {
+        match task {
+            .Items { list, index } => {
+                if index < ir.count(list) {
+                    s.reads.push(.Items { list, index: index + 1 })
+                    s.read_stmt(ir, ir.item(list, index))
+                }
+            }
+            .Enter(block) => {
+                s.finish(.Jump { to: block })
+                s.start(block)
+            }
+            .Other { block, after } => {
+                s.finish(.Jump { to: after })
+                s.start(block)
+            }
+            .Arm { block, id } => {
+                s.start(block)
+                s.read_stmt(ir, id)
+            }
+            .Leave(outer) => { s.inside = outer }
+        }
+    }
+}
+
+priv fn Structure.read_stmt(mut s: Structure, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    match n.kind {
+        SEQ => s.reads.push(.Items { list: list_id(n.a), index: 0 })
+        BLOCK => {
+            let after = s.new_block()
+            s.set_label(n.a, after)
+            s.reads.push(.Enter { block: after })
+            s.reads.push(.Items { list: list_id(n.b), index: 0 })
+        }
+        LOOP => {
+            let head = s.new_block()
+            s.set_label(n.a, head)
+            s.finish(.Jump { to: head })
+            s.start(head)
+            s.reads.push(.Leave { outer: s.inside })
+            while s.around.len() <= head { s.around.push(NONE) }
+            s.around[head] = s.inside
+            s.inside = head
+            s.blocks[head].inside = head
+            s.reads.push(.Items { list: list_id(n.b), index: 0 })
+        }
+        IF => {
+            let then = s.new_block()
+            let after = s.new_block()
+            let has_else = ir.count(list_id(n.c)) > 0
+            let other = if has_else { s.new_block() } else { after }
+            s.finish(.Branch { cond: node_id(n.a), yes: then, no: other })
+            s.start(then)
+            s.reads.push(.Enter { block: after })
+            if has_else {
+                s.reads.push(.Items { list: list_id(n.c), index: 0 })
+                s.reads.push(.Other { block: other, after })
+            }
+            s.reads.push(.Items { list: list_id(n.b), index: 0 })
+        }
+        BR => s.finish(.Jump { to: s.labels[n.a] })
+        BR_IF => {
+            let next = s.new_block()
+            s.finish(.Branch { cond: node_id(n.b), yes: s.labels[n.a], no: next })
+            s.start(next)
+        }
+        BR_TABLE => {
+            let targets = s.targets.len().to_u32()
+            let arms = list_id(n.b)
+            for i in 0..ir.count(arms) {
+                let arm = ir.get(ir.item(arms, i))
+                if arm.kind == I32 { continue }
+                if arm.kind == BR {
+                    s.targets.push(s.labels[arm.a])
+                } else {
+                    let block = s.new_block()
+                    s.targets.push(block)
+                    s.reads.push(.Arm { block, id: ir.item(arms, i) })
+                }
+            }
+            s.finish(.Table { index: node_id(n.a), arms, targets })
+        }
+        RETURN | RETURN_VOID | TRAP => {
+            s.flow.push(id)
+            s.finish(.Stop)
+        }
+        _ => s.flow.push(id)
+    }
+}
+
+/// Where a jump to `block` ends up after blocks that only jump on.
+priv fn Structure.end_of(s: Structure, block: u32) -> u32 {
+    let at = block
+    // Blocks may be empty all around a loop, so this has to stop at some point.
+    for _ in 0..100 {
+        let b = s.blocks[at]
+        if b.first != b.last { break }
+        match b.end {
+            .Jump(to) => { at = to }
+            _ => break
+        }
+    }
+    at
+}
+
+priv fn Structure.skip_empty_blocks(mut s: Structure) {
+    for i in 0..s.targets.len() { s.targets[i] = s.end_of(s.targets[i]) }
+    // The new ends must not change where the search for others ends.
+    s.ends.clear()
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        s.ends.push(match b.end {
+            .Jump(to) => End.Jump { to: s.end_of(to) }
+            .Branch { cond, yes, no } => End.Branch { cond, yes: s.end_of(yes), no: s.end_of(no) }
+            _ => b.end
+        })
+    }
+    for i in 0..s.ends.len() { s.blocks[i].end = s.ends[i] }
+}
+
+// ---- the order of the blocks ----
+
+/// Collects in `ways` the blocks that `block` may continue with, and how often the jump to each will be written.
+priv fn Structure.successors(mut s: Structure, ir: Arena, block: u32) {
+    s.ways.clear()
+    match s.blocks[block].end {
+        .Stop => ()
+        .Jump(to) => s.ways.push(Successor { to, times: 1 })
+        .Branch { yes, no, .. } => {
+            s.ways.push(Successor { to: yes, times: 1 })
+            s.ways.push(Successor { to: no, times: 1 })
+        }
+        .Table { arms, targets, .. } => {
+            let arm = targets
+            let cases: u64 = 0
+            for i in 0..ir.count(arms) {
+                if ir.get(ir.item(arms, i)).kind == I32 {
+                    cases += 1
+                    continue
+                }
+                // An arm with more values is written several times, so nothing large may go into it.
+                s.ways.push(Successor { to: s.targets[arm], times: if cases > MAX_CASES { 2 } else { 1 } })
+                arm += 1
+                cases = 0
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Successor { to: u32, times: u32 }
+
+/// The first block of the innermost loop around `block`. A loop is around its own first block only if `own` is set.
+priv fn Structure.loop_around(s: Structure, block: u32, own: bool) -> u32 {
+    let head = s.blocks[s.order[block]].inside
+    while head != NONE {
+        let at = s.place[head]
+        // Something that nothing jumps back to is no loop.
+        if s.is_loop[at] && (own || at != block) { return at }
+        head = s.around[head]
+    }
+    NONE
+}
+
+/// Says whether it was possible in reasonable time.
+priv fn Structure.find_order(mut s: Structure, ir: Arena) -> bool {
+    fill(mut s.place, s.blocks.len(), NONE)
+    s.order.clear()
+    // Blocks to visit, and blocks whose successors have all been visited.
+    s.visits.clear()
+    s.visits.push(Visit { block: 0, done: false })
+    clear_flags(mut s.seen, s.blocks.len())
+    while (try s.visits.pop()) is .Ok(visit) {
+        if visit.done {
+            s.order.push(visit.block)
+        } else if !s.seen[visit.block] {
+            s.seen[visit.block] = true
+            s.visits.push(Visit { block: visit.block, done: true })
+            // The last one pushed is visited first and ends up last, so the order is close to that of the code.
+            s.successors(ir, visit.block)
+            for way in s.ways { if !s.seen[way.to] { s.visits.push(Visit { block: way.to, done: false }) } }
+        }
+    }
+    s.order.reverse()
+    for i in 0..s.order.len() { s.place[s.order[i]] = i.to_u32() }
+
+    let count = s.order.len()
+    fill(mut s.times, count, 0)
+    clear_flags(mut s.is_loop, count)
+    fill(mut s.from, count, NONE)
+    s.edges.clear()
+    for i in 0..count.to_u32() {
+        s.successors(ir, s.order[i])
+        for way in s.ways {
+            let to = s.place[way.to]
+            if to <= i {
+                s.is_loop[to] = true
+            } else {
+                s.times[to] += way.times
+                s.edges.push(Edge { from: i, next: s.from[to] })
+                s.from[to] = s.edges.len().to_u32() - 1
+            }
+        }
+    }
+
+    // Jumps back do not matter, as wasm only jumps back to blocks that dominate the jump. So one pass is enough.
+    fill(mut s.dominator, count, 0)
+    let steps: u64 = 0
+    for block in 1..count {
+        let edge = s.edges[s.from[block]]
+        let common = edge.from
+        while edge.next != NONE {
+            edge = s.edges[edge.next]
+            let other = edge.from
+            while common != other {
+                if common > other { common = s.dominator[common] } else { other = s.dominator[other] }
+                steps += 1
+            }
+            if steps > STEPS_PER_BLOCK * count { return false }
+        }
+        s.dominator[block] = common
+    }
+
+    fill(mut s.depth, count, 0)
+    for block in 0..count.to_u32() {
+        let around = s.loop_around(block, false)
+        s.depth[block] = (if around == NONE { 0u32 } else { s.depth[around] }) + (if s.is_loop[block] { 1u32 } else { 0u32 })
+    }
+    clear_flags(mut s.is_apart, count)
+    fill(mut s.apart, count, NONE)
+    fill(mut s.after_loop, count, NONE)
+    fill(mut s.next, count, NONE)
+    for block in 1..count.to_u32() {
+        // The outermost loop that the dominator is in, but not this block. A loop counts as what is around it here.
+        let around = s.depth[block] - (if s.is_loop[block] { 1u32 } else { 0u32 })
+        let head = s.loop_around(s.dominator[block], true)
+        let left = NONE
+        while head != NONE && s.depth[head] > around {
+            left = head
+            head = s.loop_around(head, false)
+            steps += 1
+        }
+        if steps > STEPS_PER_BLOCK * count { return false }
+        if left != NONE {
+            s.next[block] = s.after_loop[left]
+            s.after_loop[left] = block
+        } else if s.times[block] > 1 {
+            s.next[block] = s.apart[s.dominator[block]]
+            s.apart[s.dominator[block]] = block
+        } else {
+            continue
+        }
+        s.is_apart[block] = true
+    }
+    true
+}
+
+// ---- writing ----
+
+/// The same function with less nesting, or nothing if that would take too long.
+fn Lower.restructure(mut w: Lower, body: ListId) -> Option<ListId> {
+    w.structure.read(w.ir, body)
+    // Only a function without a result reaches its end.
+    if w.structure.current != NONE {
+        let end = w.ir.node(Node { kind: RETURN_VOID })
+        w.structure.flow.push(end)
+        w.structure.finish(.Stop)
+    }
+    w.structure.skip_empty_blocks()
+    if !w.structure.find_order(w.ir) { return .None }
+    let count = w.structure.order.len()
+    fill(mut w.structure.exits, count, 0u32)
+    fill(mut w.structure.heads, count, 0u32)
+    w.structure.used.clear()
+    // Label 0 means "none" in `Emit`.
+    w.structure.used.push(false)
+    w.structure.writes.clear()
+    w.structure.writes.push(.Tree { block: 0, follow: NONE })
+    while (try w.structure.writes.pop()) is .Ok(task) { w.write(task) }
+    .Some(w.take_written(0).list)
+}
+
+priv fn Lower.write(mut w: Lower, task: Write) {
+    match task {
+        .Tree { block, follow } => w.structure.tree(block, follow)
+        .Body { block, follow } => w.write_body(block, follow)
+        .Go { from, to, follow } => {
+            match w.structure.way(from, to, follow) {
+                .Jump(label) => {
+                    w.structure.used[label] = true
+                    w.push_written(Node { kind: BR, a: label }, true)
+                }
+                .Follow => ()
+                .Inline => w.structure.writes.push(.Tree { block: to, follow })
+            }
+        }
+        .Region { label, kind, start } => {
+            // Without a jump, the code just goes on.
+            if !w.structure.used[label] { return }
+            let body = w.take_written(start)
+            w.push_written(Node { kind, a: label, b: body.list.raw }, kind == LOOP && body.leaves)
+        }
+        .Then { cond, start, from, other, follow } => {
+            let yes = w.take_written(start)
+            if yes.leaves {
+                // What comes next needs no `else`, and so no nesting.
+                let nothing = w.ir.list(0)
+                w.push_written(Node { kind: IF, a: cond.raw, b: yes.list.raw, c: nothing.raw }, false)
+            } else {
+                w.structure.writes.push(.Else { cond, start: w.structure.written.len().to_u32(), yes: yes.list })
+            }
+            w.structure.writes.push(.Go { from, to: other, follow })
+        }
+        .Else { cond, start, yes } => {
+            let no = w.take_written(start)
+            w.push_written(Node { kind: IF, a: cond.raw, b: yes.raw, c: no.list.raw }, false)
+        }
+        .Arm { block, item, arm, first, start, leaves, follow } => w.write_arm(block, item, arm, first, start, leaves, follow)
+    }
+}
+
+priv fn Structure.tree(mut s: Structure, block: u32, follow: u32) {
+    let start = s.written.len().to_u32()
+    let after = s.regions(s.after_loop[block], follow, start)
+    if s.is_loop[block] {
+        s.heads[block] = s.new_label()
+        s.writes.push(.Region { label: s.heads[block], kind: LOOP, start })
+    }
+    let next = s.regions(s.apart[block], after, start)
+    s.writes.push(.Body { block, follow: next })
+}
+
+/// Puts what starts at `start` into a region for each block of a list, with the block behind it. The last block gets the
+/// outermost region. Returns the first one, which follows directly.
+priv fn Structure.regions(mut s: Structure, last: u32, follow: u32, start: u32) -> u32 {
+    let block = last
+    let after = follow
+    while block != NONE {
+        let label = s.new_label()
+        s.exits[block] = label
+        s.writes.push(.Tree { block, follow: after })
+        s.writes.push(.Region { label, kind: BLOCK, start })
+        after = block
+        block = s.next[block]
+    }
+    after
+}
+
+/// Labels increase with nesting.
+priv fn Structure.new_label(mut s: Structure) -> u32 {
+    s.used.push(false)
+    s.used.len().to_u32() - 1
+}
+
+priv fn Structure.way(s: Structure, from: u32, to: u32, follow: u32) -> Way {
+    if to <= from { return .Jump { label: s.heads[to] } }
+    if to == follow { return .Follow }
+    if s.is_apart[to] { .Jump { label: s.exits[to] } } else { .Inline }
+}
+
+priv fn Lower.push_written(mut w: Lower, node: Node, leaves: bool) {
+    let id = w.ir.node(node)
+    w.structure.written.push(Written { id, leaves })
+}
+
+/// Takes the statements from `start` on.
+priv fn Lower.take_written(mut w: Lower, start: u32) -> Finished {
+    let end = w.structure.written.len().to_u32()
+    let list = w.ir.list(end - start)
+    for i in start..end { w.ir.set_item(list, i - start, w.structure.written[i].id) }
+    let leaves = end > start && w.structure.written[end - 1].leaves
+    w.structure.written.truncate(start.to_u64())
+    Finished { list, leaves }
+}
+
+priv fn Lower.write_body(mut w: Lower, block: u32, follow: u32) {
+    let basic = w.structure.blocks[w.structure.order[block]]
+    for i in basic.first..basic.last {
+        let id = w.structure.flow[i]
+        let kind = w.ir.get(id).kind
+        w.structure.written.push(Written { id, leaves: kind == RETURN || kind == RETURN_VOID || kind == TRAP })
+    }
+    match basic.end {
+        .Stop => ()
+        .Jump(to) => w.structure.writes.push(.Go { from: block, to: w.structure.place[to], follow })
+        .Branch { cond, yes, no } => w.write_branch(cond, block, w.structure.place[yes], w.structure.place[no], follow)
+        .Table { .. } => w.write_arm(block, 0, 0, w.structure.arms.len().to_u32(), w.structure.written.len().to_u32(), true, follow)
+    }
+}
+
+priv fn Lower.write_branch(mut w: Lower, cond: NodeId, from: u32, yes: u32, no: u32, follow: u32) {
+    let (a, b) = (w.structure.way(from, yes, follow), w.structure.way(from, no, follow))
+    if a == .Follow {
+        if b == .Follow {
+            let nothing = w.ir.list(0)
+            let nothing_else = w.ir.list(0)
+            w.push_written(Node { kind: IF, a: cond.raw, b: nothing.raw, c: nothing_else.raw }, false)
+        } else {
+            let opposite = negate(mut w.ir, cond)
+            w.write_if(opposite, from, no, yes, follow)
+        }
+        return
+    }
+    // A plain jump goes first, so that the other side need not nest.
+    if a is .Jump(label) {
+        w.write_jump_if(cond, label, from, no, follow)
+        return
+    }
+    if b is .Jump(label) {
+        let opposite = negate(mut w.ir, cond)
+        w.write_jump_if(opposite, label, from, yes, follow)
+        return
+    }
+    w.write_if(cond, from, yes, no, follow)
+}
+
+priv fn Lower.write_if(mut w: Lower, cond: NodeId, from: u32, yes: u32, no: u32, follow: u32) {
+    w.structure.writes.push(.Then { cond, start: w.structure.written.len().to_u32(), from, other: no, follow })
+    w.structure.writes.push(.Go { from, to: yes, follow })
+}
+
+priv fn Lower.write_jump_if(mut w: Lower, cond: NodeId, label: u32, from: u32, other: u32, follow: u32) {
+    w.structure.used[label] = true
+    w.push_written(Node { kind: BR_IF, a: label, b: cond.raw }, false)
+    w.structure.writes.push(.Go { from, to: other, follow })
+}
+
+/// Finishes one arm of a table and starts the next. `item` counts the arms and their values, `arm` the arms.
+priv fn Lower.write_arm(mut w: Lower, block: u32, item: u32, arm: u32, first: u32, start: u32, leaves: bool, follow: u32) {
+    let (index, arms, targets) = match w.structure.blocks[w.structure.order[block]].end {
+        .Table { index, arms, targets } => (index, arms, targets)
+        _ => {
+            assert false
+            return
+        }
+    }
+    let all_leave = leaves
+    if arm > 0 {
+        let done = w.take_written(start)
+        if !done.leaves { all_leave = false }
+        let id = if w.ir.count(done.list) == 1 { w.ir.item(done.list, 0) } else { w.ir.node(Node { kind: SEQ, a: done.list.raw }) }
+        w.structure.arms.push(id)
+    }
+    for i in item..w.ir.count(arms) {
+        let id = w.ir.item(arms, i)
+        if w.ir.get(id).kind == I32 {
+            w.structure.arms.push(id)
+            continue
+        }
+        let to = w.structure.place[w.structure.targets[targets + arm]]
+        w.structure.writes.push(.Arm { block, item: i + 1, arm: arm + 1, first, start, leaves: all_leave, follow })
+        w.structure.writes.push(.Go { from: block, to, follow })
+        return
+    }
+    let count = w.structure.arms.len().to_u32() - first
+    let list = w.ir.list(count)
+    for i in 0..count { w.ir.set_item(list, i, w.structure.arms[first + i]) }
+    w.structure.arms.truncate(first.to_u64())
+    w.push_written(Node { kind: BR_TABLE, a: index.raw, b: list.raw }, all_leave)
+}

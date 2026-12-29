@@ -39,13 +39,16 @@ Translation alone takes less than 1/80 of the time of either mode, but only beca
 
 **In total, `-pure` is faster, and both modes of wasm2go need less memory.** These numbers are for a machine that has not built anything yet. Blood takes about 240 MB even for an empty program (about 145 MB from the second project on). Most of the rest goes into one huge function in zstd, because wasm2blood does not split Wasm functions. The time of the default mode includes about 3 s of compiling for two CPU architectures during translation, so building a package that is already generated takes less.
 
-[WAVM](https://github.com/WAVM/WAVM) is a Wasm runtime that optimizes with LLVM. It is the target because it came out [fastest in one benchmark](https://00f.net/2026/06/23/webassembly-runtimes-2026/) for Wasm without extensions. It compiles ahead of time here, and only execution is compared. "Native" is the same C source built directly with `clang -O3`, which shows how much room is left. For `zstd` it is the official library from Rust's `zstd` crate instead. We believe that gap is so large because the 64-bit build reads 64 bits at a time, and the Wasm version 32.
+[WAVM](https://github.com/WAVM/WAVM) is a Wasm runtime that optimizes with LLVM. It is the target because it came out [fastest in one benchmark](https://00f.net/2026/06/23/webassembly-runtimes-2026/) for Wasm without extensions. It compiles ahead of time here, and only execution is compared. SQLite is the one workload where WAVM is still clearly faster, by about a fifth. "Native" is the same C source built directly with `clang -O3`, which shows how much room is left. For `zstd` it is the official library from Rust's `zstd` crate instead. We believe that gap is so large because the 64-bit build reads 64 bits at a time, and the Wasm version 32.
 
 ## Usage
 
+wasm2blood is written in Blood itself. To build it, you need Blood 0.0.26.
+
 ```sh
-cargo build --release
-target/release/wasm2blood zstd.wasm -o vendor/zstd
+cd converter
+blood build --release -o wasm2blood
+./wasm2blood zstd.wasm -o ../vendor/zstd
 ```
 
 Add the output directory to the members of your Blood workspace and declare it as a dependency.
@@ -88,10 +91,25 @@ In every mode, the damage stays inside the linear memory of that instance. Blood
 
 ## How it works
 
-1. **Reading** (`module.rs`, `calls.rs`): validates the module with `wasmparser` and drops unused functions.
-2. **Building the IR** (`lower.rs`, `ir.rs`): builds each function in a bump arena of 16-byte nodes with 32-bit ids. Ids carry a lifetime, so taking one out of its function is a compile error.
-3. **Writing** (`emit.rs`, `package.rs`): translates functions in parallel and writes them as they are done. The result does not depend on the number of threads.
-4. **Rebuilding deep nesting** (`structure.rs`): in Wasm, every case of a `switch` ends a block of its own, so a large `switch` nests hundreds of blocks deep, but Blood 0.0.26 accepts at most 93 nested `if`s. Functions that nest deeper are rebuilt from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases then stand next to each other in the arms of a `match`, and what they share follows behind them. The largest function of SQLite goes from over 190 levels to 42. If even that nests too deeply, the function becomes a state machine: numbered sections that a `match` moves between.
+The source is in `converter/`.
+
+1. **Reading** (`module.blood`, `validate.blood`, `calls.blood`): validates all functions in parallel, collects which function calls which, and drops unused functions.
+2. **Building the IR** (`lower.blood`, `ir.blood`): builds each function in a bump arena of 16-byte nodes with 32-bit ids, which is emptied after the function.
+3. **Writing** (`emit.blood`, `output.blood`): every output file is a job, and each thread takes the next one when it is done. The result does not depend on the number of threads.
+4. **Rebuilding deep nesting** (`structure.blood`): in Wasm, every case of a `switch` ends a block of its own, so a large `switch` nests hundreds of blocks deep, but Blood 0.0.26 accepts at most 93 nested `if`s. Functions that nest deeper are rebuilt from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases then stand next to each other in the arms of a `match`, and what they share follows behind them. The largest function of SQLite goes from over 190 levels to 42. If even that nests too deeply, the function becomes a state machine: numbered sections that a `match` moves between.
+
+Each thread has an arena, a list of calls and an output buffer of its own, and the lists are merged at the end. We also tried one arena and one list for all threads. For esbuild (14 MB) with four threads on Linux on ARM, that took 107 ms instead of 102 ms and 27% more instructions, but 37 MB of memory instead of 42 MB.
+
+### The reference in Rust
+
+`src/` holds the same converter in Rust, which came first. It reads Wasm with the `wasmparser` library and serves as the reference: both have to write the same files, byte for byte. CI compares them on the official tests, random modules, real libraries, and 4,000 modules with a few bytes changed. There are two known differences, neither of which leads to wrong code:
+
+- The Blood version stops checking a function at the first instruction that it does not support, so it does not report errors behind it. Such a function is never translated.
+- The Rust version refuses functions above 7.6 MB, and crashes when blocks nest about a million levels deep.
+
+[KPI.md](../kpi/KPI.md) compares the time, memory and instructions of the two.
+
+### Memory
 
 Linear memory reserves 4 GiB + 16 MiB of virtual memory and is passed as a slice argument. Any 32-bit address plus a constant offset of up to 8 MiB is within its length, so the Blood compiler can drop almost all bounds checks. Only pages that are touched take physical memory.
 
@@ -125,6 +143,9 @@ wasm2blood **must be faster than both modes of wasm2go and use less peak memory*
 cargo harness setup         # download pinned versions of Blood and wasm2go and the sample modules into .tools (your home stays clean)
 cargo harness check         # formatting, lints, all tests
 cargo harness spec          # the official WebAssembly tests (a few minutes)
+cargo harness compare       # the converter in Blood against the one in Rust
+cargo harness converter     # build the converter in Blood into target/converter
+cargo harness converters    # time, memory and instructions of both converters
 cargo harness measure       # measure and judge the KPIs, draw the charts
 cargo harness definitions   # how each KPI is measured
 ```

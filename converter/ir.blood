@@ -1,0 +1,116 @@
+namespace wasm2blood
+
+/// A node of the function being translated: 16 bytes, addressed by a 32-bit id. `kind` is the wasm opcode where there is
+/// one, and what `a`, `b` and `c` hold depends on it, as listed below.
+@derive(Copy)
+pub struct Node { kind: u32, a: u32 = 0, b: u32 = 0, c: u32 = 0 }
+
+@derive(Copy, Eq)
+pub struct NodeId { priv raw: u32 }
+
+/// A sequence of nodes.
+@derive(Copy, Eq)
+pub struct ListId { priv raw: u32 }
+
+@inline(always)
+fn node_id(raw: u32) -> NodeId { NodeId { raw } }
+
+@inline(always)
+fn list_id(raw: u32) -> ListId { ListId { raw } }
+
+// Statements.
+const TRAP: u32 = 0x00
+/// `a`: label, `b`: list. A region that `BR` to its label leaves.
+const BLOCK: u32 = 0x02
+/// The same, but `BR` restarts it.
+const LOOP: u32 = 0x03
+/// `a`: condition, `b` and `c`: lists.
+const IF: u32 = 0x04
+/// `a`: label.
+const BR: u32 = 0x0c
+/// `a`: label, `b`: condition.
+const BR_IF: u32 = 0x0d
+/// `a`: index, `b`: list of `I32` case values, each run followed by its arm. The last arm is the default.
+const BR_TABLE: u32 = 0x0e
+/// `a`: value.
+const RETURN: u32 = 0x0f
+const RETURN_VOID: u32 = 0xe4
+/// `a`: local, `b`: value.
+const SET_LOCAL: u32 = 0x21
+const SET_GLOBAL: u32 = 0x24
+/// `a`: slot, `b`: type, `c`: value.
+const SET_SLOT: u32 = 0xe1
+/// `a`: value.
+const EVAL: u32 = 0xe2
+/// `a`: list.
+const SEQ: u32 = 0xe3
+/// `a`, `b`, `c`: the operands. Stores, 0x36 to 0x3e, hold the offset, the address and the value.
+const MEM_COPY: u32 = 0xe5
+const MEM_FILL: u32 = 0xe6
+
+// Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
+// truncation), holds its operands.
+/// `a`: function, `b`: list.
+const CALL: u32 = 0x10
+/// `a`: type, `b`: index, `c`: list.
+const CALL_INDIRECT: u32 = 0x11
+/// `a`: condition, `b` and `c`: values.
+const SELECT: u32 = 0x1b
+/// `a`: number.
+const LOCAL: u32 = 0x20
+const GLOBAL: u32 = 0x23
+const MEM_SIZE: u32 = 0x3f
+/// `a`: pages.
+const MEM_GROW: u32 = 0x40
+/// `a` and `b`: the bits.
+const I32: u32 = 0x41
+const I64: u32 = 0x42
+const F32: u32 = 0x43
+const F64: u32 = 0x44
+/// `a`: slot, `b`: type.
+const SLOT: u32 = 0xe0
+
+/// Where nodes and lists live: a bump arena that is emptied after each function. Every thread has its own.
+pub struct Arena { priv nodes: Vec<Node> = [], priv lists: Vec<u32> = [] }
+
+@inline
+fn Arena.node(mut arena: Arena, node: Node) -> NodeId {
+    let id = NodeId { raw: arena.nodes.len().to_u32() }
+    arena.nodes.push(node)
+    id
+}
+
+@inline
+fn Arena.get(arena: Arena, id: NodeId) -> Node { arena.nodes[id.raw] }
+
+/// Makes room for a list, whose items `set_item` fills in.
+@inline
+fn Arena.list(mut arena: Arena, count: u32) -> ListId {
+    let list = ListId { raw: arena.lists.len().to_u32() }
+    arena.lists.push(count)
+    for _ in 0..count { arena.lists.push(0) }
+    list
+}
+
+@inline
+fn Arena.set_item(mut arena: Arena, list: ListId, index: u32, item: NodeId) { arena.lists[list.raw + 1 + index] = item.raw }
+
+@inline
+fn Arena.count(arena: Arena, list: ListId) -> u32 { arena.lists[list.raw] }
+
+@inline
+fn Arena.item(arena: Arena, list: ListId, index: u32) -> NodeId { NodeId { raw: arena.lists[list.raw + 1 + index] } }
+
+/// Every list has a single owner, so nothing else observes this.
+@inline
+fn Arena.drop_last(mut arena: Arena, list: ListId) { arena.lists[list.raw] -= 1 }
+
+fn Arena.reset(mut arena: Arena) {
+    arena.nodes.clear()
+    arena.lists.clear()
+}
+
+fn last_node(arena: Arena, list: ListId) -> Option<Node> {
+    let count = arena.count(list)
+    if count == 0 { .None } else { .Some(arena.get(arena.item(list, count - 1))) }
+}

@@ -94,7 +94,7 @@ impl Programs {
             if imports.exists() {
                 fs::remove_file(&imports)?;
             }
-            run(Command::new(tools.wasm2blood()).arg(tools.module(fixture)).arg("-o").arg(dir.join(name)).args(args))?;
+            run(Command::new(tools.converter()).arg(tools.module(fixture)).arg("-o").arg(dir.join(name)).args(args))?;
             if name == "sqlite" {
                 fs::write(&imports, sqlite_imports(&fs::read_to_string(&imports)?)?)?;
             }

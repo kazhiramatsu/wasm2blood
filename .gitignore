@@ -1,3 +1,5 @@
 /target
 # Pinned Blood, wasm2go and sample modules: cargo harness setup
 /.tools
+# The converter built the way the README says
+/converter/wasm2blood

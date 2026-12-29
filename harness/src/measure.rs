@@ -1,7 +1,7 @@
 //! Runs everything and collects raw numbers under stable names. What they mean is decided in `kpi.rs`.
 
 use crate::{
-    Result, allocations, fail,
+    Result, converter, fail,
     process::{self, Usage},
     programs::{GO_MODES, Programs},
     read_results, spec,
@@ -49,7 +49,8 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         results.extend(read_results(&spec::results(tools, args[0]))?);
     }
     let go_cache = go_cache(tools, &programs)?;
-    converter(tools, &go_cache, rounds, &mut results)?;
+    conversions(tools, &go_cache, rounds, &mut results)?;
+    converter::measure(tools, rounds, &mut results)?;
     for round in 0..rounds {
         eprintln!("round {} of {rounds}", round + 1);
         let mut checks = BTreeMap::new();
@@ -136,13 +137,13 @@ fn go_cache(tools: &Tools, programs: &Programs) -> Result<PathBuf> {
     Ok(cache)
 }
 
-fn converter(tools: &Tools, go_cache: &Path, rounds: u32, results: &mut Results) -> Result<()> {
+fn conversions(tools: &Tools, go_cache: &Path, rounds: u32, results: &mut Results) -> Result<()> {
     let out = tools.root.join("target/harness/converted");
     fs::create_dir_all(&out)?;
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
         let wasm = tools.module(name);
         for round in 0..rounds.max(3) {
-            let mut commands = vec![("blood", Command::new(tools.wasm2blood()))];
+            let mut commands = vec![("blood", Command::new(tools.converter()))];
             commands[0].1.arg(&wasm).arg("-o").arg(out.join(name)).arg("--allow-unsupported");
             // wasm2go v0.9.1 rejects this esbuild, and it is slow enough to need only one run.
             for (mode, args) in GO_MODES {
@@ -189,12 +190,16 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
             code += if file.starts_with("code_") { text.len() } else { 0 };
             Ok(())
         };
-        let (report, count) = allocations::count(|| wasm2blood::translate(&bytes, &options, &mut write));
-        let report = report?;
+        let report = wasm2blood::translate(&bytes, &options, &mut write)?;
         let functions = report.functions as f64;
         results.insert(format!("convert.{name}.covered"), 100.0 * (1.0 - report.unsupported.len() as f64 / functions));
         results.insert(format!("convert.{name}.growth"), code as f64 / bytes.len() as f64);
-        results.insert(format!("convert.{name}.allocations"), count as f64 / functions);
+        let out = tools.root.join("target/harness/converted").join(name);
+        fs::create_dir_all(&out)?;
+        let mut converter = Command::new(tools.converter());
+        let text = output(converter.arg(&wasm).arg("-o").arg(&out).args(["--allow-unsupported", "--allocations", "-j", "1"]))?;
+        let count: f64 = text.lines().find_map(|l| l.strip_prefix("allocations: ")).ok_or("the converter counted no allocations")?.parse()?;
+        results.insert(format!("convert.{name}.allocations"), count / functions);
     }
     results.iter().for_each(|(k, v)| println!("{k}\t{v}"));
     Ok(())
@@ -220,7 +225,7 @@ fn whole_build(tools: &Tools, programs: &Programs, go_cache: &Path, results: &mu
     )?;
 
     let wasm = tools.module(name);
-    let mut convert = Command::new(tools.wasm2blood());
+    let mut convert = Command::new(tools.converter());
     convert.arg(&wasm).arg("-o").arg(blood.join(name));
     let mut build = tools.blood();
     build.env("HOME", dir.join("home")).current_dir(blood.join("app")).args(["build", "app.main", "-o", "app"]);

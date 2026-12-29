@@ -1,6 +1,7 @@
 //! The KPIs: what each one means, its limit, and how a run is judged.
 
 use crate::{
+    converter::{MEASURED, THREADS},
     measure::{CONVERTED, Results, WORKLOADS},
     spec,
 };
@@ -366,7 +367,7 @@ pub const KPIS: [Kpi; 37] = [
         kind: Kind::Goal,
         limit: Limit::AtMost(0.5),
         noise: 0.05,
-        how: "Heap allocations while translating esbuild ÷ number of functions",
+        how: "Heap allocations while translating esbuild on one thread ÷ number of functions",
         value: |r| get(r, "convert.esbuild.allocations"),
     },
     Kpi {
@@ -530,6 +531,28 @@ pub fn details(results: &Results) -> String {
             write!(out, " {} / {} / {} |", side("blood"), side("wavm"), side("native")).unwrap();
         }
         out.push('\n');
+    }
+    out + &converters(results)
+}
+
+/// The converter in Blood and the one in Rust.
+pub fn converters(results: &Results) -> String {
+    let mut out = String::from(
+        "\n**The converter in Blood and the one in Rust**, by number of threads (time, ms / peak, MB / million instructions)\n\n| Module | Converter |",
+    );
+    THREADS.iter().for_each(|t| write!(out, " {t} |").unwrap());
+    out += "\n|---|---|";
+    THREADS.iter().for_each(|_| out += "---|");
+    out.push('\n');
+    for name in MEASURED {
+        for (engine, title) in [("blood", "Blood"), ("rust", "Rust")] {
+            write!(out, "| {name} | {title} |").unwrap();
+            for threads in THREADS {
+                let value = |what: &str| get(results, &format!("self.{engine}.{name}.{threads}.{what}")).map_or("—".into(), |v| format!("{v:.1}"));
+                write!(out, " {} / {} / {} |", value("ms"), value("peak_mb"), value("minstr")).unwrap();
+            }
+            out.push('\n');
+        }
     }
     out
 }
