@@ -127,45 +127,65 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
 @inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(mut m[0..LEN], d, s, n) }
 @inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(mut m[0..LEN], d, v, n) }
 
-// Word-sized steps: std.slice.copy_within moves one element at a time.
+// Up to 16 bytes, and the odd end of more, are read before anything is written, so it does not matter how they overlap.
+// No access needs a check of its own once the first line has made sure that no address wraps around.
 @inline(never) @overflow(wrap)
 priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
   let m: [u8] = own(mut w)
-  let a: u64 = d.to_u32().to_u64()
-  let b: u64 = s.to_u32().to_u64()
-  let c: u64 = n.to_u32().to_u64()
-  assert a + c <= m.len() && b + c <= m.len()
-  if a <= b || a >= b + c {
-    let i: u64 = 0
-    while i + 16u64 <= c {
-      let x: u64 = std.bytes.load_u64_le(m, b + i)
-      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
-      std.bytes.store_u64_le_slice(mut m, a + i, x)
-      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
-      i = i + 16u64
+  let size: u32 = n.to_u32()
+  let last: u64 = 4294967296u64 - size.to_u64()
+  assert d.to_u32().to_u64() <= last && s.to_u32().to_u64() <= last
+  if size <= 16u32 {
+    if size >= 8u32 {
+      let x: i64 = ld64(m, s, 0u64)
+      let y: i64 = ld64(m, s + n - 8i32, 0u64)
+      st64(mut m, d, 0u64, x)
+      st64(mut m, d + n - 8i32, 0u64, y)
+    } else if size >= 4u32 {
+      let x: i32 = ld32(m, s, 0u64)
+      let y: i32 = ld32(m, s + n - 4i32, 0u64)
+      st32(mut m, d, 0u64, x)
+      st32(mut m, d + n - 4i32, 0u64, y)
+    } else if size != 0u32 {
+      let half: i32 = (size >> 1).to_i32()
+      let x: i32 = ld8u(m, s, 0u64)
+      let y: i32 = ld8u(m, s + half, 0u64)
+      let z: i32 = ld8u(m, s + n - 1i32, 0u64)
+      st8(mut m, d, 0u64, x)
+      st8(mut m, d + half, 0u64, y)
+      st8(mut m, d + n - 1i32, 0u64, z)
     }
-    if i + 8u64 <= c { std.bytes.store_u64_le_slice(mut m, a + i, std.bytes.load_u64_le(m, b + i)); i = i + 8u64 }
-    while i < c { m[a + i] = m[b + i]; i = i + 1u64 }
+    return
+  }
+  if d.to_u32() - s.to_u32() >= size {
+    let x: i64 = ld64(m, s + n - 16i32, 0u64)
+    let y: i64 = ld64(m, s + n - 16i32, 8u64)
+    let i: u32 = 0
+    while i < size - 16u32 {
+      copy16(mut m, d + i.to_i32(), s + i.to_i32())
+      i = i + 16u32
+    }
+    st64(mut m, d + n - 16i32, 0u64, x)
+    st64(mut m, d + n - 16i32, 8u64, y)
   } else {
-    let i: u64 = c
-    while i >= 16u64 {
-      i = i - 16u64
-      let x: u64 = std.bytes.load_u64_le(m, b + i)
-      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
-      std.bytes.store_u64_le_slice(mut m, a + i, x)
-      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
+    // The target starts inside the source.
+    let x: i64 = ld64(m, s, 0u64)
+    let y: i64 = ld64(m, s, 8u64)
+    let i: u32 = size
+    while i > 16u32 {
+      i = i - 16u32
+      copy16(mut m, d + i.to_i32(), s + i.to_i32())
     }
-    while i > 0u64 { i = i - 1u64; m[a + i] = m[b + i] }
+    st64(mut m, d, 0u64, x)
+    st64(mut m, d, 8u64, y)
   }
 }
 @inline(always) @overflow(wrap)
 priv fn copy16(mut m: [u8], d: i32, s: i32) {
-  let b: u64 = s.to_u32().to_u64()
-  let a: u64 = d.to_u32().to_u64()
-  let x: u64 = std.bytes.load_u64_le(m, b)
-  let y: u64 = std.bytes.load_u64_le(m, b + 8u64)
-  std.bytes.store_u64_le_slice(mut m, a, x)
-  std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
+  let x: i64 = ld64(m, s, 0u64)
+  let y: i64 = ld64(m, s, 8u64)
+  st64(mut m, d, 0u64, x)
+  st64(mut m, d, 8u64, y)
 }
 priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {
   let m: [u8] = own(mut w)

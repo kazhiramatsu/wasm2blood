@@ -1,12 +1,12 @@
 --- a/runtime/memory.blood
 +++ b/runtime/memory.blood
-@@ -163,8 +163,8 @@
-   let b: u64 = s.to_u32().to_u64()
-   let a: u64 = d.to_u32().to_u64()
-   let x: u64 = std.bytes.load_u64_le(m, b)
-+  std.bytes.store_u64_le_slice(mut m, a, x)
-   let y: u64 = std.bytes.load_u64_le(m, b + 8u64)
--  std.bytes.store_u64_le_slice(mut m, a, x)
-   std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
+@@ -183,8 +183,8 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+ @inline(always) @overflow(wrap)
+ priv fn copy16(mut m: [u8], d: i32, s: i32) {
+   let x: i64 = ld64(m, s, 0u64)
+-  let y: i64 = ld64(m, s, 8u64)
+   st64(mut m, d, 0u64, x)
++  let y: i64 = ld64(m, s, 8u64)
+   st64(mut m, d, 8u64, y)
  }
  priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {

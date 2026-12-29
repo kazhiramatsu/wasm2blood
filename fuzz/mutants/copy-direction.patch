@@ -1,0 +1,11 @@
+--- a/runtime/memory.blood
++++ b/runtime/memory.blood
+@@ -157,7 +157,7 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+     }
+     return
+   }
+-  if d.to_u32() - s.to_u32() >= size {
++  if d.to_u32() - s.to_u32() >= 16u32 {
+     let x: i64 = ld64(m, s + n - 16i32, 0u64)
+     let y: i64 = ld64(m, s + n - 16i32, 8u64)
+     let i: u32 = 0
