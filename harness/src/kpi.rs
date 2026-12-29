@@ -119,7 +119,7 @@ pub const KPIS: [Kpi; 34] = [
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の半分近くを使う",
+        how: "zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の4割ほどを使う",
         value: |r| ratio(r, "whole", GO, "zstd", "ms"),
     },
     Kpi {
@@ -128,7 +128,7 @@ pub const KPIS: [Kpi; 34] = [
         kind: Kind::Record,
         limit: Limit::Below(1.0),
         noise: 0.2,
-        how: "上の手順の最大RSSの比。中身のないBloodプログラムだけで約250MBを使うため、このプロジェクトでは1未満にできない",
+        how: "上の手順の最大RSSの比。Bloodは、まっさらな環境では中身のないプログラムだけで約240MBを使う",
         value: |r| ratio(r, "whole", GO, "zstd", "peak_mb"),
     },
     Kpi {
