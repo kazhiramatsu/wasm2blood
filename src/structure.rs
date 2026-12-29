@@ -190,14 +190,15 @@ impl<'f> Graph<'f> {
         graph
     }
 
-    /// Lets jumps to a block without statements lead to where that block jumps.
+    /// Lets jumps to a block without statements lead to where that block jumps. The first block of a loop stays, as all
+    /// others in the loop refer to it.
     fn skip_empty_blocks(&mut self) {
         let blocks = &self.blocks;
-        // Blocks may be empty all around a loop, so this has to stop at some point.
+        // Every block looks for itself, so this has to stop at some point.
         let end = |mut block: u32| {
             for _ in 0..100 {
                 match blocks[block as usize] {
-                    Block { first, last, end: End::Jump(next), .. } if first == last => block = next,
+                    Block { first, last, end: End::Jump(next), inside } if first == last && inside != block => block = next,
                     _ => break,
                 }
             }

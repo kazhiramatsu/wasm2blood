@@ -390,7 +390,7 @@ impl Body<'_> {
         self.labels.pop();
     }
 
-    /// `block { loop { if no fuel or counter == limit: leave; ...; continue } }`
+    /// `block { loop { if no fuel or counter == limit: leave; ...; continue } }`, and sometimes a loop that begins with it.
     fn repeat(&mut self, depth: usize) {
         let counter = self.locals.len();
         self.locals.push(I32);
@@ -399,15 +399,28 @@ impl Body<'_> {
         self.local(0x21, counter);
         self.out.extend([0x02, 0x40, 0x03, 0x40]);
         self.labels.extend([None, None]);
-        self.out.extend([0x23, 0, 0x45, 0x0d, 1]);
+        let leave = if self.random.below(3) == 0 {
+            self.out.extend([0x03, 0x40]);
+            self.labels.push(None);
+            2
+        } else {
+            1
+        };
+        self.out.extend([0x23, 0, 0x45, 0x0d, leave]);
         self.burn();
         self.local(0x20, counter);
         self.out.extend([0x41, 1, 0x6a]);
         self.local(0x22, counter);
-        self.out.extend([0x41, limit, 0x4b, 0x0d, 1]);
+        self.out.extend([0x41, limit, 0x4b, 0x0d, leave]);
         self.nested(depth);
         self.jump();
         self.nested(depth);
+        if leave == 2 {
+            self.value(I32, 2);
+            self.out.extend([0x0d, 0]);
+            self.end();
+            self.nested(depth);
+        }
         if self.random.below(3) == 0 {
             self.value(I32, 2);
             self.out.extend([0x0d, 0]);
