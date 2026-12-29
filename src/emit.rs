@@ -9,7 +9,7 @@ use crate::{
     lower::Function,
     module::{FuncType, Module},
     structure::restructure,
-    translate::Options,
+    translate::Plan,
 };
 
 /// Blood 0.0.26 refuses a function with about 512 variables, less what is nested below them. Variables that share a
@@ -56,6 +56,8 @@ struct Emit<'e, 'f, 'm> {
     func: u32,
     /// Do not let Blood inline the function.
     outlined: bool,
+    /// The function needs the service for WASI.
+    asks: bool,
     out: &'e mut String,
     buffers: &'e mut Buffers,
     indent: usize,
@@ -83,17 +85,8 @@ macro_rules! put {
 
 /// Appends one function. If it nests deeper than Blood allows, it is written again with its nesting rebuilt from the
 /// control flow, and as a state machine if even that is too deep.
-#[allow(clippy::too_many_arguments)]
-pub fn emit<'f>(
-    ir: &mut Arena<'f>,
-    module: &Module,
-    func: u32,
-    function: &Function<'f, '_>,
-    outlined: bool,
-    options: &Options,
-    buffers: &mut Buffers,
-    out: &mut String,
-) {
+pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<'f, '_>, buffers: &mut Buffers, out: &mut String) {
+    let options = plan.options;
     let start = out.len();
     // For testing, states are cut as small as they can be.
     let piece = if options.state_machines { WHILE_COST + MATCH_COST } else { MAX_COST };
@@ -102,9 +95,10 @@ pub fn emit<'f>(
         out.truncate(start);
         let mut e = Emit {
             ir,
-            module,
+            module: plan.module,
             func,
-            outlined,
+            outlined: plan.outlined[func as usize],
+            asks: plan.asks.func(func),
             out,
             buffers,
             indent: 0,
@@ -135,8 +129,9 @@ pub fn emit<'f>(
     write(ir, body, true);
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
-pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: it needs the
+/// service for WASI.
+pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType, asks: bool) {
     out.push_str("priv fn ");
     out.push_str(name);
     if let Some(index) = index {
@@ -157,7 +152,7 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
         out.push_str(" -> ");
         out.push_str(result.name());
     }
-    out.push_str(" {");
+    out.push_str(if asks { " needs { Wasi } {" } else { " {" });
 }
 
 pub fn number(out: &mut String, mut value: u64) {
@@ -187,7 +182,7 @@ impl<'f> Emit<'_, 'f, '_> {
         // instead takes Blood's borrow checker time quadratic in the number of calls.
         let ty = self.module.func_type(func);
         self.out.push_str("@inline(always) ");
-        signature(self.out, ("f", Some(func)), "m", "", ty);
+        signature(self.out, ("f", Some(func)), "m", "", ty, self.asks);
         put!(self, " x");
         number(self.out, func as u64);
         put!(self, "(mut m[0..LEN], mut g");
@@ -196,7 +191,7 @@ impl<'f> Emit<'_, 'f, '_> {
             number(self.out, i as u64);
         }
         put!(self, if self.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" });
-        signature(self.out, ("x", Some(func)), "w", "", ty);
+        signature(self.out, ("x", Some(func)), "w", "", ty, self.asks);
         self.indent = 1;
         if self.uses_memory {
             self.memory = "m";

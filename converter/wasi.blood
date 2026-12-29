@@ -1,0 +1,101 @@
+namespace wasm2blood
+
+// WASI preview 1: the output implements what modules ask for most on top of a service, `Wasi`, that the caller provides.
+
+/// The functions in the runtime, each with its parameters: `i` for `i32` and `I` for `i64`.
+const KNOWN: str = "args_get:ii args_sizes_get:ii clock_res_get:ii clock_time_get:iIi environ_get:ii environ_sizes_get:ii fd_close:i fd_fdstat_get:ii fd_read:iiii fd_seek:iIii fd_write:iiii poll_oneoff:iiii proc_exit:i random_get:ii sched_yield:"
+
+/// Those of them that need nothing from the caller.
+const PURE: [str; 4] = ["clock_res_get", "fd_close", "fd_seek", "sched_yield"]
+
+priv fn is_pure(name: str) -> bool {
+    for pure in PURE { if pure == name { return true } }
+    false
+}
+
+pub enum WasiCall {
+    /// The runtime has it, under this name.
+    Known { name: str }
+    /// It always fails with this number.
+    Fails { number: i32 }
+}
+
+/// What an import is to WASI, if anything. One with another type than WASI gives it is left to the host.
+fn wasi_call(m: Module, wasm: [u8], import: u32) -> Option<WasiCall> {
+    let i = m.imports[import]
+    if !is_text(wasm, i.from, "wasi_snapshot_preview1") { return .None }
+    let t = m.func_type(import)
+    if t.unsupported { return .None }
+    let gives_i32 = t.results == 1 && m.values[t.at + t.params] == .I32
+    let name = text_of(wasm, i.name)
+    for known in KNOWN.split(" ") {
+        let end = colon_in(known)
+        if known[..end] != name { continue }
+        let expected = known[end + 1..]
+        if expected.len() != t.params.to_u64() { return .None }
+        for p in 0..t.params {
+            if m.values[t.at + p] != (if expected.byte(p.to_u64()) == 'i' { Ty.I32 } else { Ty.I64 }) { return .None }
+        }
+        let fits = if name == "proc_exit" { t.results == 0 } else { gives_i32 }
+        return if fits { .Some(.Known { name: name.clone() }) } else { .None }
+    }
+    if !gives_i32 { return .None }
+    // "No such descriptor", which ends the search for open directories, or "not supported".
+    let of_a_file = name.starts_with("fd_") || name.starts_with("path_") || name.starts_with("sock_")
+    .Some(.Fails { number: if of_a_file { 8 } else { 52 } })
+}
+
+priv fn colon_in(text: str) -> u64 {
+    for i in 0..text.len() { if text.byte(i) == ':' { return i } }
+    text.len()
+}
+
+/// Which functions, and which types of indirect calls, need the service, as something that they call does. Both lists are
+/// empty if none does.
+pub struct Asks { funcs: Vec<bool>, types: Vec<bool> }
+
+fn Asks.func(a: Asks, func: u32) -> bool { func < a.funcs.len() && a.funcs[func] }
+
+fn Asks.ty(a: Asks, canonical: u32) -> bool { canonical < a.types.len() && a.types[canonical] }
+
+/// The calls of the functions in `cut` do not count.
+fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
+    let imports: Vec<u32> = []
+    for i in 0..m.imported() {
+        if live[i] && wasi_call(m, wasm, i) is .Some(.Known(name)) && !is_pure(name) { imports.push(i) }
+    }
+    if imports.is_empty() { return Asks { funcs: [], types: [] } }
+    leading_to(g, m, live, cut, move imports)
+}
+
+/// Whether something in the package is about WASI.
+fn has_wasi(p: Plan, wasm: [u8]) -> bool {
+    for i in 0..p.module.imported() { if p.live.funcs[i] && wasi_call(p.module, wasm, i) is .Some(_) { return true } }
+    false
+}
+
+/// The runtime, and a function for each import of the module.
+fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
+    write_header(mut out, p.name)
+    out.push_str(WASI)
+    let names = import_names(p.module, wasm)
+    let seen: Set<str> = Set.new()
+    for i in 0..p.module.imported() {
+        if !p.live.funcs[i] { continue }
+        if wasi_call(p.module, wasm, i) is .Some(call) {
+            if !seen.insert(names[i].clone()) { continue }
+            let t = p.module.func_type(i)
+            out.push_str("\n@inline(always) ")
+            write_signature(mut out, p.module, names[i], .None, "m", "", t, p.asks.func(i))
+            match call {
+                .Known(name) => {
+                    // It counts the bytes that it has given.
+                    out.push_str(if name == "random_get" { " wasi_random_get(mut m, mut g" } else { " wasi_$name(mut m, g.pages" })
+                    write_arguments(mut out, t)
+                    out.push_str(") }\n")
+                }
+                .Fails(number) => out.push_str(" ${number}i32 }\n")
+            }
+        }
+    }
+}

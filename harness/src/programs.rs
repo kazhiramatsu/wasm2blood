@@ -176,18 +176,14 @@ impl Programs {
     }
 }
 
-/// What SQLite needs for a database in memory: no files, no environment, and a clock that stands still.
+/// What SQLite needs besides WASI for a database in memory: no files, and a clock that stands still.
 fn sqlite_imports(stubs: &str) -> Result<String> {
     let mut out = String::new();
     for stub in stubs.split_inclusive("\n}\n") {
-        let answer = match stub {
-            s if s.contains("___syscall_openat(") => "  -44i32\n}",
-            s if s.contains("_environ_sizes_get(") => "  52i32\n}",
-            _ => "  0i32\n}",
-        };
+        let answer = if stub.contains("___syscall_openat(") { "  -44i32\n}" } else { "  0i32\n}" };
         out += &stub.replace("  assert false\n", "").replace("  0i32\n}", answer);
     }
-    if out.contains("-44i32") && out.contains("52i32") { Ok(out) } else { fail("unexpected imports of SQLite") }
+    if out.contains("-44i32") { Ok(out) } else { fail("unexpected imports of SQLite") }
 }
 
 /// Expands the templates in `bench.blood`: a block from `// KIND …` to `// END` is repeated for each package.

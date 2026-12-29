@@ -46,11 +46,29 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out, and `bytes` returns a view without copying.
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
-- If the module imports functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
+- If the module uses WASI, you decide what it gets; see [below](#wasi).
+- If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
 
 When you build your program, `blood build --release --lto thin` is worth a try. It made our SQLite and JSON workloads 5–7% faster and CRC-32 6% slower. The numbers below are without it.
 
 `wasm2blood --help` lists all options.
+
+### WASI
+
+A module cannot touch anything outside of its memory by itself. If it uses WASI, the package has a service named `Wasi`, and every function that may come to it says `needs { Wasi }`. Callers provide a layer:
+
+```blood
+provide { app.Wasi.Nothing } { app.run(mut i) }
+```
+
+| Layer | Arguments, variables, input | Output | Clocks | Random numbers | `proc_exit` |
+|---|---|---|---|---|---|
+| `Wasi.Nothing` | none | is dropped | stand still | always the same | traps |
+| `Wasi.Process` | those of this process | goes to this process's output | real | real | ends this process |
+
+For anything in between, write a layer of your own: the service has nine functions and is at the top of `wasi.blood`. A layer that keeps something in a `let` of its own costs time, as each of these functions then gets one more parameter: about 10% for SQLite. The two layers above do not. Functions that do not come to WASI need no layer, so a library that only imports it for its error messages stays easy to call.
+
+There are no files yet: modules find no open directory, and all calls about files and sockets fail. The supported calls are `args_*`, `environ_*`, `clock_*`, `random_get`, `poll_oneoff` for sleeping, `sched_yield`, `proc_exit`, and reading and writing the three standard streams.
 
 ## Performance
 
