@@ -15,7 +15,7 @@ fn Calls.at(g: Calls, index: u32) -> u32 { g.words[index] }
 
 fn Calls.new() -> Calls { Calls { starts: [], words: [0] } }
 
-/// Notes the calls of the function after the last one noted.
+/// Notes the calls of the function after the last one noted. Each list must be sorted.
 fn Calls.record(mut c: Calls, direct: Vec<u32>, indirect: Vec<u32>) {
     if direct.len() + indirect.len() == 0 {
         c.starts.push(0)
@@ -90,6 +90,59 @@ fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
     }
     types.sort_unstable()
     Live { funcs: seen, indirect: types }
+}
+
+/// Longer functions than this, in bytes, are none that Blood copies into another compilation unit.
+const SMALL: u32 = 1024
+
+priv fn size_of(m: Module, func: u32) -> u32 { m.bodies[func - m.imported()].len }
+
+priv fn is_small(m: Module, live: Vec<bool>, cut: Vec<u32>, func: u32) -> bool {
+    func >= m.imported() && live[func] && size_of(m, func) <= SMALL && !cut.contains(func)
+}
+
+/// Functions to keep out of line so that no small functions are left that call each other in a circle.
+///
+/// Blood inlines into other units only what is part of no such circle, not even if it says `@inline(always)`. A caller
+/// of `f` would then hand out the address of its view of the memory, and have to read and check that view again after
+/// every store. Of the two ends of a call that closes a circle, the longer function is chosen.
+fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bool> {
+    let count = m.funcs.len()
+    let chosen: Vec<bool> = Vec.filled(count, false)
+    // Whether the search has come to a function, and whether it is still on the way from there.
+    let seen: Vec<bool> = Vec.filled(count, false)
+    let open: Vec<bool> = Vec.filled(count, false)
+    // The functions on the way, and where the search goes on in the calls of each.
+    let path: Vec<Span> = []
+    for root in m.imported()..count.to_u32() {
+        if seen[root] || !is_small(m, live, cut, root) { continue }
+        seen[root] = true
+        open[root] = true
+        path.push(Span { at: root, len: 0 })
+        while !path.is_empty() {
+            let last = path.len() - 1
+            let func = path[last].at
+            let start = g.start(func)
+            let next = path[last].len
+            if start == 0 || next == g.at(start) {
+                open[func] = false
+                path.truncate(last)
+                continue
+            }
+            path[last].len = next + 1
+            let to = g.at(start + 2 + next)
+            // Calls of a function to itself do not go through `f`.
+            if to == func || chosen[to] || chosen[func] || !is_small(m, live, cut, to) { continue }
+            if open[to] {
+                chosen[if size_of(m, func) > size_of(m, to) { func } else { to }] = true
+            } else if !seen[to] {
+                seen[to] = true
+                open[to] = true
+                path.push(Span { at: to, len: 0 })
+            }
+        }
+    }
+    chosen
 }
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.

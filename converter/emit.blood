@@ -60,6 +60,11 @@ pub struct Emit {
     strict: bool
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
+    /// Do not let Blood inline the next function.
+    outlined: bool = false
+    /// The function being written, and the types of its parameters.
+    priv func: u32 = 0
+    priv params: Vec<Ty> = []
     /// Lists that `scan_all` still has to visit.
     priv pending: Vec<ListId> = []
     priv regions: Vec<Region> = []
@@ -154,13 +159,16 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     // through `f`, which is inlined and hands `x` a fresh copy. Making that copy at each call instead takes Blood's
     // borrow checker time quadratic in the number of calls.
     let t = m.func_type(func)
+    e.func = func
+    e.params.clear()
+    for i in 0..t.params { e.params.push(m.values[t.at + i]) }
     e.put("@inline(always) ")
     write_signature(mut e.out, m, "f", .Some(func), "m", "", t)
     e.put(" x")
     e.number(func)
     e.put("(mut m[0..LEN], mut g")
     write_arguments(mut e.out, t)
-    e.put(") }\n@overflow(wrap)\n")
+    e.put(if e.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "w", "", t)
     e.indent = 1
     if e.uses_memory {
@@ -399,6 +407,36 @@ priv fn Emit.unsigned(mut e: Emit, wide: bool) { e.put(if wide { ".to_u64()" } e
 @inline
 priv fn Emit.signed(mut e: Emit, wide: bool) { e.put(if wide { ".to_i64()" } else { ".to_i32()" }) }
 
+/// Two functions that call each other are not inlined, not even `f`, so this passes the fresh copy of the view on right
+/// here. Blood wants the arguments to be ready before that.
+priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
+    let early = e.uses_memory && !e.params.is_empty()
+    if early {
+        e.put("{ ")
+        for i in 0..ir.count(args) {
+            e.put("let a")
+            e.number(i)
+            e.put(": ")
+            e.put(e.params[i].name())
+            e.put(" = ")
+            e.value(ir, ir.item(args, i))
+            e.put("; ")
+        }
+    }
+    e.put("x")
+    e.number(e.func)
+    e.put(if e.uses_memory { "(mut m[0..LEN], mut g" } else { "(mut w, mut g" })
+    if !early {
+        e.args(ir, args)
+        return
+    }
+    for i in 0..ir.count(args) {
+        e.put(", a")
+        e.number(i)
+    }
+    e.put(") }")
+}
+
 priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
     for i in 0..ir.count(args) {
         e.put(", ")
@@ -567,6 +605,10 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(" })")
         }
         CALL => {
+            if n.a == e.func {
+                e.call_itself(ir, list_id(n.b))
+                return
+            }
             e.put("f")
             e.number(n.a)
             e.context()

@@ -133,6 +133,7 @@ The same tests also run without options, to make sure that the default differs f
 - **Large modules**: translating 10 MB of Wasm takes only about 0.1 s, but Blood then has a lot to do. With an earlier version of the output for esbuild (37 MB), `blood check` took about three and a half minutes and 10 GB of memory.
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap as long as it stays inside the reserved range. The sandbox holds, but this is not what the specification says. Pass `--strict` to trap as specified, which is slower.
 - **Reserving 4 GiB on Linux**: this may fail if `vm.overcommit_memory` is 0 and RAM and swap together are below 4 GiB, or if it is 2.
+- **Endless recursion**: Blood may compile a function that calls itself to a loop, so endless recursion may run forever instead of trapping. The specification leaves the depth of calls to each implementation.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, unlike the specification. `--strict` follows the specification.
 
 ## Development

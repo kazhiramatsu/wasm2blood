@@ -30,6 +30,8 @@ pub struct Plan {
     allocator: Allocator
     family: Family
     live: Live
+    /// Functions that must not be inlined; see [[break_circles]].
+    outlined: Vec<bool>
     strict: bool
     state_machines: bool
     restructure: bool

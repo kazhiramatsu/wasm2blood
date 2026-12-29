@@ -68,6 +68,8 @@ pub(crate) struct Plan<'a> {
     pub live: Vec<bool>,
     /// Canonical types that need a `call_indirect` dispatcher.
     pub indirect: Vec<u32>,
+    /// Functions that must not be inlined; see [`Calls::break_circles`].
+    pub outlined: Vec<bool>,
 }
 
 /// Wasm bytes of live functions that go into one file, which is also the unit of work. Small enough to balance threads
@@ -84,7 +86,8 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     let mut calls = calls;
     family.members().for_each(|(_, f)| calls.cut(f));
     let (live, indirect) = calls.live(&module);
-    let plan = Plan { module: &module, options, allocator, family, live, indirect };
+    let outlined = calls.break_circles(&module, &live);
+    let plan = Plan { module: &module, options, allocator, family, live, indirect, outlined };
 
     let mut bytes = 0;
     let mut write = |name: &str, text: &str| {
@@ -207,7 +210,7 @@ fn translate_file(plan: &Plan, funcs: Range<u32>, size: usize, scratch: &mut Scr
         let Scratch { ir, lower: buffers, emit, .. } = scratch;
         let result = ir.scope(|ir| {
             let function = lower(ir, buffers, plan.module, func)?;
-            emit::emit(ir, plan.module, func, &function, plan.options, emit, &mut out);
+            emit::emit(ir, plan.module, func, &function, plan.outlined[func as usize], plan.options, emit, &mut out);
             Ok(())
         });
         if let Err(why) = result {

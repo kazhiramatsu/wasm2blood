@@ -69,12 +69,17 @@ pub fn generate(tools: &Tools, seed: u64, count: usize) -> Result<()> {
 /// Differences that the normal mode accepts to be faster.
 const UNCHECKED: &str = "by design: access beyond the memory's size, but within 4 GiB";
 const SIGNALING: &str = "by design: a NaN that stays signaling";
+/// Blood may turn a function that calls itself into a loop. How deep calls may nest is up to each implementation.
+const LOOPED: &str = "by design: recursion that needs no stack";
 
 /// Packages built into one program.
 const BATCH: usize = 24;
 /// Commands in one Blood function.
 const CHUNK: usize = 40;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Recursion without end runs out of stack in far less time than this, unless it became a loop.
+const RECURSION_TIMEOUT: Duration = Duration::from_secs(3);
+const ENDLESS: &str = "crash: does not end";
 
 enum Expect {
     /// Bits of the result under a mask, or nothing for a function without a result.
@@ -82,7 +87,7 @@ enum Expect {
     Trap,
     /// An access beyond the current size of the memory.
     OutOfBounds,
-    /// Runs out of stack: a trap of its own, or a crash of the program.
+    /// Runs out of stack: a trap of its own, or a crash of the program. If it became a loop, it may also end, or never.
     Exhaustion,
     Anything,
 }
@@ -518,7 +523,9 @@ fn execute(mode: &Mode, program: &Path, index: usize, unit: &Unit) -> Result<Out
     let mut outcome = Outcome::default();
     // In normal mode, a write beyond the memory's size succeeds and would change what later commands see.
     let unchecked: Vec<bool> = unit.calls.iter().map(|c| !mode.strict && matches!(c.expect, Expect::OutOfBounds)).collect();
-    let created = answers(program, index, &unchecked)?;
+    let recursion: Vec<bool> = unit.calls.iter().map(|c| matches!(c.expect, Expect::Exhaustion)).collect();
+    let later: Vec<bool> = unchecked.iter().zip(&recursion).map(|(a, b)| *a || *b).collect();
+    let created = answers(program, index, &later, TIMEOUT)?;
     if unit.refuses || created.is_err() {
         let why = created.as_ref().err().map_or("no trap", |why| why);
         outcome.check(unit.refuses && created.is_err(), || format!("{}:{}: creating the instance: {why}", unit.file, unit.line));
@@ -529,8 +536,12 @@ fn execute(mode: &Mode, program: &Path, index: usize, unit: &Unit) -> Result<Out
     }
     let mut answers_by_call = created?;
     if unchecked.contains(&true) {
-        let all = answers(program, index, &vec![false; unchecked.len()])??;
+        let all = answers(program, index, &recursion, TIMEOUT)??;
         answers_by_call.iter_mut().zip(all).filter(|(a, _)| a.is_none()).for_each(|(a, now)| *a = now);
+    }
+    for at in (0..recursion.len()).filter(|&i| recursion[i]) {
+        let others: Vec<bool> = (0..recursion.len()).map(|i| i != at).collect();
+        answers_by_call[at] = answers(program, index, &others, RECURSION_TIMEOUT)??.swap_remove(at);
     }
     for (call, answer) in unit.calls.iter().zip(answers_by_call) {
         let answer = answer.ok_or("a command did not run")?;
@@ -560,7 +571,11 @@ fn execute(mode: &Mode, program: &Path, index: usize, unit: &Unit) -> Result<Out
                 answer.as_ref().is_err_and(|why| !why.starts_with("crash"))
             }
             (Expect::Trap, Err(why)) => !why.starts_with("crash"),
-            (Expect::Exhaustion, Err(_)) => true,
+            (Expect::Exhaustion, Err(why)) if why != ENDLESS => true,
+            (Expect::Exhaustion, _) => {
+                outcome.skip(LOOPED);
+                continue;
+            }
             _ => false,
         };
         outcome.check(ok, || {
@@ -577,11 +592,11 @@ fn execute(mode: &Mode, program: &Path, index: usize, unit: &Unit) -> Result<Out
 }
 
 /// What every command that is not left out answers, or why there is no instance.
-fn answers(program: &Path, index: usize, left_out: &[bool]) -> Result<std::result::Result<Vec<Option<Answer>>, String>> {
+fn answers(program: &Path, index: usize, left_out: &[bool], timeout: Duration) -> Result<std::result::Result<Vec<Option<Answer>>, String>> {
     let mut skip: Vec<u8> = left_out.iter().map(|&out| b'0' + u8::from(out)).collect();
     let mut answers: Vec<Option<Answer>> = left_out.iter().map(|_| None).collect();
     loop {
-        let (text, stopped) = start(program, index, std::str::from_utf8(&skip)?)?;
+        let (text, stopped) = start(program, index, std::str::from_utf8(&skip)?, timeout)?;
         let mut lines = text.lines().filter_map(|l| l.split_once(' ')).filter_map(|(id, bits)| Some((id.parse::<usize>().ok()?, bits.parse::<u64>().ok()?)));
         if lines.next().is_none() {
             return Ok(Err(stopped.unwrap_or("no output".into())));
@@ -599,7 +614,7 @@ fn only_signaling(got: u64, want: u64) -> bool {
 }
 
 /// What the program printed and, unless it ran to the end, why it stopped.
-fn start(program: &Path, index: usize, skip: &str) -> Result<(String, Option<String>)> {
+fn start(program: &Path, index: usize, skip: &str, timeout: Duration) -> Result<(String, Option<String>)> {
     let mut child = Command::new(program).args([&index.to_string(), skip]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let read = std::thread::spawn(move || {
@@ -615,7 +630,7 @@ fn start(program: &Path, index: usize, skip: &str) -> Result<(String, Option<Str
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if since.elapsed() > TIMEOUT {
+        if since.elapsed() > timeout {
             child.kill()?;
             child.wait()?;
             break None;
@@ -628,7 +643,7 @@ fn start(program: &Path, index: usize, skip: &str) -> Result<(String, Option<Str
         Some(status) if status.success() => None,
         Some(status) if status.code() == Some(101) => Some(first.strip_prefix("blood trap: ").unwrap_or(&first).to_string()),
         Some(_) => Some(format!("crash: {first}")),
-        None => Some("crash: does not end".into()),
+        None => Some(ENDLESS.into()),
     };
     Ok((text, stopped))
 }

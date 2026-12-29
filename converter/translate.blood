@@ -99,6 +99,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     let part = Part { calls: Calls.new(), damaged: .None, allocations: 0 }
     for i in run.at..run.at + run.len {
         check_function(mut v, m, wasm, m.imported() + i, mut part.damaged)
+        v.callees.sort_unstable()
         part.calls.record(v.callees, v.indirect)
     }
     part.allocations = std.perf.heap_allocs() - before
@@ -134,10 +135,11 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
 
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
+    let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, strict: options.strict
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
@@ -250,6 +252,7 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
         if replaced { continue }
         try {
             let body = lower.function(p.module, wasm, func)?
+            emit.outlined = p.outlined[func]
             let as_is = !p.state_machines && !p.restructure
             if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { continue }
             // Too deep for Blood. If even the rebuilt nesting is, a state machine always works.

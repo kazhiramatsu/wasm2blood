@@ -53,6 +53,9 @@ pub struct Buffers {
 struct Emit<'e, 'f, 'm> {
     ir: &'e Arena<'f>,
     module: &'e Module<'m>,
+    func: u32,
+    /// Do not let Blood inline the function.
+    outlined: bool,
     out: &'e mut String,
     buffers: &'e mut Buffers,
     indent: usize,
@@ -80,7 +83,17 @@ macro_rules! put {
 
 /// Appends one function. If it nests deeper than Blood allows, it is written again with its nesting rebuilt from the
 /// control flow, and as a state machine if even that is too deep.
-pub fn emit<'f>(ir: &mut Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, options: &Options, buffers: &mut Buffers, out: &mut String) {
+#[allow(clippy::too_many_arguments)]
+pub fn emit<'f>(
+    ir: &mut Arena<'f>,
+    module: &Module,
+    func: u32,
+    function: &Function<'f, '_>,
+    outlined: bool,
+    options: &Options,
+    buffers: &mut Buffers,
+    out: &mut String,
+) {
     let start = out.len();
     // For testing, states are cut as small as they can be.
     let piece = if options.state_machines { WHILE_COST + MATCH_COST } else { MAX_COST };
@@ -90,6 +103,8 @@ pub fn emit<'f>(ir: &mut Arena<'f>, module: &Module, func: u32, function: &Funct
         let mut e = Emit {
             ir,
             module,
+            func,
+            outlined,
             out,
             buffers,
             indent: 0,
@@ -180,7 +195,7 @@ impl<'f> Emit<'_, 'f, '_> {
             put!(self, ", p");
             number(self.out, i as u64);
         }
-        put!(self, ") }\n@overflow(wrap)\n");
+        put!(self, if self.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" });
         signature(self.out, ("x", Some(func)), "w", "", ty);
         self.indent = 1;
         if self.uses_memory {
@@ -367,6 +382,34 @@ impl<'f> Emit<'_, 'f, '_> {
         self.value(b);
     }
 
+    /// Two functions that call each other are not inlined, not even `f`, so this passes the fresh copy of the view on
+    /// right here. Blood wants the arguments to be ready before that.
+    fn call_itself(&mut self, args: List<'f>) {
+        let (ir, ty) = (self.ir, self.module.func_type(self.func));
+        let early = self.uses_memory && !ty.params.is_empty();
+        if early {
+            put!(self, "{ ");
+            for (i, arg) in ir.items(args).enumerate() {
+                put!(self, "let a");
+                number(self.out, i as u64);
+                put!(self, ": ", ty.params[i].name(), " = ");
+                self.value(arg);
+                put!(self, "; ");
+            }
+        }
+        put!(self, "x");
+        number(self.out, self.func as u64);
+        put!(self, if self.uses_memory { "(mut m[0..LEN], mut g" } else { "(mut w, mut g" });
+        if !early {
+            return self.args(args);
+        }
+        for i in 0..ty.params.len() {
+            put!(self, ", a");
+            number(self.out, i as u64);
+        }
+        put!(self, ") }");
+    }
+
     fn args(&mut self, args: List<'f>) {
         let ir = self.ir;
         for arg in ir.items(args) {
@@ -432,6 +475,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.suffix(yes, " } else { ");
                 self.suffix(no, " })");
             }
+            Node::Call(func, args) if func == self.func => self.call_itself(args),
             Node::Call(func, args) => {
                 put!(self, "f");
                 number(self.out, func as u64);

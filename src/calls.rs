@@ -87,6 +87,51 @@ impl Calls {
     }
 }
 
+/// Longer functions than this, in bytes, are none that Blood copies into another compilation unit.
+const SMALL: usize = 1024;
+
+impl Calls {
+    /// Functions to keep out of line so that no small functions are left that call each other in a circle.
+    ///
+    /// Blood inlines into other units only what is part of no such circle, not even if it says `@inline(always)`. A
+    /// caller of `f` would then hand out the address of its view of the memory, and have to read and check that view
+    /// again after every store. Of the two ends of a call that closes a circle, the longer function is chosen.
+    pub fn break_circles(&self, module: &Module, live: &[bool]) -> Vec<bool> {
+        let size = |func: u32| func.checked_sub(module.imported()).map_or(usize::MAX, |i| module.bodies[i as usize].len());
+        let small = |func: u32| live[func as usize] && size(func) <= SMALL;
+        let mut chosen = vec![false; module.funcs.len()];
+        // Whether the search has come to a function, and whether it is still on the way from there.
+        let (mut seen, mut open) = (chosen.clone(), chosen.clone());
+        let mut path: Vec<(u32, u32)> = vec![];
+        for root in (module.imported()..module.funcs.len() as u32).filter(|&f| small(f)) {
+            if !seen[root as usize] {
+                (seen[root as usize], open[root as usize]) = (true, true);
+                path.push((root, 0));
+            }
+            while let Some((func, next)) = path.last_mut() {
+                let func = *func;
+                let Some(&to) = self.callees(func).get(*next as usize) else {
+                    open[func as usize] = false;
+                    path.pop();
+                    continue;
+                };
+                *next += 1;
+                // Calls of a function to itself do not go through `f`.
+                if to == func || !small(to) || chosen[to as usize] || chosen[func as usize] {
+                    continue;
+                }
+                if open[to as usize] {
+                    chosen[if size(func) > size(to) { func } else { to } as usize] = true;
+                } else if !seen[to as usize] {
+                    (seen[to as usize], open[to as usize]) = (true, true);
+                    path.push((to, 0));
+                }
+            }
+        }
+        chosen
+    }
+}
+
 fn scan(module: &Module, func: u32, callees: &mut Vec<u32>, indirect: &mut Vec<u32>) -> Result<(), &'static str> {
     let mut r = module.body(func).unwrap();
     for _ in 0..r.u32()? {
