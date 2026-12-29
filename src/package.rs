@@ -4,6 +4,7 @@ use crate::{
     emit::signature,
     module::{FuncType, Import, Module},
     translate::{Allocator, Plan},
+    wasi::{self, Call},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -44,6 +45,9 @@ pub fn write_support(plan: &Plan, write: Sink) -> io::Result<()> {
     write("runtime.blood", &format!("{}{MEMORY}{strict}{allocator}", header(plan)))?;
     let data_files = write_data(plan, write)?;
     write("lib.blood", &library(plan, data_files))?;
+    if has_wasi(plan) {
+        write("wasi.blood", &wasi(plan))?;
+    }
     let imports = imports(plan);
     if !imports.is_empty() {
         write(
@@ -67,15 +71,20 @@ fn library(plan: &Plan, data_files: usize) -> String {
 
     out += "/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32";
     fields.iter().for_each(|(f, _)| write!(out, ", priv {f}: i32").unwrap());
+    out += if has_wasi(plan) { ", priv random: u64" } else { "" };
     for (i, global) in module.globals.iter().enumerate() {
         write!(out, ", priv g{i}: {}", global.ty.name()).unwrap();
     }
     out += " }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n";
 
-    out += "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance {\n";
+    let initializer = initializer(module);
+    let needs = |asks: bool| if asks { " needs { Wasi }" } else { "" };
+    let asks = module.start.into_iter().chain(initializer).any(|func| plan.asks.func(func));
+    writeln!(out, "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance{} {{", needs(asks)).unwrap();
     out += "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n";
     write!(out, "  let g: G = G {{ pages: {}i32, max_pages: {max}i32", initial + extra_pages).unwrap();
     fields.iter().for_each(|&(f, v)| write!(out, ", {f}: {}i32", v as i32).unwrap());
+    out += if has_wasi(plan) { ", random: 0u64" } else { "" };
     for (i, global) in module.globals.iter().enumerate() {
         use crate::ir::Ty;
         let bits = global.init;
@@ -92,7 +101,6 @@ fn library(plan: &Plan, data_files: usize) -> String {
     if plan.allocator == Allocator::Fast {
         out += "  heap_init(mut mem, mut g)\n";
     }
-    let initializer = initializer(module);
     for func in module.start.into_iter().chain(initializer) {
         writeln!(out, "  f{func}(mut mem, mut g)").unwrap();
     }
@@ -126,7 +134,7 @@ fn library(plan: &Plan, data_files: usize) -> String {
         ty.params.iter().enumerate().for_each(|(i, t)| write!(out, ", p{i}: {}", t.name()).unwrap());
         out += ")";
         ty.result.iter().for_each(|t| write!(out, " -> {}", t.name()).unwrap());
-        writeln!(out, " {{ f{func}(mut i.mem, mut i.g{}) }}", arguments(ty)).unwrap();
+        writeln!(out, "{} {{ f{func}(mut i.mem, mut i.g{}) }}", needs(plan.asks.func(*func)), arguments(ty)).unwrap();
     }
 
     out += "\n";
@@ -162,10 +170,11 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         if ty.unsupported {
             continue;
         }
+        let asks = plan.asks.ty(canonical);
         out.push_str("@inline(always) ");
-        signature(out, ("ci", Some(canonical)), "m", ", index: i32", ty);
+        signature(out, ("ci", Some(canonical)), "m", ", index: i32", ty, asks);
         writeln!(out, " xci{canonical}(mut m[0..LEN], mut g, index{}) }}", arguments(ty)).unwrap();
-        signature(out, ("xci", Some(canonical)), "m", ", index: i32", ty);
+        signature(out, ("xci", Some(canonical)), "m", ", index: i32", ty, asks);
         out.push_str("\n  match index {\n");
         let arguments = arguments(ty);
         for (index, func) in module.table.iter().filter(|e| module.funcs[e.1 as usize] == canonical) {
@@ -179,7 +188,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
     for i in (0..module.imports.len()).filter(|&i| plan.live[i]) {
         let ty = module.func_type(i as u32);
         out.push_str("@inline(always) ");
-        signature(out, ("f", Some(i as u32)), "m", "", ty);
+        signature(out, ("f", Some(i as u32)), "m", "", ty, plan.asks.func(i as u32));
         writeln!(out, " {}(mut m[0..LEN], mut g{}) }}", names[i], arguments(ty)).unwrap();
     }
 }
@@ -194,18 +203,46 @@ fn imports(plan: &Plan) -> String {
     let names = import_names(plan);
     for i in (0..plan.module.imports.len()).filter(|&i| plan.live[i]) {
         let name = &names[i];
-        if !seen.insert(name) {
+        if wasi::call(plan.module, i).is_some() || !seen.insert(name) {
             continue;
         }
         let ty = plan.module.func_type(i as u32);
         out.push('\n');
-        signature(&mut out, (name, None), "m", "", ty);
+        signature(&mut out, (name, None), "m", "", ty, false);
         let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
         if is_notice(plan.module, i) {
             out += "\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n";
             continue;
         }
         write!(out, "\n  assert false{zero}\n}}\n").unwrap();
+    }
+    out
+}
+
+/// Whether something in the package is about WASI.
+fn has_wasi(plan: &Plan) -> bool {
+    (0..plan.module.imports.len()).any(|i| plan.live[i] && wasi::call(plan.module, i).is_some())
+}
+
+/// The runtime for WASI, and a function for each import of the module.
+fn wasi(plan: &Plan) -> String {
+    let mut out = header(plan);
+    out += wasi::RUNTIME;
+    let mut seen = HashSet::new();
+    let names = import_names(plan);
+    for i in (0..plan.module.imports.len()).filter(|&i| plan.live[i]) {
+        let Some(call) = wasi::call(plan.module, i).filter(|_| seen.insert(&names[i])) else { continue };
+        let ty = plan.module.func_type(i as u32);
+        out += "\n@inline(always) ";
+        signature(&mut out, (&names[i], None), "m", "", ty, plan.asks.func(i as u32));
+        match call {
+            Call::Known(name) => {
+                // It counts the bytes that it has given.
+                let state = if name == "random_get" { "mut g" } else { "g.pages" };
+                writeln!(out, " wasi_{name}(mut m, {state}{}) }}", arguments(ty)).unwrap();
+            }
+            Call::Fails(number) => writeln!(out, " {number}i32 }}").unwrap(),
+        }
     }
     out
 }
@@ -331,7 +368,12 @@ fn identifier(name: &str) -> String {
 /// Names that exports must not take: the public API and every runtime function.
 fn reserved_names(package: &str) -> HashSet<String> {
     let runtime = [MEMORY, STRICT, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
-    runtime.chain(["LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
+    let wasi = wasi::RUNTIME.split("fn ").skip(1).filter_map(|rest| rest.split('(').next()).filter(|name| name.starts_with("wasi_"));
+    runtime
+        .chain(wasi)
+        .chain(["Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package])
+        .map(String::from)
+        .collect()
 }
 
 // ---- data ----
@@ -405,7 +447,7 @@ fn pack(bytes: &[u8], out: &mut String) {
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
     out.push_str("@inline(always) ");
-    signature(out, ("f", Some(func)), "m", "", ty);
+    signature(out, ("f", Some(func)), "m", "", ty, plan.asks.func(func));
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
@@ -418,7 +460,7 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push_str("// Not translated: ");
     out.push_str(why);
     out.push('\n');
-    signature(out, ("f", Some(func)), "m", "", ty);
+    signature(out, ("f", Some(func)), "m", "", ty, plan.asks.func(func));
     out.push_str("\n  assert false\n");
     if let Some(ty) = ty.result {
         out.push_str(ty.zero());

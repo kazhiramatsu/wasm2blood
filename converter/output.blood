@@ -32,6 +32,8 @@ pub struct Plan {
     live: Live
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
+    /// Functions that need the service for WASI.
+    asks: Asks
     strict: bool
     state_machines: bool
     restructure: bool
@@ -95,13 +97,19 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     out.push_str("/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32")
     for f in fields { out.push_str(", priv ${f.name}: i32") }
+    let wasi = has_wasi(p, wasm)
+    if wasi { out.push_str(", priv random: u64") }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
-    out.push_str("/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance {\n")
+    let initializer = initializer_of(p.module, wasm)
+    out.push_str("/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance")
+    if p.module.start is .Some(func) && p.asks.func(func) || initializer is .Some(func) && p.asks.func(func) { out.push_str(" needs { Wasi }") }
+    out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
     out.push_str("  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32")
     for f in fields { out.push_str(", ${f.name}: ${f.value.to_i32()}i32") }
+    if wasi { out.push_str(", random: 0u64") }
     for i in 0..p.module.globals.len() {
         let global = p.module.globals[i]
         out.push_str(", g$i: ")
@@ -115,7 +123,6 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" }\n")
     for i in 0..p.data_files.len() { out.push_str("  data_$i(mut mem)\n") }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
-    let initializer = initializer_of(p.module, wasm)
     if p.module.start is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
     if initializer is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
@@ -181,6 +188,7 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         for i in 0..t.params { out.push_str(", p$i: ${p.module.values[t.at + i].name()}") }
         out.push_str(")")
         if p.module.result(t) is .Some(ty) { out.push_str(" -> ${ty.name()}") }
+        if p.asks.func(export.func) { out.push_str(" needs { Wasi }") }
         out.push_str(" { f${export.func}(mut i.mem, mut i.g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
@@ -192,12 +200,13 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for canonical in p.live.indirect {
         let t = p.module.types[canonical]
         if t.unsupported { continue }
+        let asks = p.asks.ty(canonical)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, "ci", .Some(canonical), "m", ", index: i32", t)
+        write_signature(mut out, p.module, "ci", .Some(canonical), "m", ", index: i32", t, asks)
         out.push_str(" xci$canonical(mut m[0..LEN], mut g, index")
         write_arguments(mut out, t)
         out.push_str(") }\n")
-        write_signature(mut out, p.module, "xci", .Some(canonical), "m", ", index: i32", t)
+        write_signature(mut out, p.module, "xci", .Some(canonical), "m", ", index: i32", t, asks)
         out.push_str("\n  match index {\n")
         for e in p.module.table {
             if p.module.funcs[e.func] != canonical { continue }
@@ -219,7 +228,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if !p.live.funcs[i] { continue }
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, "f", .Some(i), "m", "", t)
+        write_signature(mut out, p.module, "f", .Some(i), "m", "", t, p.asks.func(i))
         out.push_str(" ${names[i]}(mut m[0..LEN], mut g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
@@ -228,9 +237,9 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
 // ---- imports.blood ----
 
-/// Imports in use, which decide whether there is an `imports.blood`.
-fn has_imports(p: Plan) -> bool {
-    for i in 0..p.module.imported() { if p.live.funcs[i] { return true } }
+/// Imports in use that are left to the host, which decide whether there is an `imports.blood`.
+fn has_imports(p: Plan, wasm: [u8]) -> bool {
+    for i in 0..p.module.imported() { if p.live.funcs[i] && wasi_call(p.module, wasm, i) is .None { return true } }
     false
 }
 
@@ -239,10 +248,10 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let names = import_names(p.module, wasm)
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
-        if !p.live.funcs[i] || !seen.insert(names[i].clone()) { continue }
+        if !p.live.funcs[i] || wasi_call(p.module, wasm, i) is .Some(_) || !seen.insert(names[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
-        write_signature(mut out, p.module, names[i], .None, "m", "", t)
+        write_signature(mut out, p.module, names[i], .None, "m", "", t, false)
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -254,7 +263,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 }
 
 /// The host function behind each import. Imports that differ only in punctuation, or in type, get different names.
-priv fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
+fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
     // The first import of each name.
     let taken: Map<str, u32> = Map.new()
     let names: Vec<str> = []
@@ -341,7 +350,10 @@ priv fn reserved_names(package: str) -> Set<str> {
             first = false
         }
     }
-    for name in ["LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(name.clone()) }
+    for part in WASI.split_views("fn ") {
+        if part.starts_with("wasi_") && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
+    }
+    for name in ["Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(name.clone()) }
     let _ = names.insert(package.clone())
     names
 }
@@ -467,7 +479,7 @@ priv fn pack(mut out: std.bytes.Bytes, bytes: [u8]) {
 fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32) {
     let t = p.module.func_type(func)
     out.push_str("@inline(always) ")
-    write_signature(mut out, p.module, "f", .Some(func), "m", "", t)
+    write_signature(mut out, p.module, "f", .Some(func), "m", "", t, p.asks.func(func))
     if p.allocator == .Fast && name == "free" {
         out.push_str("}\n")
         return
@@ -480,7 +492,7 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
 fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     let t = p.module.func_type(func)
     out.push_str("// Not translated: ${why.text()}\n")
-    write_signature(mut out, p.module, "f", .Some(func), "m", "", t)
+    write_signature(mut out, p.module, "f", .Some(func), "m", "", t, p.asks.func(func))
     out.push_str("\n  assert false\n")
     if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }
     out.push_str("}\n")

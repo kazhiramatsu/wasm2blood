@@ -1,0 +1,269 @@
+
+/// What the module may ask of its host. `Wasi.Nothing` gives nothing away, and `Wasi.Process` passes on what this process
+/// has. Write a layer of your own for anything in between. If it has a `let` of its own, every function that may come to
+/// WASI gets one more parameter, which takes time. Without one, a layer costs nothing.
+pub service Wasi {
+  /// The arguments of the program, beginning with its name.
+  fn arguments() -> Vec<std.bytes.Bytes>
+  /// The environment, each as `NAME=value`.
+  fn environment() -> Vec<std.bytes.Bytes>
+  /// Nanoseconds since 1970, or, if `steady`, since any moment, by a clock that never goes back.
+  fn now(steady: bool) -> u64
+  fn sleep(nanoseconds: u64)
+  /// Fills `into`, which is not empty. The module has had `before` random bytes so far.
+  fn random(mut into: [u8], before: u64)
+  /// Appends at most `most` bytes from the standard input. None means that it has ended.
+  fn input(mut into: std.bytes.Bytes, most: u64)
+  /// Writes to the standard output, or to the standard error. False if that failed.
+  fn output(is_error: bool, bytes: [u8]) -> bool
+  fn is_terminal(fd: i32) -> bool
+  /// Must not return: the module would trap.
+  fn exit(code: u32)
+}
+
+/// No arguments, no variables, and an empty input. What is written is lost, both clocks stand still, and the numbers are
+/// always the same, so that the module does the same each time.
+pub layer Wasi.Nothing: Wasi {
+  fn arguments() -> Vec<std.bytes.Bytes> { [] }
+  fn environment() -> Vec<std.bytes.Bytes> { [] }
+  fn now(steady: bool) -> u64 { 0 }
+  fn sleep(nanoseconds: u64) { }
+  fn random(mut into: [u8], before: u64) { for i in 0..into.len() { into[i] = wasi_byte(before + i) } }
+  fn input(mut into: std.bytes.Bytes, most: u64) { }
+  fn output(is_error: bool, bytes: [u8]) -> bool { true }
+  fn is_terminal(fd: i32) -> bool { false }
+  fn exit(code: u32) { }
+}
+
+/// Byte `n` of numbers that only look random, by the function of SplitMix64.
+@overflow(wrap)
+priv fn wasi_byte(n: u64) -> u8 {
+  let x = (n + 1) * 0x9e37_79b9_7f4a_7c15u64
+  x = (x ^ x >> 30) * 0xbf58_476d_1ce4_e5b9u64
+  x = (x ^ x >> 27) * 0x94d0_49bb_1331_11ebu64
+  (x >> 56).to_u8()
+}
+
+pub layer Wasi.Process: Wasi needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+  fn arguments() -> Vec<std.bytes.Bytes> {
+    let all: Vec<std.bytes.Bytes> = []
+    if std.sys.Env.arg0_bytes() is .Some(name) { all.push(name) }
+    for argument in std.os.args_bytes() { all.push(argument.clone()) }
+    all
+  }
+  fn environment() -> Vec<std.bytes.Bytes> {
+    let all: Vec<std.bytes.Bytes> = []
+    for entry in std.sys.Env.vars_bytes() {
+      let text = entry.key.clone()
+      text.push_str("=")
+      text.push_bytes(entry.value)
+      all.push(text)
+    }
+    all
+  }
+  fn now(steady: bool) -> u64 { if steady { std.sys.Clock.now() } else { std.sys.Clock.wall().ns.to_u64() } }
+  fn sleep(nanoseconds: u64) { std.sys.Clock.sleep(std.time.Duration { ns: (nanoseconds & 0x7fff_ffff_ffff_ffff).to_i64() }) }
+  fn random(mut into: [u8], before: u64) {
+    let bytes: Vec<u8> = []
+    try { bytes = std.sys.Random.bytes(into.len())? } catch { _ => { assert false } }
+    let _n: u64 = std.slice.copy_from(mut into, bytes)
+  }
+  fn input(mut into: std.bytes.Bytes, most: u64) {
+    // An input that fails is one that has ended.
+    let _n: u64 = std.sys.Stdio.read_in_max(mut into, most) catch { std.sys.IoError { .. } => 0 }
+  }
+  fn output(is_error: bool, bytes: [u8]) -> bool {
+    try {
+      if is_error { std.sys.Stdio.write_err_bytes(bytes)? } else { std.sys.Stdio.write_out(bytes)? }
+      true
+    } catch { std.sys.IoError { .. } => false }
+  }
+  fn is_terminal(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+  fn exit(code: u32) { std.sys.Process.exit(code.to_u8()) }
+}
+
+// The functions of WASI preview 1 that modules ask for most, in the terms of the service above. There are no files: as no
+// directory is open from the start, the C library does not even look for one.
+
+// Results other than 0, which is success. Outside of the memory is a fault.
+priv const WASI_BADF: i32 = 8i32
+priv const WASI_NOSYS: i32 = 52i32
+priv const WASI_FAULT: i32 = 21i32
+priv const WASI_IO: i32 = 29i32
+priv const WASI_SPIPE: i32 = 70i32
+priv const WASI_INVAL: i32 = 28i32
+
+/// Whether `len` bytes from `at` on lie in a memory of `pages`.
+priv fn wasi_has(pages: i32, at: i32, len: u64) -> bool { at.to_u32().to_u64() + len <= pages.to_u32().to_u64() << 16 }
+
+priv fn wasi_set(mut m: [u8], at: i32, value: u64) { std.bytes.store_u32_le_slice(mut m, at.to_u32().to_u64(), value.to_u32()) }
+priv fn wasi_set64(mut m: [u8], at: i32, value: u64) { std.bytes.store_u64_le_slice(mut m, at.to_u32().to_u64(), value) }
+priv fn wasi_get(m: [u8], at: u64) -> u64 { std.bytes.load_u32_le(m, at).to_u64() }
+
+/// Texts, each with a 0 behind it: how many, and how long all are.
+priv fn wasi_sizes(mut m: [u8], pages: i32, texts: Vec<std.bytes.Bytes>, count: i32, size: i32) -> i32 {
+  if !wasi_has(pages, count, 4) || !wasi_has(pages, size, 4) { return WASI_FAULT }
+  let sum: u64 = 0
+  for text in texts { sum += text.len() + 1 }
+  wasi_set(mut m, count, texts.len())
+  wasi_set(mut m, size, sum)
+  0i32
+}
+
+/// The texts themselves, and where each begins.
+priv fn wasi_texts(mut m: [u8], pages: i32, texts: Vec<std.bytes.Bytes>, places: i32, buffer: i32) -> i32 {
+  let to = buffer.to_u32().to_u64()
+  let place = places.to_u32().to_u64()
+  if !wasi_has(pages, places, texts.len() * 4) { return WASI_FAULT }
+  for text in texts {
+    if to + text.len() + 1 > pages.to_u32().to_u64() << 16 { return WASI_FAULT }
+    std.bytes.store_u32_le_slice(mut m, place, to.to_u32())
+    let _n: u64 = std.slice.copy_from(mut m[to..to + text.len()], text)
+    m[to + text.len()] = 0u8
+    to += text.len() + 1
+    place += 4
+  }
+  0i32
+}
+
+priv fn wasi_args_sizes_get(mut m: [u8], pages: i32, count: i32, size: i32) -> i32 needs { Wasi } { wasi_sizes(mut m, pages, Wasi.arguments(), count, size) }
+priv fn wasi_args_get(mut m: [u8], pages: i32, places: i32, buffer: i32) -> i32 needs { Wasi } { wasi_texts(mut m, pages, Wasi.arguments(), places, buffer) }
+priv fn wasi_environ_sizes_get(mut m: [u8], pages: i32, count: i32, size: i32) -> i32 needs { Wasi } { wasi_sizes(mut m, pages, Wasi.environment(), count, size) }
+priv fn wasi_environ_get(mut m: [u8], pages: i32, places: i32, buffer: i32) -> i32 needs { Wasi } { wasi_texts(mut m, pages, Wasi.environment(), places, buffer) }
+
+priv fn wasi_clock_res_get(mut m: [u8], pages: i32, clock: i32, out: i32) -> i32 {
+  if clock.to_u32() > 3 { return WASI_INVAL }
+  if !wasi_has(pages, out, 8) { return WASI_FAULT }
+  wasi_set64(mut m, out, 1)
+  0i32
+}
+
+/// The clocks for the time that a process or a thread has used count like the steady one.
+priv fn wasi_clock_time_get(mut m: [u8], pages: i32, clock: i32, precision: i64, out: i32) -> i32 needs { Wasi } {
+  if clock.to_u32() > 3 { return WASI_INVAL }
+  if !wasi_has(pages, out, 8) { return WASI_FAULT }
+  wasi_set64(mut m, out, Wasi.now(clock != 0i32))
+  0i32
+}
+
+priv fn wasi_random_get(mut m: [u8], mut g: G, buffer: i32, len: i32) -> i32 needs { Wasi } {
+  let (from, size) = (buffer.to_u32().to_u64(), len.to_u32().to_u64())
+  if !wasi_has(g.pages, buffer, size) { return WASI_FAULT }
+  if size > 0 { Wasi.random(mut m[from..from + size], g.random) }
+  g.random += size
+  0i32
+}
+
+priv fn wasi_sched_yield(mut m: [u8], pages: i32) -> i32 { 0i32 }
+
+priv fn wasi_proc_exit(mut m: [u8], pages: i32, code: i32) needs { Wasi } {
+  Wasi.exit(code.to_u32())
+  assert false
+}
+
+/// The buffers of a read or a write have to lie in the memory, like the list of them.
+priv fn wasi_buffers(m: [u8], pages: i32, list: i32, count: i32) -> bool {
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  if !wasi_has(pages, list, many * 8) { return false }
+  for i in 0..many {
+    if wasi_get(m, first + i * 8) + wasi_get(m, first + i * 8 + 4) > pages.to_u32().to_u64() << 16 { return false }
+  }
+  true
+}
+
+priv fn wasi_fd_write(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  if fd != 1i32 && fd != 2i32 { return WASI_BADF }
+  if !wasi_buffers(m, pages, list, count) || !wasi_has(pages, out, 4) { return WASI_FAULT }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let sum: u64 = 0
+  // At once, so that what others write does not come in between.
+  let all = std.bytes.Bytes.new()
+  for i in 0..many {
+    let from = wasi_get(m, first + i * 8)
+    let len = wasi_get(m, first + i * 8 + 4)
+    sum += len
+    if len == 0 { continue }
+    if many == 1 {
+      if !Wasi.output(fd == 2i32, m[from..from + len]) { return WASI_IO }
+    } else {
+      all.push_bytes(m[from..from + len])
+    }
+  }
+  if all.len() > 0 && !Wasi.output(fd == 2i32, all) { return WASI_IO }
+  wasi_set(mut m, out, sum)
+  0i32
+}
+
+priv fn wasi_fd_read(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  if fd != 0i32 { return WASI_BADF }
+  if !wasi_buffers(m, pages, list, count) || !wasi_has(pages, out, 4) { return WASI_FAULT }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let room: u64 = 0
+  for i in 0..many { room += wasi_get(m, first + i * 8 + 4) }
+  let got = std.bytes.Bytes.new()
+  if room > 0 { Wasi.input(mut got, room) }
+  let bytes: [u8] = got
+  let done: u64 = 0
+  for i in 0..many {
+    let (from, len, left) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4), bytes.len() - done)
+    let size = if len < left { len } else { left }
+    let _n: u64 = std.slice.copy_from(mut m[from..from + size], bytes[done..done + size])
+    done += size
+  }
+  wasi_set(mut m, out, done)
+  0i32
+}
+
+priv fn wasi_fd_close(mut m: [u8], pages: i32, fd: i32) -> i32 { if fd.to_u32() < 3 { 0i32 } else { WASI_BADF } }
+
+priv fn wasi_fd_seek(mut m: [u8], pages: i32, fd: i32, offset: i64, whence: i32, out: i32) -> i32 { if fd.to_u32() < 3 { WASI_SPIPE } else { WASI_BADF } }
+
+/// What kind of file it is, how it was opened, and what may be done with it.
+priv fn wasi_fd_fdstat_get(mut m: [u8], pages: i32, fd: i32, out: i32) -> i32 needs { Wasi } {
+  if fd.to_u32() > 2 { return WASI_BADF }
+  if !wasi_has(pages, out, 24) { return WASI_FAULT }
+  // A device that takes characters, or something unknown. Reading is right 1 and writing right 6.
+  wasi_set64(mut m, out, if Wasi.is_terminal(fd) { 2u64 } else { 0u64 })
+  wasi_set64(mut m, out + 8i32, if fd == 0i32 { 2u64 } else { 64u64 })
+  wasi_set64(mut m, out + 16i32, 0)
+  0i32
+}
+
+/// Waits for the first of several moments, or not at all if a file is among what is waited for, as those are always ready.
+priv fn wasi_poll_oneoff(mut m: [u8], pages: i32, list: i32, events: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let (first, to, many) = (list.to_u32().to_u64(), events.to_u32().to_u64(), count.to_u32().to_u64())
+  if many == 0 { return WASI_INVAL }
+  if !wasi_has(pages, list, many * 48) || !wasi_has(pages, events, many * 32) || !wasi_has(pages, out, 4) { return WASI_FAULT }
+  let wait: u64 = 0xffff_ffff_ffff_ffff
+  for i in 0..many {
+    let left = wasi_wait(m, first + i * 48)
+    if left < wait { wait = left }
+  }
+  if wait > 0 { Wasi.sleep(wait) }
+  let ready: u64 = 0
+  for i in 0..many {
+    let from = first + i * 48
+    let left = wasi_wait(m, from)
+    // A clock that stands still would never come to that moment.
+    if left > 0 && left > wait { continue }
+    let user = std.bytes.load_u64_le(m, from)
+    let kind = m[from + 8].to_u64()
+    let at = to + ready * 32
+    std.bytes.store_u64_le_slice(mut m, at, user)
+    std.bytes.store_u64_le_slice(mut m, at + 8, kind << 16)
+    std.bytes.store_u64_le_slice(mut m, at + 16, if kind == 0 { 0u64 } else { 1u64 })
+    std.bytes.store_u64_le_slice(mut m, at + 24, 0)
+    ready += 1
+  }
+  wasi_set(mut m, out, ready)
+  0i32
+}
+
+/// Nanoseconds until what the subscription at `from` waits for.
+priv fn wasi_wait(m: [u8], from: u64) -> u64 needs { Wasi } {
+  if m[from + 8] != 0u8 { return 0 }
+  let timeout = std.bytes.load_u64_le(m, from + 24)
+  if m[from + 40] & 1u8 == 0u8 { return timeout }
+  let now = Wasi.now(std.bytes.load_u32_le(m, from + 16) != 0)
+  if timeout > now { timeout - now } else { 0 }
+}

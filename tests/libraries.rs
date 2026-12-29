@@ -5,6 +5,7 @@
 
 use std::{
     fs,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -32,6 +33,11 @@ fn run(test: &str, libraries: &[Library], body: &str) -> String {
 }
 
 fn build(test: &str, libraries: &[Library], body: &str) -> PathBuf {
+    build_with(test, libraries, body, "")
+}
+
+/// The same with more services for the main function.
+fn build_with(test: &str, libraries: &[Library], body: &str, needs: &str) -> PathBuf {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&dir);
@@ -68,7 +74,7 @@ priv fn pattern() -> Vec<u8> {
   v
 }
 ";
-    let main = format!("namespace app\n{helpers}\npub fn main() needs {{ std.sys.Stdio, std.sys.Fs }} fails {{ std.sys.IoError }} {{\n{body}}}\n");
+    let main = format!("namespace app\n{helpers}\npub fn main() needs {{ std.sys.Stdio, std.sys.Fs{needs} }} fails {{ std.sys.IoError }} {{\n{body}}}\n");
     fs::write(app.join("main.blood"), main.replace("FIXTURES", fixtures.to_str().unwrap())).unwrap();
     let blood = std::env::var("BLOOD").unwrap_or("blood".into());
     output(Command::new(blood).current_dir(&app).args(["build", "app.main", "-o", "app"]));
@@ -199,6 +205,7 @@ fn zstd_works_after_memory_grows() {
 /// Parses a document, walks it, prints it back and frees it, `rounds` times. Returns the results and the memory size.
 fn cjson(test: &str, args: &'static [&'static str], rounds: u32, before: &str, after: &str) -> (String, u32) {
     let body = "
+  provide { cjson.Wasi.Nothing } {
   let src: Vec<u8> = std.sys.Fs.read(\"FIXTURES/records.json\")?
   let i: cjson.Instance = cjson.new()
   let s: i32 = cjson.buf_(mut i, src.len().to_i32())
@@ -214,6 +221,7 @@ fn cjson(test: &str, args: &'static [&'static str], rounds: u32, before: &str, a
     AFTER
   }
   std.sys.Stdio.write_out(\"${sum} ${printed} ${cjson.memory_pages(i)}\")?
+  }
 ";
     let body = body.replace("BEFORE", before).replace("AFTER", after).replace("ROUNDS", &rounds.to_string());
     let text = run(test, &[Library { fixture: "cjson", args }], &body);
@@ -421,4 +429,55 @@ fn constant_offsets_reach_the_right_bytes() {
     let result = Command::new(build("offsets", &[library("offsets")], &body)).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&result.stdout), want);
     assert!(!result.status.success());
+}
+
+#[test]
+fn wasi_goes_through_the_service() {
+    let made = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi.wasm");
+    fs::write(&made, wat::parse_file(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasi.wat")).unwrap()).unwrap();
+    // Twice the same, first with nothing at all, then with what this process has.
+    let calls = |name: &str| {
+        format!(
+            r#"
+    let i: wasi.Instance = wasi.new()
+    std.sys.Stdio.write_out("{name}: ${{wasi.pure(mut i, 14i32)}} ${{wasi.hello(mut i)}}\n")?
+    std.sys.Stdio.write_out("args ${{wasi.args(mut i)}} env ${{wasi.env(mut i) > 0i32}} status ${{wasi.status(mut i)}}\n")?
+    std.sys.Stdio.write_out("files ${{wasi.directories(mut i)}} bad ${{wasi.bad(mut i)}} ${{wasi.bad_out(mut i)}}\n")?
+    let year: i64 = 31556952000000000i64
+    std.sys.Stdio.write_out("wall ${{wasi.time(mut i, 0i32) > 50i64 * year}} steady ${{wasi.time(mut i, 1i32) > 0i64}}\n")?
+    std.sys.Stdio.write_out("dice ${{wasi.dice(mut i) != wasi.dice(mut i)}}\n")?
+    let before: i64 = wasi.time(mut i, 1i32)
+    let events: i32 = wasi.sleep(mut i, 20000000i64)
+    std.sys.Stdio.write_out("events $events slept ${{wasi.time(mut i, 1i32) - before >= 20000000i64}}\n")?
+    std.sys.Stdio.write_out("read ${{wasi.cat(mut i)}}\n")?
+    wasi.end(mut i, 1i32, 5i32)
+"#
+        )
+    };
+    let end = "    wasi.end(mut i, 0i32, 7i32)\n    std.sys.Stdio.write_out(\"not reached\")?\n";
+    let body = format!("  provide {{ wasi.Wasi.Nothing }} {{{}  }}\n  provide {{ wasi.Wasi.Process }} {{{}{end}  }}\n", calls("nothing"), calls("process"));
+    let program = build_with("wasi", &[library("wasi")], &body, ", std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random");
+    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi.txt");
+    fs::write(&input, "one\ntwo, which does not fit into the first of the two buffers that `cat` has\n").unwrap();
+    let result = Command::new(&program).arg0("name").args(["first", "2"]).stdin(fs::File::open(input).unwrap()).output().unwrap();
+    let expected = "\
+nothing: 42 12
+args 0 env false status 8
+files 8 bad 21 21
+wall false steady false
+dice true
+events 1 slept false
+read 0
+hello, wasi
+process: 42 12
+args 3013 env true status 8
+files 8 bad 21 21
+wall true steady true
+dice true
+events 1 slept true
+one
+two, which does not fit into the first of the two buffers that `cat` has
+read 77
+";
+    assert_eq!((String::from_utf8_lossy(&result.stdout).as_ref(), result.status.code()), (expected, Some(7)));
 }
