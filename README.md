@@ -48,6 +48,8 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
 - If the module imports functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
 
+When you build your program, `blood build --release --lto thin` is worth a try. It made our SQLite and JSON workloads 5–7% faster and CRC-32 6% slower. The numbers below are without it.
+
 `wasm2blood --help` lists all options.
 
 ## Performance
