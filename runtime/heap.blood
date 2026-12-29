@@ -1,17 +1,22 @@
 // The default allocator: a bump arena that finds its own free space.
 //
 // malloc moves a pointer through the current hole. free marks the block and subtracts its size from the live
-// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. When a hole is used up, a few chunks are
-// looked at, and the free runs of one that is at least half empty become the next holes. Failing that, the hole is a
-// free chunk, or new memory. Blocks that do not fit a chunk are runs of whole chunks.
+// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. The current one then starts over, so work
+// that frees all it allocated stays within the same few cache lines. When a hole is used up, a few chunks are
+// looked at, and the free runs of one with at least 24 KiB to spare become the next holes. Failing that, the hole is
+// a free chunk, or new memory. Blocks that do not fit a chunk are runs of whole chunks.
 //
 // chunk:  +0 live bytes, +8 first header ... +65528 end
 // header: block size, | 2 once freed; or (chunks << 4) | 1 for a run of whole chunks
-// While a chunk is current, its live bytes are in g.live and +0 holds minus what was freed since, so +0 can
-// only reach zero after the chunk was retired.
 // g.heap: one byte per chunk of the address space: 2 = free, 1 = retired and searchable, 0 = anything else.
 // The lowest free chunks are taken first, so free space joins up by itself and there is nothing to merge.
 
+// Changes the live bytes of the chunk that a is in.
+@inline(always) @overflow(wrap)
+priv fn live_add(mut m: [u8], a: i32, t: i32) {
+  let c: i32 = a & (-65536i32)
+  st32(mut m, c, 0u64, ld32(m, c, 0u64) + t)
+}
 @inline(always) @overflow(wrap)
 priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
   if n.to_u32() > 32000u32 { return heap_run(mut m[0..LEN], mut g, n) }
@@ -19,7 +24,7 @@ priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
   let a: i32 = g.bump
   if (a + t).to_u32() > g.end.to_u32() { return heap_refill(mut m[0..LEN], mut g, t) }
   g.bump = a + t
-  g.live = g.live + t
+  live_add(mut m, a, t)
   st32(mut m, a, 0u64, t)
   a + 8i32
 }
@@ -46,8 +51,14 @@ priv fn chunks_free(mut m: [u8], mut g: G, i: i32, k: i32) {
 priv fn chunk_release(mut w: [u8], mut g: G, c: i32) {
   let m: [u8] = own(mut w)
   let h: i32 = ld32(m, c, 8u64)
-  if (h & 1i32) == 0i32 { g.kept = g.kept - 1i32 }
-  chunks_free(mut m, mut g, chunk_index(c), if (h & 1i32) != 0i32 { h >> 4i32 } else { 1i32 })
+  if (h & 1i32) != 0i32 { chunks_free(mut m, mut g, chunk_index(c), h >> 4i32); return }
+  if ld8u(m, g.heap + chunk_index(c), 0u64) == 1i32 {
+    g.kept = g.kept - 1i32
+    chunks_free(mut m, mut g, chunk_index(c), 1i32)
+    return
+  }
+  // One of the two current chunks.
+  if (g.end - 1i32) & (-65536i32) == c { g.bump = c + 8i32; g.end = c + 65528i32 } else { g.bump2 = c + 8i32; g.end2 = c + 65528i32 }
 }
 // The lowest k free chunks in a row, extended by growing memory if it ends in free chunks. Zero if out of memory.
 // g.clean says whether all of it is new and therefore still zero.
@@ -115,15 +126,13 @@ priv fn next_hole(mut m: [u8], mut g: G, c: i32, from: i32, t: i32) -> bool {
 priv fn bump_take(mut m: [u8], mut g: G, t: i32) -> i32 {
   let a: i32 = g.bump
   g.bump = a + t
-  g.live = g.live + t
+  live_add(mut m, a, t)
   st32(mut m, a, 0u64, t)
   a + 8i32
 }
 @overflow(wrap)
 priv fn chunk_reset(mut m: [u8], mut g: G, c: i32) {
   st32(mut m, c, 0u64, 0i32)
-  st32(mut m, c, 8u64, 65520i32 | 2i32)
-  g.live = 0i32
   g.bump = c + 8i32
   g.end = c + 65528i32
 }
@@ -131,13 +140,10 @@ priv fn chunk_reset(mut m: [u8], mut g: G, c: i32) {
 priv fn swap_holes(mut g: G) {
   let bump: i32 = g.bump
   let end: i32 = g.end
-  let live: i32 = g.live
   g.bump = g.bump2
   g.end = g.end2
-  g.live = g.live2
   g.bump2 = bump
   g.end2 = end
-  g.live2 = live
 }
 // Larger blocks have a hole of their own. One of them would otherwise discard many small holes that it does not fit.
 @inline(never) @overflow(wrap)
@@ -156,28 +162,23 @@ priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
     let o: i32 = (g.end - 1i32) & (-65536i32)
     if g.bump != g.end { st32(mut m, g.bump, 0u64, (g.end - g.bump) | 2i32) }
     if g.end != o + 65528i32 { if next_hole(mut m, mut g, o, g.end, t) { return bump_take(mut m, mut g, t) } }
-    let v: i32 = ld32(m, o, 0u64) + g.live
     g.end = 0i32
     g.bump = 0i32
-    if v == 0i32 { chunk_reset(mut m, mut g, o); return bump_take(mut m, mut g, t) }
-    st32(mut m, o, 0u64, v)
     st8(mut m, g.heap + chunk_index(o), 0u64, 1i32)
     g.kept = g.kept + 1i32
   }
-  // Walking a chunk takes time, so while there are free ones this waits until enough memory is at stake.
-  let i: i32 = if g.free == 0i32 || g.kept > g.pages >> 3i32 { 0i32 } else { 16i32 }
+  // Walking a chunk takes time, so while there are free ones this waits until enough memory is at stake. The first one
+  // is always left alone: what stays for good often ends up there, and everything after it can then start over.
+  let i: i32 = if g.kept > 1i32 + (if g.free == 0i32 { 0i32 } else { g.pages >> 4i32 }) { 0i32 } else { 16i32 }
   while i < 16i32 {
     i = i + 1i32
     g.cursor = g.cursor + 1i32
     if g.cursor >= g.pages { g.cursor = chunk_index(g.heap) + 1i32; if g.cursor >= g.pages { break } }
     if ld8u(m, g.heap + g.cursor, 0u64) == 1i32 {
       let c: i32 = g.cursor << 16i32
-      let v: i32 = ld32(m, c, 0u64)
-      if v <= 32768i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
-        st32(mut m, c, 0u64, 0i32)
+      if ld32(m, c, 0u64) <= 40960i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
         st8(mut m, g.heap + g.cursor, 0u64, 0i32)
         g.kept = g.kept - 1i32
-        g.live = v
         return bump_take(mut m, mut g, t)
       }
     }
@@ -240,7 +241,7 @@ priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   } else {
     if n.to_u32() <= cap.to_u32() { return p }
     let t: i32 = (n + 23i32) & (-16i32)
-    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; g.live = g.live + t - h; st32(mut m, p - 8i32, 0u64, t); return p }
+    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; live_add(mut m, p - 8i32, t - h); st32(mut m, p - 8i32, 0u64, t); return p }
   }
   let q: i32 = heap_malloc(mut m, mut g, n)
   if q == 0i32 { return 0i32 }

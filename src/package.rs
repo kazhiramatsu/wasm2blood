@@ -137,7 +137,7 @@ fn allocator_state(plan: &Plan) -> (Vec<(&'static str, u64)>, u64) {
     let zero = |names: &[&'static str]| names.iter().map(|&name| (name, 0)).collect::<Vec<_>>();
     match plan.allocator {
         Allocator::Auto => {
-            let mut fields = zero(&["bump", "end", "live", "bump2", "end2", "live2", "free", "kept", "cursor", "clean"]);
+            let mut fields = zero(&["bump", "end", "bump2", "end2", "free", "kept", "cursor", "clean"]);
             fields.extend([("heap", plan.module.memory.0 << 16), ("low", 65536)]);
             (fields, 1)
         }
