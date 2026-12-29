@@ -57,14 +57,14 @@ pub fn write_support(plan: &Plan, write: Sink) -> io::Result<()> {
 fn library(plan: &Plan, data_files: usize) -> String {
     let (module, name) = (plan.module, &plan.options.name);
     let mut out = header(plan);
-    let (fields, values, extra_pages) = allocator_state(plan);
+    let (fields, extra_pages) = allocator_state(plan);
     let initial = module.memory.0;
     // The old heap inside the initial memory is no longer touched, so the arena may use as much elsewhere.
     let max = module.memory.1.unwrap_or(65536);
     let max = if extra_pages > 0 { (max + initial + extra_pages).min(65535) } else { max.min(65536) };
 
     out += "/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32";
-    fields.iter().for_each(|f| write!(out, ", priv {f}: i32").unwrap());
+    fields.iter().for_each(|(f, _)| write!(out, ", priv {f}: i32").unwrap());
     for (i, global) in module.globals.iter().enumerate() {
         write!(out, ", priv g{i}: {}", global.ty.name()).unwrap();
     }
@@ -73,7 +73,7 @@ fn library(plan: &Plan, data_files: usize) -> String {
     out += "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance {\n";
     out += "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n";
     write!(out, "  let g: G = G {{ pages: {}i32, max_pages: {max}i32", initial + extra_pages).unwrap();
-    fields.iter().zip(values).for_each(|(f, v)| write!(out, ", {f}: {}i32", v as i32).unwrap());
+    fields.iter().for_each(|&(f, v)| write!(out, ", {f}: {}i32", v as i32).unwrap());
     for (i, global) in module.globals.iter().enumerate() {
         use crate::ir::Ty;
         let bits = global.init;
@@ -132,16 +132,17 @@ fn initializer(module: &Module) -> Option<u32> {
     (*module.func_type(func) == FuncType::default()).then_some(func)
 }
 
-/// Field names, initial values, and pages reserved after the initial memory.
-fn allocator_state(plan: &Plan) -> (&'static [&'static str], Vec<u64>, u64) {
+/// The allocator's fields with their initial values, and the pages it reserves after the initial memory.
+fn allocator_state(plan: &Plan) -> (Vec<(&'static str, u64)>, u64) {
+    let zero = |names: &[&'static str]| names.iter().map(|&name| (name, 0)).collect::<Vec<_>>();
     match plan.allocator {
-        Allocator::Auto => (
-            &["heap", "bump", "end", "live", "bump2", "end2", "live2", "free", "low", "cursor", "clean"],
-            vec![plan.module.memory.0 << 16, 0, 0, 0, 0, 0, 0, 0, 65536, 0, 0],
-            1,
-        ),
-        Allocator::Fast => (&["bump", "end", "first"], vec![0; 3], 1),
-        Allocator::Original => (&[], vec![], 0),
+        Allocator::Auto => {
+            let mut fields = zero(&["bump", "end", "live", "bump2", "end2", "live2", "free", "kept", "cursor", "clean"]);
+            fields.extend([("heap", plan.module.memory.0 << 16), ("low", 65536)]);
+            (fields, 1)
+        }
+        Allocator::Fast => (zero(&["bump", "end", "first"]), 1),
+        Allocator::Original => (vec![], 0),
     }
 }
 

@@ -46,6 +46,7 @@ priv fn chunks_free(mut m: [u8], mut g: G, i: i32, k: i32) {
 priv fn chunk_release(mut w: [u8], mut g: G, c: i32) {
   let m: [u8] = own(mut w)
   let h: i32 = ld32(m, c, 8u64)
+  if (h & 1i32) == 0i32 { g.kept = g.kept - 1i32 }
   chunks_free(mut m, mut g, chunk_index(c), if (h & 1i32) != 0i32 { h >> 4i32 } else { 1i32 })
 }
 // The lowest k free chunks in a row, extended by growing memory if it ends in free chunks. Zero if out of memory.
@@ -161,8 +162,10 @@ priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
     if v == 0i32 { chunk_reset(mut m, mut g, o); return bump_take(mut m, mut g, t) }
     st32(mut m, o, 0u64, v)
     st8(mut m, g.heap + chunk_index(o), 0u64, 1i32)
+    g.kept = g.kept + 1i32
   }
-  let i: i32 = 0i32
+  // Walking a chunk takes time, so while there are free ones this waits until enough memory is at stake.
+  let i: i32 = if g.free == 0i32 || g.kept > g.pages >> 3i32 { 0i32 } else { 16i32 }
   while i < 16i32 {
     i = i + 1i32
     g.cursor = g.cursor + 1i32
@@ -173,6 +176,7 @@ priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
       if v <= 32768i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
         st32(mut m, c, 0u64, 0i32)
         st8(mut m, g.heap + g.cursor, 0u64, 0i32)
+        g.kept = g.kept - 1i32
         g.live = v
         return bump_take(mut m, mut g, t)
       }
