@@ -192,11 +192,14 @@ fn record(tools: &Tools, out: &Path, results: &measure::Results) -> Result<(Stri
     history::write(&path, &rows)?;
 
     let report = format!("# KPIs ({commit})\n\n{}\n## Details\n\n{}\n## How it is measured\n\n{}", verdict.markdown, kpi::details(results), kpi::definitions());
+    // The program of an older commit may not know all that is in the results of the latest one, so it leaves them alone.
     if at + 1 == rows.len() {
         write_results(&out.join("results.tsv"), results)?;
         fs::write(out.join("KPI.md"), &report)?;
+        render(out)?;
+    } else {
+        draw_progress(out, &rows)?;
     }
-    render(out)?;
     Ok((report, verdict.failures))
 }
 
@@ -210,8 +213,15 @@ fn read_results(path: &Path) -> Result<measure::Results> {
     text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| Ok((k.to_string(), v.parse()?))).collect()
 }
 
+fn draw_progress(out: &Path, rows: &[history::Row]) -> Result<()> {
+    for theme in &chart::THEMES {
+        fs::write(out.join(format!("progress-{}.svg", theme.name)), chart::progress(theme, rows))?;
+    }
+    Ok(())
+}
+
 fn render(out: &Path) -> Result<()> {
-    let rows = history::read(&out.join("history.tsv"))?;
+    draw_progress(out, &history::read(&out.join("history.tsv"))?)?;
     let results = read_results(&out.join("results.tsv"))?;
     for theme in &chart::THEMES {
         for (file, base) in [("comparison", "go"), ("goasm", "goasm"), ("wavm", "wavm")] {
@@ -219,7 +229,6 @@ fn render(out: &Path) -> Result<()> {
                 fs::write(out.join(format!("{file}-{}.svg", theme.name)), chart)?;
             }
         }
-        fs::write(out.join(format!("progress-{}.svg", theme.name)), chart::progress(theme, &rows))?;
     }
     Ok(())
 }
