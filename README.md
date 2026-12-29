@@ -1,0 +1,98 @@
+# wasm2blood
+
+WebAssemblyモジュールを、[Blood](https://blood-lang.org)のソースパッケージに変換します。C/C++/RustのライブラリをWASMにしておけば、FFIなしでBloodから使えます。生成されるパッケージは`caps: []`で、ファイル、ネットワーク、時計には触れません。
+
+> 開発中です。対応範囲は「[対応状況](#対応状況)」を見てください。
+
+## 性能
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../kpi/comparison-dark.svg">
+  <img alt="ワークロードごとの、wasm2goに対する実行時間、ピークメモリ、命令数の比" src="../kpi/comparison-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../kpi/progress-dark.svg">
+  <img alt="最初のコミットから最新のコミットまでの、wasm2goに対する比の推移" src="../kpi/progress-light.svg">
+</picture>
+
+どちらも`main`へのプッシュごとにGitHub Actionsが測り直します。数値の一覧は[KPI.md](../kpi/KPI.md)、グラフの元データは[history.tsv](../kpi/history.tsv)にあります（いずれも`kpi`ブランチ）。
+
+## 使い方
+
+```sh
+cargo build --release
+target/release/wasm2blood zstd.wasm -o vendor/zstd
+```
+
+出力先をBloodのワークスペースのメンバーに加え、依存として宣言します。
+
+```blood
+let i: zstd.Instance = zstd.new()
+let p: i32 = zstd.malloc(mut i, 100i32)
+zstd.write_bytes(mut i, p, bytes)
+```
+
+WASMのエクスポートは同じ名前の関数になります。Bloodの予約語や内部の名前と重なるものには`_`が付きます（`buf` → `buf_`）。インポートがある場合は`imports.blood`にひな形ができるので、中身を書いてください。`package.blood`と`imports.blood`は、再変換しても上書きしません。
+
+## `malloc`の扱い
+
+| 指定 | `malloc` | 向いている用途 |
+|---|---|---|
+| なし | 解放された場所を自分で再利用するarenaに置き換える | 通常はこれ |
+| `--fast` | 素のbump arenaに置き換える | 下の注意を理解して使う人 |
+| `--keep-malloc` | 元のまま | 比較や切り分け |
+
+**指定なし**の場合、置き換えるのは安全だと確認できたときだけです。`malloc`、`free`、`calloc`、`realloc`をすべて特定でき、元のアロケータが他から使われていないことが条件です。満たさなければ元の`malloc`を残し、理由を表示します。関数名が消されたWASMでは、`--malloc-fns malloc=75,free=78,calloc=80,realloc=81`のように関数番号で指定できます。
+
+### `--fast`の注意点
+
+`--fast`は最速ですが、メモリの寿命は使う側が管理します。次の3つを自分で確かめられる場合だけ使ってください。
+
+1. **`free`は何もしません。** `arena_reset`を呼ぶまで、メモリは増え続けます。
+2. **リセット後に古いポインタを使うと、データが壊れます。** エラーにはなりません。
+3. **ライブラリが内部に持つポインタも対象です。** キャッシュなどをグローバル変数に残すライブラリでは、リセットするとそれも壊れます。
+
+```blood
+let mark: i32 = cjson.arena_mark(i)
+// 1リクエスト分の処理
+cjson.arena_reset(mut i, mark)
+```
+
+どのモードでも、壊れるのはそのインスタンスの線形メモリの中だけです。Blood側のメモリには影響しません。
+
+## 仕組み
+
+1. **読み込み** (`module.rs`、`calls.rs`): `wasmparser`で検証し、使われない関数を落とします。
+2. **IRの構築** (`lower.rs`、`ir.rs`): 関数ごとに、16バイトのノードを32ビット番号で管理するbump arenaへ組み立てます。番号には寿命が付いていて、関数の外へ持ち出すとコンパイルエラーになります。
+3. **出力** (`emit.rs`、`package.rs`): 関数単位で並列に変換し、できた順に書き出します。結果はスレッド数によって変わりません。
+
+線形メモリは4GiB + 64KiBの仮想メモリを予約し、スライス引数で渡します。長さが定数だと分かるので、Bloodのコンパイラが範囲チェックの多くを省けます。物理メモリは触れたページ分だけです。
+
+## 対応状況
+
+- **対応**: WebAssembly MVP（整数、浮動小数点、分岐、メモリ、間接呼び出し）、符号拡張、飽和変換、`memory.copy`、`memory.fill`
+- **未対応**: SIMD、スレッド、例外、GC、参照型、複数の戻り値、WASI。該当する関数を挙げてエラーにします。`--allow-unsupported`を付けると、呼ばれたときに停止する関数に置き換えます。
+
+### 既知の制限
+
+- **深い入れ子**: Blood 0.0.26は`if`を93段までしか受け付けません。超える関数はエラーになります。Goで書かれた大きなWASMに多く、esbuildでは3,532個中194個が該当します。
+- **大きなモジュール**: 変換は10MBのWASMでも0.1秒ほどですが、Blood側の処理が重くなります。esbuild（出力37MB）の`blood check`は約3分半、メモリ約10GBでした。
+- **メモリ範囲外のアクセス**: 予約済みの範囲内なら、`memory.size`を超えたアクセスでも停止しません。隔離は保たれますが、WASMの仕様とは異なります。
+- **Linuxでの4GiB予約**: `vm.overcommit_memory`が0で、RAMとスワップの合計が4GiB未満の環境や、2に設定された環境では、予約に失敗する可能性があります。
+- **浮動小数点**: 変換はしますが、公式specテストでの確認はまだです。
+
+## 開発
+
+必須条件は、**wasm2goより速く、ピークメモリも低いこと**です。実行、変換、変換＋ビルドのそれぞれで、最も悪いワークロードを基準に判定します。1つでも外れるか、前のコミットより悪化すると、CIが失敗します。
+
+```sh
+cargo harness setup         # 固定版のBlood、wasm2go、計測用WASMを.toolsに取得（ホームは汚しません）
+cargo harness check         # 整形、lint、全テスト
+cargo harness measure       # KPIの計測と判定、グラフの生成
+cargo harness definitions   # 各KPIの測り方
+```
+
+ビルドキャッシュは、`cargo harness`を実行するたびに大きさを調べ、`target`が2GB、Bloodのキャッシュが1GBを超えていたら自動で消します。
+
+`check`と`measure`は重いので、普段はGitHub Actionsに任せてください。`cargo test`だけなら、`PATH`か環境変数`BLOOD`でBlood 0.0.26を指定すれば動きます。

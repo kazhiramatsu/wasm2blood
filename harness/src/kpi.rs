@@ -1,0 +1,369 @@
+//! The KPIs: what each one means, its limit, and how a run is judged.
+
+use crate::measure::{CONVERTED, Results, WORKLOADS};
+use std::fmt::Write;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Must hold. The harness fails otherwise.
+    Must,
+    /// A goal. Missing it is reported, not failed; getting worse than the previous commit fails.
+    Goal,
+    /// Written down only: mostly decided by the Blood compiler, not by this project.
+    Record,
+    /// Not measured yet.
+    Planned,
+}
+
+#[derive(Clone, Copy)]
+pub enum Limit {
+    Below(f64),
+    AtMost(f64),
+    AtLeast(f64),
+}
+
+pub struct Kpi {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub kind: Kind,
+    pub limit: Limit,
+    /// How much worse than the previous commit still counts as noise, as a fraction.
+    pub noise: f64,
+    pub how: &'static str,
+    value: fn(&Results) -> Option<f64>,
+}
+
+fn get(results: &Results, key: &str) -> Option<f64> {
+    results.get(key).copied()
+}
+
+/// wasm2blood divided by wasm2go, so below 1 is better.
+pub fn against_go(results: &Results, group: &str, name: &str, what: &str) -> Option<f64> {
+    Some(get(results, &format!("{group}.blood.{name}.{what}"))? / get(results, &format!("{group}.go.{name}.{what}"))?)
+}
+
+fn worst(results: &Results, group: &str, names: &[&str], what: &str) -> Option<f64> {
+    names.iter().map(|n| against_go(results, group, n, what)).try_fold(0f64, |a, b| Some(a.max(b?)))
+}
+
+fn mean(results: &Results, group: &str, names: &[&str], what: &str) -> Option<f64> {
+    let sum = names.iter().map(|n| against_go(results, group, n, what)).try_fold(0f64, |a, b| Some(a + b?.ln()))?;
+    Some((sum / names.len() as f64).exp())
+}
+
+/// How one allocator compares with another over both JSON workloads.
+fn allocators(results: &Results, a: &str, b: &str) -> Option<f64> {
+    let one = |w: &str| Some(get(results, &format!("run.blood.{w}{a}.ms"))? / get(results, &format!("run.blood.{w}{b}.ms"))?);
+    Some((one("json")? * one("json_small")?).sqrt())
+}
+
+const TIME: f64 = 0.10;
+const COUNT: f64 = 0.02;
+const MEMORY: f64 = 0.06;
+
+pub const KPIS: [Kpi; 22] = [
+    Kpi {
+        id: "correct",
+        title: "結果の不一致",
+        kind: Kind::Must,
+        limit: Limit::AtMost(0.0),
+        noise: 0.0,
+        how: "全ワークロードの答えがwasm2go、各アロケータと一致しない回数。heap_stressが見つけた破損も含む",
+        value: |r| get(r, "mismatches"),
+    },
+    Kpi {
+        id: "run.time.worst",
+        title: "実行時間 対wasm2go（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: TIME,
+        how: "7ワークロードの時間比のうち最も悪い値",
+        value: |r| worst(r, "run", &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "run.memory.worst",
+        title: "実行時ピークメモリ 対wasm2go（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: MEMORY,
+        how: "同じワークロードを走らせたプロセスの最大RSSの比。最も悪い値",
+        value: |r| worst(r, "run", &WORKLOADS, "peak_mb"),
+    },
+    Kpi {
+        id: "convert.time.worst",
+        title: "変換時間 対wasm2go（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: 0.5,
+        how: "zstd、cJSON、SQLiteの変換時間の比。最も悪い値",
+        value: |r| worst(r, "convert", &CONVERTED, "ms"),
+    },
+    Kpi {
+        id: "convert.memory.worst",
+        title: "変換ピークメモリ 対wasm2go（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "同じ変換の最大RSSの比。最も悪い値",
+        value: |r| worst(r, "convert", &CONVERTED, "peak_mb"),
+    },
+    Kpi {
+        id: "whole.time",
+        title: "変換＋ビルド時間 対wasm2go",
+        kind: Kind::Record,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の半分近くを使う",
+        value: |r| against_go(r, "whole", "zstd", "ms"),
+    },
+    Kpi {
+        id: "whole.memory",
+        title: "変換＋ビルドのピークメモリ 対wasm2go",
+        kind: Kind::Record,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "上の手順の最大RSSの比。中身のないBloodプログラムだけで約250MBを使うため、このプロジェクトでは1未満にできない",
+        value: |r| against_go(r, "whole", "zstd", "peak_mb"),
+    },
+    Kpi {
+        id: "heap.leak",
+        title: "繰り返しで増えるメモリ",
+        kind: Kind::Must,
+        limit: Limit::AtMost(0.0),
+        noise: 0.0,
+        how: "JSON処理の2回目と12回目の線形メモリの差（ページ）",
+        value: |r| Some(get(r, "heap.json.12.pages")? - get(r, "heap.json.2.pages")?),
+    },
+    Kpi {
+        id: "run.time.mean",
+        title: "実行時間 対wasm2go（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.80),
+        noise: TIME,
+        how: "7ワークロードの時間比の幾何平均",
+        value: |r| mean(r, "run", &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "run.memory.mean",
+        title: "実行時ピークメモリ 対wasm2go（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.70),
+        noise: MEMORY,
+        how: "最大RSSの比の幾何平均",
+        value: |r| mean(r, "run", &WORKLOADS, "peak_mb"),
+    },
+    Kpi {
+        id: "run.count.worst",
+        title: "命令数 対wasm2go（最悪）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: COUNT,
+        how: "同じWASM関数を同じ入力で呼び、CPUが実行した命令の数の比。最も悪い値",
+        value: |r| worst(r, "run", &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "run.count.mean",
+        title: "命令数 対wasm2go（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.80),
+        noise: COUNT,
+        how: "命令数の比の幾何平均",
+        value: |r| mean(r, "run", &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "alloc.default",
+        title: "デフォルトのarena 対 元のmalloc",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.90),
+        noise: TIME,
+        how: "cJSONの時間比（6MB級1回と1KB級2万回の幾何平均）",
+        value: |r| allocators(r, "", ".own"),
+    },
+    Kpi {
+        id: "alloc.fast",
+        title: "--fast 対 デフォルト",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.95),
+        noise: TIME,
+        how: "同上。1に近いと、--fastのリスクを取る意味がない",
+        value: |r| allocators(r, ".fast", ""),
+    },
+    Kpi {
+        id: "heap.worst",
+        title: "ヒープの大きさ 対 元のmalloc（最悪）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.5),
+        noise: 0.0,
+        how: "ランダム、固定物あり、サイズ変化、JSONの4種で、線形メモリの最大ページ数の比",
+        value: |r| {
+            ["random", "pinned", "sizes"]
+                .iter()
+                .map(|k| (format!("heap.{k}.pages"), format!("heap.{k}.own.pages")))
+                .chain([("heap.json.12.pages".into(), "heap.json.own.12.pages".into())])
+                .map(|(a, b)| Some(get(r, &a)? / get(r, &b)?))
+                .try_fold(0f64, |a, b| Some(a.max(b?)))
+        },
+    },
+    Kpi {
+        id: "instance.kb",
+        title: "インスタンス1個の物理メモリ（KB）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(64.0),
+        noise: 0.1,
+        how: "zstdのインスタンスを32個増やしたときのRSSの増分",
+        value: |r| get(r, "instance.kb"),
+    },
+    Kpi {
+        id: "convert.covered",
+        title: "変換できた関数（%）",
+        kind: Kind::Goal,
+        limit: Limit::AtLeast(100.0),
+        noise: 0.0,
+        how: "esbuild 0.28.2の全関数のうち",
+        value: |r| get(r, "convert.esbuild.covered"),
+    },
+    Kpi {
+        id: "convert.growth",
+        title: "ソースの膨張（最悪、倍）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(8.0),
+        noise: 0.01,
+        how: "生成したコード ÷ WASM。zstd、cJSON、SQLite、esbuild",
+        value: |r| ["zstd", "cjson", "sqlite", "esbuild"].iter().map(|n| get(r, &format!("convert.{n}.growth"))).try_fold(0f64, |a, b| Some(a.max(b?))),
+    },
+    Kpi {
+        id: "convert.allocations",
+        title: "変換器のメモリ確保（回／関数）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.5),
+        noise: 0.05,
+        how: "esbuildの変換中にヒープ確保を呼んだ回数 ÷ 関数の数",
+        value: |r| get(r, "convert.esbuild.allocations"),
+    },
+    Kpi {
+        id: "spec",
+        title: "公式specテストの合格率（%）",
+        kind: Kind::Planned,
+        limit: Limit::AtLeast(100.0),
+        noise: 0.0,
+        how: "手順2で測る",
+        value: |_| None,
+    },
+    Kpi {
+        id: "fuzz",
+        title: "wasmtimeとの差分ファジングの不一致",
+        kind: Kind::Planned,
+        limit: Limit::AtMost(0.0),
+        noise: 0.0,
+        how: "手順2で測る",
+        value: |_| None,
+    },
+    Kpi {
+        id: "strict",
+        title: "範囲外アクセスで必ず止まる",
+        kind: Kind::Planned,
+        limit: Limit::AtLeast(100.0),
+        noise: 0.0,
+        how: "手順2の厳密モードで測る",
+        value: |_| None,
+    },
+];
+
+impl Kpi {
+    pub fn value(&self, results: &Results) -> Option<f64> {
+        (self.value)(results)
+    }
+
+    fn met(&self, value: f64) -> bool {
+        match self.limit {
+            Limit::Below(l) => value < l,
+            Limit::AtMost(l) => value <= l,
+            Limit::AtLeast(l) => value >= l,
+        }
+    }
+
+    fn worse(&self, value: f64, before: f64) -> bool {
+        match self.limit {
+            Limit::AtLeast(_) => value < before * (1.0 - self.noise) - 1e-9,
+            _ => value > before * (1.0 + self.noise) + 1e-9,
+        }
+    }
+}
+
+pub fn number(value: f64) -> String {
+    if value == value.trunc() || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
+}
+
+pub struct Verdict {
+    pub markdown: String,
+    pub failures: Vec<String>,
+}
+
+/// Judges a run against the limits and against the previous commit's values.
+pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict {
+    let mut failures = vec![];
+    let mut out = String::from("| 種別 | KPI | 目標 | 前回 | 今回 | 判定 |\n|---|---|---|---|---|---|\n");
+    for kpi in &KPIS {
+        let limit = match kpi.limit {
+            Limit::Below(l) => format!("{}未満", number(l)),
+            Limit::AtMost(l) => format!("{}以下", number(l)),
+            Limit::AtLeast(l) => format!("{}以上", number(l)),
+        };
+        let kind = match kpi.kind {
+            Kind::Must => "**必須**",
+            Kind::Goal => "目標",
+            Kind::Record => "記録",
+            Kind::Planned => "予定",
+        };
+        let (value, before) = (kpi.value(results), before(kpi.id));
+        let worse = value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));
+        let state = match value {
+            None if kpi.kind == Kind::Must => "❌ 測れていない",
+            None => "— 未計測",
+            Some(_) if kpi.kind == Kind::Record => "—",
+            Some(v) if !kpi.met(v) && kpi.kind == Kind::Must => "❌ 必須条件に違反",
+            Some(_) if worse => "❌ 前回より悪化",
+            Some(v) if !kpi.met(v) => "⚠️ 未達",
+            Some(_) => "✅",
+        };
+        let show = |v: Option<f64>| v.map_or("—".into(), number);
+        if state.starts_with('❌') {
+            failures.push(format!("{}: {} ({state}, 目標 {limit}, 前回 {})", kpi.title, show(value), show(before)));
+        }
+        writeln!(out, "| {kind} | {} | {limit} | {} | {} | {state} |", kpi.title, show(before), show(value)).unwrap();
+    }
+    Verdict { markdown: out, failures }
+}
+
+pub fn definitions() -> String {
+    let mut out = String::from("| ID | KPI | 測り方 |\n|---|---|---|\n");
+    KPIS.iter().for_each(|k| writeln!(out, "| `{}` | {} | {} |", k.id, k.title, k.how).unwrap());
+    out
+}
+
+/// Raw numbers side by side, for reading a KPI's cause.
+pub fn details(results: &Results) -> String {
+    let mut out = String::from("| 処理 | 時間 ms（blood / go / 比） | ピークMB（blood / go / 比） | 百万命令（blood / go / 比） |\n|---|---|---|---|\n");
+    let rows = WORKLOADS.iter().map(|w| ("run", *w)).chain(CONVERTED.iter().map(|w| ("convert", *w))).chain([("whole", "zstd")]);
+    for (group, name) in rows {
+        write!(
+            out,
+            "| {}{name} |",
+            match group {
+                "run" => "実行 ",
+                "convert" => "変換 ",
+                _ => "変換＋ビルド ",
+            }
+        )
+        .unwrap();
+        for what in ["ms", "peak_mb", "minstr"] {
+            let side = |tool: &str| get(results, &format!("{group}.{tool}.{name}.{what}"));
+            match side("blood").zip(side("go")) {
+                Some((a, b)) => write!(out, " {a:.1} / {b:.1} / **{:.2}** |", a / b).unwrap(),
+                None => out += " — |",
+            }
+        }
+        out.push('\n');
+    }
+    out
+}

@@ -1,0 +1,161 @@
+//! Pinned outside tools and sample modules, all kept in `.tools` inside the project.
+//! Only `cargo harness setup` uses the network, and every download is checked against its SHA-256.
+
+use crate::{Result, fail};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const BLOOD: &str = "0.0.26";
+const WASM2GO: &str = "v0.9.1";
+
+/// Sample modules for the converter: name, npm tarball, its SHA-256, path inside.
+const SAMPLES: [(&str, &str, &str, &str); 2] = [
+    (
+        "esbuild",
+        "https://registry.npmjs.org/esbuild-wasm/-/esbuild-wasm-0.28.2.tgz",
+        "61594de12ce998652be2aa0ab72dda54bfa49407fb37ee3464468a2aac306baa",
+        "package/esbuild.wasm",
+    ),
+    (
+        "sqlite",
+        "https://registry.npmjs.org/sql.js/-/sql.js-1.17.0.tgz",
+        "0764479cba502816fe07510a9499a941899fe3bd71c51ccf56bb8a7afdc293bc",
+        "package/dist/sql-wasm-debug.wasm",
+    ),
+];
+
+pub struct Tools {
+    pub root: PathBuf,
+    pub dir: PathBuf,
+}
+
+impl Tools {
+    pub fn new() -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        Tools { dir: root.join(".tools"), root }
+    }
+
+    pub fn wasm2blood(&self) -> PathBuf {
+        self.root.join("target/release/wasm2blood")
+    }
+
+    pub fn wasm2go(&self) -> PathBuf {
+        self.dir.join("bin/wasm2go")
+    }
+
+    pub fn fixture(&self, name: &str) -> PathBuf {
+        self.root.join("tests/fixtures").join(name)
+    }
+
+    pub fn sample(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("samples/{name}.wasm"))
+    }
+
+    /// The Blood compiler, with its cache kept out of the user's home directory.
+    pub fn blood(&self) -> Command {
+        let mut command = Command::new(self.dir.join("blood").join("blood"));
+        command.env("HOME", self.dir.join("home"));
+        command
+    }
+
+    /// Go, with everything it downloads or caches kept in `.tools`.
+    pub fn go(&self) -> Command {
+        let mut command = Command::new("go");
+        command
+            .env("GOPATH", self.dir.join("go"))
+            .env("GOCACHE", self.dir.join("go-cache"))
+            .env("GOBIN", self.dir.join("bin"))
+            .env("GOFLAGS", "-modcacherw")
+            .env("GOTOOLCHAIN", "local");
+        command
+    }
+
+    /// A script that runs the pinned compiler, for `cargo test`, which takes a path.
+    pub fn blood_script(&self) -> PathBuf {
+        self.dir.join("bin/blood")
+    }
+
+    pub fn require(&self) -> Result<()> {
+        for path in [self.blood_script(), self.wasm2go(), self.sample("esbuild"), self.sample("sqlite")] {
+            if !path.exists() {
+                return fail(format!("{} is missing. Run `cargo harness setup` first.", path.display()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn setup(&self) -> Result<()> {
+        fs::create_dir_all(self.dir.join("bin"))?;
+        fs::create_dir_all(self.dir.join("samples"))?;
+        fs::create_dir_all(self.dir.join("home"))?;
+        if !self.blood_script().exists() {
+            let (platform, sha) = match (std::env::consts::OS, std::env::consts::ARCH) {
+                ("macos", "aarch64") => ("macos-arm64", "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"),
+                ("linux", "aarch64") => ("linux-arm64", "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"),
+                ("linux", "x86_64") => ("linux-x86_64", "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"),
+                (os, arch) => return fail(format!("Blood {BLOOD} has no build for {os} {arch}")),
+            };
+            let url = format!("https://github.com/anomalyco/blood/releases/download/v{BLOOD}/blood-{BLOOD}-{platform}.tar.gz");
+            let archive = self.download(&url, sha)?;
+            let unpacked = self.dir.join("unpack");
+            fs::create_dir_all(&unpacked)?;
+            run(Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(&unpacked))?;
+            // The archive may or may not have a top-level directory.
+            let inner = fs::read_dir(&unpacked)?.filter_map(|e| Some(e.ok()?.path())).find(|p| p.join("blood").is_file());
+            fs::rename(inner.unwrap_or(unpacked), self.dir.join("blood"))?;
+            fs::remove_file(archive)?;
+            let script = format!("#!/bin/sh\nHOME='{}' exec '{}' \"$@\"\n", self.dir.join("home").display(), self.dir.join("blood/blood").display());
+            fs::write(self.blood_script(), script)?;
+            run(Command::new("chmod").arg("+x").arg(self.blood_script()))?;
+        }
+        println!("{}", output(self.blood().arg("--version"))?.trim());
+        for (name, url, sha, inside) in SAMPLES {
+            if !self.sample(name).exists() {
+                let archive = self.download(url, sha)?;
+                let wasm = Command::new("tar").arg("xzOf").arg(&archive).arg(inside).output()?;
+                if !wasm.status.success() {
+                    return fail(format!("{inside} is not in {url}"));
+                }
+                fs::write(self.sample(name), wasm.stdout)?;
+                fs::remove_file(archive)?;
+            }
+        }
+        if !self.wasm2go().exists() {
+            println!("building wasm2go {WASM2GO}");
+            run(self.go().args(["install", &format!("github.com/goccy/wasm2go/cmd/wasm2go@{WASM2GO}")]))?;
+        }
+        println!("ready: {}", self.dir.display());
+        Ok(())
+    }
+
+    fn download(&self, url: &str, sha: &str) -> Result<PathBuf> {
+        println!("downloading {url}");
+        let path = self.dir.join("download");
+        run(Command::new("curl").args(["-fsSL", "--retry", "2", "-o"]).arg(&path).arg(url))?;
+        let actual: String = Sha256::digest(fs::read(&path)?).iter().map(|b| format!("{b:02x}")).collect();
+        if actual != sha {
+            fs::remove_file(&path)?;
+            return fail(format!("{url}: expected SHA-256 {sha}, got {actual}"));
+        }
+        Ok(path)
+    }
+}
+
+/// Runs a command and shows what it printed only if it fails.
+pub fn output(command: &mut Command) -> Result<String> {
+    let shown = format!("{:?}", command.get_program());
+    let result = command.output().map_err(|e| format!("{shown}: {e}"))?;
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    if !result.status.success() {
+        return fail(format!("{shown} failed ({})\n{text}{}", result.status, String::from_utf8_lossy(&result.stderr)));
+    }
+    Ok(text)
+}
+
+pub fn run(command: &mut Command) -> Result<()> {
+    output(command).map(drop)
+}

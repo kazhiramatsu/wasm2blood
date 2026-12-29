@@ -1,0 +1,19 @@
+[workspace]
+members = ["harness"]
+default-members = ["."]
+
+[package]
+name = "wasm2blood"
+version = "0.1.0"
+edition = "2024"
+description = "Translate WebAssembly modules into Blood source packages"
+
+[dependencies]
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "simd"] }
+mimalloc = { version = "0.1", default-features = false }
+
+[profile.release]
+panic = "abort"
+
+[dev-dependencies]
+wat = "1"

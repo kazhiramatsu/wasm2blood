@@ -1,0 +1,247 @@
+//! Translates real C libraries, builds them with Blood as a dependency of a small program, and compares the
+//! program's output with values computed by independent implementations (see `fixtures/README.md`).
+//!
+//! Needs Blood 0.0.26: on `PATH`, or named by the `BLOOD` environment variable.
+
+use std::{fs, path::Path, process::Command};
+
+struct Library {
+    fixture: &'static str,
+    args: &'static [&'static str],
+}
+
+const fn library(fixture: &'static str) -> Library {
+    Library { fixture, args: &[] }
+}
+
+fn output(command: &mut Command) -> String {
+    let shown = format!("{command:?}");
+    let result = command.output().unwrap_or_else(|e| panic!("{shown}: {e}\nInstall Blood 0.0.26 or set BLOOD to its path."));
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    assert!(result.status.success(), "{shown} failed\n{text}{}", String::from_utf8_lossy(&result.stderr));
+    text
+}
+
+/// Runs `body` as the main function of a program that depends on every library, each named after its fixture.
+fn run(test: &str, libraries: &[Library], body: &str) -> String {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&dir);
+    let app = dir.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let (mut members, mut deps) = (String::new(), String::new());
+    for library in libraries {
+        let name = library.fixture;
+        output(Command::new(env!("CARGO_BIN_EXE_wasm2blood")).arg(fixtures.join(name).with_extension("wasm")).arg("-o").arg(dir.join(name)).args(library.args));
+        members += &format!("\"{name}\", ");
+        deps += &format!("Dep {{ name: \"{name}\", source: .Path {{ path: \"../{name}\" }}, caps: [] }}, ");
+    }
+    fs::write(dir.join("workspace.blood"), format!("Workspace {{\n    members: [{members}\"app\"]\n}}\n")).unwrap();
+    fs::write(app.join("package.blood"), format!("Package {{\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [{deps}]\n}}\n"))
+        .unwrap();
+    let helpers = "
+priv fn hex(bytes: [u8]) -> u64 {
+  let h: u64 = 0u64
+  for i in 0u64..8u64 { if i < bytes.len() { h = h << 8u64 | bytes[i].to_u64() } }
+  h
+}
+@overflow(wrap)
+priv fn fnv(bytes: [u8]) -> u64 {
+  let h: u64 = 14695981039346656037u64
+  for i in 0u64..bytes.len() { h = (h ^ bytes[i].to_u64()) * 1099511628211u64 }
+  h
+}
+priv fn pattern() -> Vec<u8> {
+  let v: Vec<u8> = std.Vec.zeroed_u8(16384u64)
+  for i in 0u64..16384u64 { v[i] = ((i * 7u64 + 3u64) & 255u64).to_u8() }
+  v
+}
+";
+    let main = format!("namespace app\n{helpers}\npub fn main() needs {{ std.sys.Stdio, std.sys.Fs }} fails {{ std.sys.IoError }} {{\n{body}}}\n");
+    fs::write(app.join("main.blood"), main.replace("FIXTURES", fixtures.to_str().unwrap())).unwrap();
+    let blood = std::env::var("BLOOD").unwrap_or("blood".into());
+    output(Command::new(blood).current_dir(&app).args(["build", "app.main", "-o", "app"]));
+    output(&mut Command::new(app.join("app")))
+}
+
+/// Hashes "abc", then 128 KiB of a pattern in 16 KiB updates. Prints the first eight digest bytes of each.
+fn hash(name: &str, init: &str, last: &str) -> String {
+    format!(
+        "
+  let i: hash_{name}.Instance = hash_{name}.new()
+  let p: i32 = hash_{name}.Hash_GetBuffer(mut i)
+  hash_{name}.Hash_Init(mut i{init})
+  hash_{name}.write_bytes(mut i, p, b\"abc\")
+  hash_{name}.Hash_Update(mut i, 3i32)
+  hash_{name}.Hash_Final(mut i{last})
+  let small: u64 = hex(hash_{name}.read_bytes(i, p, 8i32))
+  hash_{name}.Hash_Init(mut i{init})
+  for _k in 0u64..8u64 {{
+    hash_{name}.write_bytes(mut i, p, pattern())
+    hash_{name}.Hash_Update(mut i, 16384i32)
+  }}
+  hash_{name}.Hash_Final(mut i{last})
+  std.sys.Stdio.write_out(\"${{small}} ${{hex(hash_{name}.read_bytes(i, p, 8i32))}}\\n\")?
+"
+    )
+}
+
+fn expect_hash(name: &'static str, fixture: &'static str, init: &str, last: &str, small: u64, large: u64) {
+    assert_eq!(run(fixture, &[library(fixture)], &hash(name, init, last)), format!("{small} {large}\n"));
+}
+
+#[test]
+fn sha256() {
+    expect_hash("sha256", "hash_sha256", ", 256i32", "", 0xba7816bf8f01cfea, 0x9da12ab2cd07bf79);
+}
+
+#[test]
+fn md5() {
+    expect_hash("md5", "hash_md5", "", "", 0x900150983cd24fb0, 0x32bf21a5ac18f917);
+}
+
+#[test]
+fn blake3() {
+    expect_hash("blake3", "hash_blake3", ", 0i32", ", 32i32", 0x6437b3ac38465133, 0x3be81e118bfa0b3a);
+}
+
+#[test]
+fn crc32() {
+    // The digest has four bytes; the rest of the buffer still holds input.
+    let body = hash("crc32", ", (-306674912i32)", "").replace("p, 8i32)", "p, 4i32)");
+    assert_eq!(run("hash_crc32", &[library("hash_crc32")], &body), format!("{} {}\n", 0x352441c2, 0x25f70869));
+}
+
+#[test]
+fn xxhash64() {
+    // The seed is read from the buffer.
+    let body = hash("xxhash64", "", "").replace(
+        "  hash_xxhash64.Hash_Init",
+        "  hash_xxhash64.write_bytes(mut i, p, b\"\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\")\n  hash_xxhash64.Hash_Init",
+    );
+    assert_eq!(run("hash_xxhash64", &[library("hash_xxhash64")], &body), format!("{} {}\n", 0x44bc2cf5ad770999u64, 0x92613613fc489f44u64));
+}
+
+#[test]
+fn zstd_decompresses() {
+    let text = run(
+        "zstd",
+        &[library("zstd")],
+        "
+  let src: Vec<u8> = std.sys.Fs.read(\"FIXTURES/words.zst\")?
+  let i: zstd.Instance = zstd.new()
+  for _k in 0u64..3u64 {
+    let a: i32 = zstd.malloc(mut i, src.len().to_i32())
+    zstd.write_bytes(mut i, a, src)
+    let b: i32 = zstd.malloc(mut i, 400000i32)
+    let n: i32 = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    std.sys.Stdio.write_out(\"${n} ${fnv(zstd.read_bytes(i, b, n))}\\n\")?
+    zstd.free(mut i, b)
+    zstd.free(mut i, a)
+  }
+",
+    );
+    assert_eq!(text, "394954 12829312558434908914\n".repeat(3));
+}
+
+/// The module starts with 16 MiB, so a 20 MB buffer makes it grow and call `emscripten_notify_memory_growth`.
+#[test]
+fn zstd_works_after_memory_grows() {
+    let text = run(
+        "zstd_grow",
+        &[library("zstd")],
+        "
+  let src: Vec<u8> = std.sys.Fs.read(\"FIXTURES/words.zst\")?
+  let i: zstd.Instance = zstd.new()
+  let before: i32 = zstd.memory_pages(i)
+  let a: i32 = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b: i32 = zstd.malloc(mut i, 20000000i32)
+  let n: i32 = zstd.ZSTD_decompress(mut i, b, 20000000i32, a, src.len().to_i32())
+  std.sys.Stdio.write_out(\"${n} ${fnv(zstd.read_bytes(i, b, n))} ${zstd.memory_pages(i) > before}\")?
+",
+    );
+    assert_eq!(text, "394954 12829312558434908914 true");
+}
+
+/// Parses a document, walks it, prints it back and frees it, `rounds` times. Returns the results and the memory size.
+fn cjson(test: &str, args: &'static [&'static str], rounds: u32, before: &str, after: &str) -> (String, u32) {
+    let body = "
+  let src: Vec<u8> = std.sys.Fs.read(\"FIXTURES/records.json\")?
+  let i: cjson.Instance = cjson.new()
+  let s: i32 = cjson.buf_(mut i, src.len().to_i32())
+  cjson.write_bytes(mut i, s, src)
+  let sum: u32 = 0u32
+  let printed: u32 = 0u32
+  BEFORE
+  for _k in 0u64..ROUNDSu64 {
+    let r: i32 = cjson.parse(mut i, s, src.len().to_i32())
+    sum = cjson.sum(mut i, r).to_u32()
+    printed = cjson.print(mut i, r).to_u32()
+    cjson.del(mut i, r)
+    AFTER
+  }
+  std.sys.Stdio.write_out(\"${sum} ${printed} ${cjson.memory_pages(i)}\")?
+";
+    let body = body.replace("BEFORE", before).replace("AFTER", after).replace("ROUNDS", &rounds.to_string());
+    let text = run(test, &[Library { fixture: "cjson", args }], &body);
+    let (result, pages) = text.rsplit_once(' ').unwrap();
+    (result.to_string(), pages.parse().unwrap())
+}
+
+const CJSON: &str = "1805876950 1961072208";
+
+#[test]
+fn cjson_with_the_reclaiming_arena() {
+    let (result, few) = cjson("cjson_auto_5", &[], 5, "", "");
+    assert_eq!(result, CJSON);
+    let (result, many) = cjson("cjson_auto_300", &[], 300, "", "");
+    assert_eq!(result, CJSON);
+    assert_eq!(few, many, "memory grows with every round");
+}
+
+#[test]
+fn cjson_with_its_own_malloc() {
+    assert_eq!(cjson("cjson_original", &["--keep-malloc"], 5, "", "").0, CJSON);
+}
+
+#[test]
+fn cjson_fast_needs_resets() {
+    let (result, pages) = cjson("cjson_fast", &["--fast"], 300, "let mark: i32 = cjson.arena_mark(i)", "cjson.arena_reset(mut i, mark)");
+    assert_eq!(result, CJSON);
+    assert!(pages < 40, "a reset does not give memory back: {pages} pages");
+    let (result, pages) = cjson("cjson_fast_no_reset", &["--fast"], 40, "", "");
+    assert_eq!(result, CJSON);
+    assert!(pages > 200, "free should do nothing with --fast: {pages} pages");
+}
+
+#[test]
+fn heap_keeps_contents_and_reuses_memory() {
+    let text = run(
+        "heap",
+        &[library("heap_stress")],
+        "
+  let i: heap_stress.Instance = heap_stress.new()
+  let a: i32 = heap_stress.stress(mut i, 400000i32, 1i32)
+  std.sys.Stdio.write_out(\"random ${a} ${heap_stress.memory_pages(i)}\\n\")?
+  let j: heap_stress.Instance = heap_stress.new()
+  let b: i32 = heap_stress.pin(mut j)
+  std.sys.Stdio.write_out(\"pinned ${b} ${heap_stress.memory_pages(j)}\\n\")?
+  let k: heap_stress.Instance = heap_stress.new()
+  let c: i32 = heap_stress.phase(mut k)
+  std.sys.Stdio.write_out(\"sizes ${c} ${heap_stress.memory_pages(k)}\\n\")?
+  let l: heap_stress.Instance = heap_stress.new()
+  let d: i32 = heap_stress.grow_buffers(mut l, 5i32)
+  let early: i32 = heap_stress.memory_pages(l)
+  let e: i32 = heap_stress.grow_buffers(mut l, 300i32)
+  std.sys.Stdio.write_out(\"growing ${d + e} ${heap_stress.memory_pages(l)} ${early}\\n\")?
+",
+    );
+    // Errors found by the program itself, then a page limit: a leak would need thousands.
+    for (line, (name, limit)) in text.lines().zip([("random", 600), ("pinned", 350), ("sizes", 520), ("growing", 300)]) {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words[..2], [name, "0"], "{text}");
+        assert!(words[2].parse::<u32>().unwrap() < limit, "{text}");
+    }
+    assert_eq!(text.lines().count(), 4);
+}

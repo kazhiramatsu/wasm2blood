@@ -1,0 +1,173 @@
+//! Checks on the translator that do not need a Blood compiler.
+
+use std::collections::BTreeMap;
+use wasm2blood::{Allocator, Error, Options, Report, malloc::Family, translate};
+
+fn options() -> Options {
+    Options { name: "x".into(), allocator: Allocator::Auto, family: None, threads: 1, allow_unsupported: false }
+}
+
+fn run(wasm: &[u8], options: &Options) -> Result<(Report, BTreeMap<String, String>), Error> {
+    let mut files = BTreeMap::new();
+    let report = translate(wasm, options, &mut |name, text| {
+        files.insert(name.to_string(), text.to_string());
+        Ok(())
+    })?;
+    Ok((report, files))
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/fixtures/{name}.wasm", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn code(wat: &str) -> String {
+    run(&wat::parse_str(wat).unwrap(), &options()).unwrap().1.remove("code_0.blood").unwrap()
+}
+
+#[test]
+fn output_does_not_depend_on_threads() {
+    let wasm = fixture("zstd");
+    let one = run(&wasm, &options()).unwrap().1;
+    for threads in [2, 7] {
+        assert!(run(&wasm, &Options { threads, ..options() }).unwrap().1 == one, "{threads} threads");
+    }
+}
+
+#[test]
+fn source_stays_below_ten_times_the_module() {
+    for name in ["zstd", "cjson", "hash_blake3", "hash_sha256"] {
+        let wasm = fixture(name);
+        let files = run(&wasm, &options()).unwrap().1;
+        let code: usize = files.iter().filter(|f| f.0.starts_with("code_")).map(|f| f.1.len()).sum();
+        assert!(code < wasm.len() * 10, "{name}: {code} bytes from {}", wasm.len());
+    }
+}
+
+#[test]
+fn damaged_modules_are_errors() {
+    let wasm = fixture("cjson");
+    for cut in (0..wasm.len()).step_by(211) {
+        assert!(run(&wasm[..cut], &options()).is_err() || cut <= 8, "cut at {cut}");
+    }
+    // Any outcome but a panic is fine for flipped bytes: many still give a valid module.
+    for at in (8..wasm.len()).step_by(37) {
+        let mut damaged = wasm.clone();
+        damaged[at] ^= 0x55;
+        let _ = run(&damaged, &options());
+    }
+}
+
+#[test]
+fn forward_jumps_become_ifs() {
+    let code = code(
+        r#"(module (func (export "f") (param i32) (result i32)
+            (block $out (br_if $out (local.get 0)) (local.set 0 (i32.const 7)))
+            (local.get 0)))"#,
+    );
+    assert!(code.contains("if v0 == 0i32 {") && !code.contains("while") && !code.contains("br"), "{code}");
+}
+
+#[test]
+fn jumps_across_loops_use_the_flag() {
+    let code = code(
+        r#"(module (func (export "f") (param i32)
+            (block $out (loop $again
+                (br_if $out (i32.eqz (local.get 0)))
+                (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+                (br $again)))))"#,
+    );
+    assert!(code.contains("let br: i32 = 0i32") && code.contains("continue"), "{code}");
+}
+
+#[test]
+fn pending_reads_are_saved_before_writes() {
+    let code = code(
+        r#"(module (memory 1) (func (export "f") (param i32) (result i32)
+            (i32.load (local.get 0))
+            (i32.store (local.get 0) (i32.const 5))
+            (local.get 0)
+            (local.set 0 (i32.const 9))
+            (i32.add)))"#,
+    );
+    let order = ["s0i32 = ld32(m, v0, 0u64)", "st32(mut m, v0, 0u64, 5i32)", "s1i32 = v0", "v0 = 9i32", "(s0i32 + s1i32)"];
+    let found: Vec<_> = order.iter().map(|line| code.find(line).unwrap_or_else(|| panic!("no {line} in\n{code}"))).collect();
+    assert!(found.is_sorted(), "{code}");
+}
+
+#[test]
+fn unsupported_functions_are_named() {
+    let wasm = wat::parse_str(r#"(module (func (export "bad") (result v128) (v128.const i32x4 0 0 0 0)) (func (export "good")))"#).unwrap();
+    let error = run(&wasm, &options()).err().unwrap().to_string();
+    assert!(error.contains("1 function(s)") && error.contains("bad"), "{error}");
+    let (report, _) = run(&wasm, &Options { allow_unsupported: true, ..options() }).unwrap();
+    assert_eq!(report.unsupported.len(), 1);
+}
+
+#[test]
+fn different_imports_never_share_a_host_function() {
+    let wasm = wat::parse_str(
+        r#"(module
+            (import "a_b" "c" (func $x)) (import "a" "b_c" (func $y)) (import "a_b" "c" (func $z)) (import "a_b" "c" (func $w (param i32)))
+            (func (export "f") (call $x) (call $y) (call $z) (call $w (i32.const 1))))"#,
+    )
+    .unwrap();
+    let files = run(&wasm, &options()).unwrap().1;
+    let stubs = &files["imports.blood"];
+    // $x and $z are the same import; $y differs in its name and $w in its type.
+    assert_eq!(stubs.matches("priv fn import_").count(), 3, "{stubs}");
+    let calls: Vec<&str> = files["lib.blood"].lines().filter_map(|l| l.split_once("{ import_")?.1.split_once('(')).map(|c| c.0).collect();
+    assert_eq!(calls, ["a_b_c", "a_b_c_1", "a_b_c", "a_b_c_3"]);
+}
+
+// ---- malloc ----
+
+/// `$inner` stands for the state an allocator keeps; `extra` is the rest of the program.
+fn allocator_module(extra: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module (memory 1)
+            (func $inner (result i32) (i32.load (i32.const 16)))
+            (func $malloc (param i32) (result i32) (call $inner))
+            (func $free (param i32) (drop (call $inner)))
+            (func (export "work") (result i32) (call $malloc (i32.const 8)))
+            (func (export "release") (param i32) (call $free (local.get 0)))
+            {extra})"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn malloc_is_replaced_when_nothing_else_uses_it() {
+    let (report, files) = run(&allocator_module(""), &options()).unwrap();
+    assert_eq!(report.allocator, Allocator::Auto);
+    assert_eq!(report.dead, 1, "the original allocator should be dropped");
+    assert!(files["code_0.blood"].contains("heap_malloc(") && files["code_0.blood"].contains("heap_free("));
+}
+
+#[test]
+fn a_shared_allocator_is_left_alone() {
+    // For example aligned_alloc, which hands out blocks that the new free would not understand.
+    let wasm = allocator_module(r#"(func $aligned_alloc (export "aligned_alloc") (param i32 i32) (result i32) (call $inner))"#);
+    let (report, _) = run(&wasm, &options()).unwrap();
+    assert_eq!(report.allocator, Allocator::Original);
+    assert!(report.allocator_note.contains("inner"), "{}", report.allocator_note);
+    let error = run(&wasm, &Options { allocator: Allocator::Fast, ..options() }).err().unwrap().to_string();
+    assert!(error.contains("--fast") && error.contains("inner"), "{error}");
+}
+
+#[test]
+fn a_module_without_names_keeps_its_allocator() {
+    let wasm = fixture("zstd");
+    assert_eq!(run(&wasm, &options()).unwrap().0.allocator, Allocator::Original);
+    assert!(run(&wasm, &Options { allocator: Allocator::Fast, ..options() }).is_err());
+}
+
+#[test]
+fn given_functions_are_checked() {
+    let wasm = allocator_module("");
+    let with = |text| run(&wasm, &Options { family: Family::parse(text), ..options() });
+    assert_eq!(with("malloc=1,free=2").unwrap().0.allocator, Allocator::Auto);
+    for wrong in ["malloc=2,free=1", "malloc=1", "malloc=1,free=99"] {
+        assert!(with(wrong).is_err(), "{wrong}");
+    }
+    assert!(Family::parse("malloc").is_none() && Family::parse("alloc=1").is_none());
+}

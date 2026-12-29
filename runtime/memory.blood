@@ -1,0 +1,225 @@
+// Linear memory. RESERVED covers every 32-bit address plus a 64 KiB offset, and pages are only backed by
+// physical memory once touched. Comparing the length against the constant lets the compiler prove most
+// accesses in bounds, which removes about two thirds of the checks.
+priv const RESERVED: u64 = 4295032832u64
+
+@inline(always) @overflow(wrap)
+priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u64_le(m, address.to_u32().to_u64() + offset).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ldf32(m: [u8], address: i32, offset: u64) -> f32 {
+  if m.len() != RESERVED { assert false }
+  std.f32.from_bits(std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset))
+}
+@inline(always) @overflow(wrap)
+priv fn ldf64(m: [u8], address: i32, offset: u64) -> f64 {
+  if m.len() != RESERVED { assert false }
+  std.f64.from_bits(std.bytes.load_u64_le(m, address.to_u32().to_u64() + offset))
+}
+@inline(always) @overflow(wrap)
+priv fn ld8s(m: [u8], address: i32, offset: u64) -> i32 {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset].to_i8().to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset].to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16s(m: [u8], address: i32, offset: u64) -> i32 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i16().to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16u(m: [u8], address: i32, offset: u64) -> i32 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i32()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8s64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset].to_i8().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld8u64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset].to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16s64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i16().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld16u64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld32s64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i32().to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn ld32u64(m: [u8], address: i32, offset: u64) -> i64 {
+  if m.len() != RESERVED { assert false }
+  std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i64()
+}
+@inline(always) @overflow(wrap)
+priv fn st32(mut m: [u8], address: i32, offset: u64, value: i32) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u32())
+}
+@inline(always) @overflow(wrap)
+priv fn st64(mut m: [u8], address: i32, offset: u64, value: i64) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u64_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u64())
+}
+@inline(always) @overflow(wrap)
+priv fn stf32(mut m: [u8], address: i32, offset: u64, value: f32) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_bits())
+}
+@inline(always) @overflow(wrap)
+priv fn stf64(mut m: [u8], address: i32, offset: u64, value: f64) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u64_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_bits())
+}
+@inline(always) @overflow(wrap)
+priv fn st8(mut m: [u8], address: i32, offset: u64, value: i32) {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset] = value.to_u8()
+}
+@inline(always) @overflow(wrap)
+priv fn st16(mut m: [u8], address: i32, offset: u64, value: i32) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u16_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u16())
+}
+@inline(always) @overflow(wrap)
+priv fn st8w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  if m.len() != RESERVED { assert false }
+  m[address.to_u32().to_u64() + offset] = value.to_u8()
+}
+@inline(always) @overflow(wrap)
+priv fn st16w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u16_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u16())
+}
+@inline(always) @overflow(wrap)
+priv fn st32w(mut m: [u8], address: i32, offset: u64, value: i64) {
+  if m.len() != RESERVED { assert false }
+  std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u32())
+}
+
+priv fn grow(mut g: G, pages: i32) -> i32 {
+  let old: i32 = g.pages
+  if pages.to_u32().to_u64() + old.to_u32().to_u64() > g.max_pages.to_u32().to_u64() { return -1 }
+  g.pages = old + pages
+  old
+}
+
+// Word-sized steps: std.slice.copy_within moves one element at a time.
+@inline(never) @overflow(wrap)
+priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) {
+  let a: u64 = d.to_u32().to_u64()
+  let b: u64 = s.to_u32().to_u64()
+  let c: u64 = n.to_u32().to_u64()
+  assert a + c <= m.len() && b + c <= m.len()
+  if a <= b || a >= b + c {
+    let i: u64 = 0
+    while i + 16u64 <= c {
+      let x: u64 = std.bytes.load_u64_le(m, b + i)
+      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
+      std.bytes.store_u64_le_slice(mut m, a + i, x)
+      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
+      i = i + 16u64
+    }
+    if i + 8u64 <= c { std.bytes.store_u64_le_slice(mut m, a + i, std.bytes.load_u64_le(m, b + i)); i = i + 8u64 }
+    while i < c { m[a + i] = m[b + i]; i = i + 1u64 }
+  } else {
+    let i: u64 = c
+    while i >= 16u64 {
+      i = i - 16u64
+      let x: u64 = std.bytes.load_u64_le(m, b + i)
+      let y: u64 = std.bytes.load_u64_le(m, b + i + 8u64)
+      std.bytes.store_u64_le_slice(mut m, a + i, x)
+      std.bytes.store_u64_le_slice(mut m, a + i + 8u64, y)
+    }
+    while i > 0u64 { i = i - 1u64; m[a + i] = m[b + i] }
+  }
+}
+@inline(always) @overflow(wrap)
+priv fn copy16(mut m: [u8], d: i32, s: i32) {
+  let b: u64 = s.to_u32().to_u64()
+  let a: u64 = d.to_u32().to_u64()
+  let x: u64 = std.bytes.load_u64_le(m, b)
+  let y: u64 = std.bytes.load_u64_le(m, b + 8u64)
+  std.bytes.store_u64_le_slice(mut m, a, x)
+  std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
+}
+priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) {
+  let a: u64 = d.to_u32().to_u64()
+  std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
+}
+
+// Trapping float-to-int conversions. The bounds are the nearest values outside the target range.
+priv fn i32_trunc_f32_s(x: f32) -> i32 {
+  assert x > (-2147483904.0f32) && x < 2147483648.0f32
+  x.to_i32()
+}
+priv fn i32_trunc_f32_u(x: f32) -> i32 {
+  assert x > (-1.0f32) && x < 4294967296.0f32
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f32_s(x: f32) -> i64 {
+  assert x > (-9223373136366403584.0f32) && x < 9223372036854775808.0f32
+  x.to_i64()
+}
+priv fn i64_trunc_f32_u(x: f32) -> i64 {
+  assert x > (-1.0f32) && x < 18446744073709551616.0f32
+  x.to_u64().to_i64()
+}
+priv fn i32_trunc_f64_s(x: f64) -> i32 {
+  assert x > (-2147483649.0f64) && x < 2147483648.0f64
+  x.to_i32()
+}
+priv fn i32_trunc_f64_u(x: f64) -> i32 {
+  assert x > (-1.0f64) && x < 4294967296.0f64
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f64_s(x: f64) -> i64 {
+  assert x > (-9223372036854777856.0f64) && x < 9223372036854775808.0f64
+  x.to_i64()
+}
+priv fn i64_trunc_f64_u(x: f64) -> i64 {
+  assert x > (-1.0f64) && x < 18446744073709551616.0f64
+  x.to_u64().to_i64()
+}
+
+// Data segments are stored as printable ASCII, six bits per byte: literals full of \x escapes compile
+// about 25 times slower. Digit d is the character 40 + d, except that a backslash is written as a tilde.
+@inline(always)
+priv fn digit(c: u8) -> u32 { if c == 126u8 { 52u32 } else { c.to_u32() - 40u32 } }
+
+@overflow(wrap)
+priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
+  let at: u64 = start
+  let end: u64 = start + len
+  let i: u64 = 0u64
+  while at < end {
+    let w: u32 = digit(text[i]) | digit(text[i + 1u64]) << 6u32 | digit(text[i + 2u64]) << 12u32 | digit(text[i + 3u64]) << 18u32
+    m[at] = w.to_u8()
+    if at + 1u64 < end { m[at + 1u64] = (w >> 8u32).to_u8() }
+    if at + 2u64 < end { m[at + 2u64] = (w >> 16u32).to_u8() }
+    at = at + 3u64
+    i = i + 4u64
+  }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Checks wasm2blood and measures its KPIs against wasm2go"
+
+[dependencies]
+wasm2blood = { path = ".." }
+libc = "0.2"
+sha2 = "0.10"
+zstd = { version = "0.13", default-features = false }

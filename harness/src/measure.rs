@@ -1,0 +1,222 @@
+//! Runs everything and collects raw numbers under stable names. What they mean is decided in `kpi.rs`.
+
+use crate::{
+    Result, allocations, fail,
+    process::{self, Usage},
+    programs::Programs,
+    tools::{Tools, output},
+};
+use std::{collections::BTreeMap, fs, process::Command};
+
+pub type Results = BTreeMap<String, f64>;
+
+pub const WORKLOADS: [&str; 7] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small"];
+const VARIANTS: [&str; 4] = ["json.fast", "json_small.fast", "json.own", "json_small.own"];
+const HEAPS: [&str; 6] = ["random", "random.own", "pinned", "pinned.own", "sizes", "sizes.own"];
+/// Modules both converters can handle.
+pub const CONVERTED: [&str; 3] = ["zstd", "cjson", "sqlite"];
+/// Repetitions inside one process. The first run of one repetition is subtracted when counting instructions.
+const REPEAT: u32 = 4;
+
+/// Keeps the smallest value: noise only ever adds.
+fn least(results: &mut Results, key: String, value: f64) {
+    results.entry(key).and_modify(|v| *v = v.min(value)).or_insert(value);
+}
+
+pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
+    let mut results = Results::new();
+    let programs = Programs::new(tools);
+    // Done by child processes: on Linux, a process starts with the peak memory of the one that launched it, so this
+    // one has to stay smaller than anything it measures.
+    let this = std::env::current_exe()?;
+    output(Command::new(&this).arg("build-programs"))?;
+    for line in output(Command::new(&this).arg("converter-facts"))?.lines() {
+        let (key, value) = line.split_once('\t').ok_or("converter-facts: unexpected output")?;
+        results.insert(key.into(), value.parse()?);
+    }
+    converter(tools, rounds, &mut results)?;
+    for round in 0..rounds {
+        eprintln!("round {} of {rounds}", round + 1);
+        let mut checks = BTreeMap::new();
+        for workload in WORKLOADS {
+            for (engine, command) in [("blood", programs.blood()), ("go", programs.go())] {
+                run(engine, command, workload, &mut checks, &mut results)?;
+            }
+        }
+        for variant in VARIANTS {
+            run("blood", programs.blood(), variant, &mut checks, &mut results)?;
+        }
+    }
+    heap(&programs, &mut results)?;
+    whole_build(tools, &programs, &mut results)?;
+    Ok(results)
+}
+
+/// Runs a workload and checks that every engine and variant computed the same answer.
+fn run(engine: &str, mut command: Command, workload: &str, checks: &mut BTreeMap<String, String>, results: &mut Results) -> Result<()> {
+    let program = command.get_program().to_owned();
+    let dir = command.get_current_dir().unwrap().to_owned();
+    let once = process::measure(Command::new(program).current_dir(dir).args([workload, "1"]))?;
+    let many = process::measure(command.args([workload, &REPEAT.to_string()]))?;
+    let (ns, check, _) = parse(&many)?;
+    let base = workload.split('.').next().unwrap();
+    let expected = checks.entry(base.into()).or_insert_with(|| check.clone());
+    let wrong = f64::from(*expected != check || check == "0"); // Zero means that nothing was computed.
+    *results.entry("mismatches".into()).or_default() += wrong;
+    if wrong > 0.0 {
+        eprintln!("MISMATCH {engine} {workload}: {check}, expected {expected}");
+    }
+    let key = |what: &str| format!("run.{engine}.{workload}.{what}");
+    least(results, key("ms"), ns / 1e6);
+    least(results, key("peak_mb"), many.peak_bytes / 1e6);
+    if let (Some(many), Some(once)) = (many.instructions, once.instructions) {
+        least(results, key("minstr"), (many - once) / f64::from(REPEAT - 1) / 1e6);
+    }
+    Ok(())
+}
+
+/// Time, answer and linear memory pages.
+fn parse(usage: &Usage) -> Result<(f64, String, f64)> {
+    let words: Vec<&str> = usage.stdout.split_whitespace().collect();
+    match words[..] {
+        [ns, check, pages] => Ok((ns.parse()?, check.into(), pages.parse()?)),
+        _ => fail(format!("unexpected output {:?}", usage.stdout)),
+    }
+}
+
+fn heap(programs: &Programs, results: &mut Results) -> Result<()> {
+    for kind in HEAPS {
+        let usage = process::measure(programs.blood().args([kind, "1"]))?;
+        let (_, errors, pages) = parse(&usage)?;
+        *results.entry("mismatches".into()).or_default() += f64::from(errors != "0");
+        results.insert(format!("heap.{kind}.pages"), pages);
+    }
+    for workload in ["json", "json.own"] {
+        for reps in ["2", "12"] {
+            let (_, _, pages) = parse(&process::measure(programs.blood().args([workload, reps]))?)?;
+            results.insert(format!("heap.{workload}.{reps}.pages"), pages);
+        }
+    }
+    // Enough of them to rise well above what any process needs.
+    let one = process::measure(programs.blood().args(["instances", "1"]))?;
+    let many = process::measure(programs.blood().args(["instances", "1025"]))?;
+    results.insert("instance.kb".into(), (many.peak_bytes - one.peak_bytes) / 1024.0 / 1e3);
+    results.insert("instance.us".into(), parse(&many)?.0 / 1025.0 / 1e3);
+    Ok(())
+}
+
+fn module(tools: &Tools, name: &str) -> std::path::PathBuf {
+    let fixture = tools.fixture(&format!("{name}.wasm"));
+    if fixture.exists() { fixture } else { tools.sample(name) }
+}
+
+fn converter(tools: &Tools, rounds: u32, results: &mut Results) -> Result<()> {
+    let out = tools.root.join("target/harness/converted");
+    fs::create_dir_all(&out)?;
+    for name in CONVERTED.into_iter().chain(["esbuild"]) {
+        let wasm = module(tools, name);
+        for round in 0..rounds.max(3) {
+            let mut commands = vec![("blood", Command::new(tools.wasm2blood()))];
+            commands[0].1.arg(&wasm).arg("-o").arg(out.join(name)).arg("--allow-unsupported");
+            // wasm2go v0.9.1 rejects this esbuild, and it is slow enough to need only one run.
+            if name != "esbuild" && (round == 0 || name != "sqlite") {
+                let mut go = Command::new(tools.wasm2go());
+                go.args(["-pure", "-pkg", name, "-import", &format!("bench/{name}"), "-i"]).arg(&wasm).arg("-o").arg(out.join(format!("{name}.go")));
+                commands.push(("go", go));
+            }
+            for (tool, mut command) in commands {
+                let usage = process::measure(&mut command)?;
+                let key = |what: &str| format!("convert.{tool}.{name}.{what}");
+                least(results, key("ms"), usage.wall_ms);
+                least(results, key("peak_mb"), usage.peak_bytes / 1e6);
+                if let Some(count) = usage.instructions {
+                    least(results, key("minstr"), count / 1e6);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the converter says about its own work. Prints `name<tab>value` lines.
+pub fn converter_facts(tools: &Tools) -> Result<()> {
+    let mut results = Results::new();
+    for name in CONVERTED.into_iter().chain(["esbuild"]) {
+        let wasm = module(tools, name);
+        let bytes = fs::read(&wasm)?;
+        let options = wasm2blood::Options { name: name.into(), allocator: Default::default(), family: None, threads: 1, allow_unsupported: true };
+        let mut code = 0;
+        let mut write = |file: &str, text: &str| {
+            code += if file.starts_with("code_") { text.len() } else { 0 };
+            Ok(())
+        };
+        let (report, count) = allocations::count(|| wasm2blood::translate(&bytes, &options, &mut write));
+        let report = report?;
+        let functions = report.functions as f64;
+        results.insert(format!("convert.{name}.covered"), 100.0 * (1.0 - report.unsupported.len() as f64 / functions));
+        results.insert(format!("convert.{name}.growth"), code as f64 / bytes.len() as f64);
+        results.insert(format!("convert.{name}.allocations"), count as f64 / functions);
+    }
+    results.iter().for_each(|(k, v)| println!("{k}\t{v}"));
+    Ok(())
+}
+
+/// From the wasm file to a finished program, with empty caches: what a user waits for the first time.
+/// Converting alone would flatter wasm2blood, which leaves optimizing to the Blood compiler.
+fn whole_build(tools: &Tools, programs: &Programs, results: &mut Results) -> Result<()> {
+    let name = "zstd";
+    let dir = programs.dir.join("whole");
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    let (blood, go) = (dir.join("blood"), dir.join("go"));
+    fs::create_dir_all(blood.join("app"))?;
+    fs::create_dir_all(go.join(name))?;
+    fs::create_dir_all(dir.join("home"))?;
+    fs::write(blood.join("workspace.blood"), format!("Workspace {{\n    members: [\"{name}\", \"app\"]\n}}\n"))?;
+    let package = format!(
+        "Package {{\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [Dep {{ name: \"{name}\", source: .Path {{ path: \"../{name}\" }}, caps: [] }}]\n}}\n"
+    );
+    fs::write(blood.join("app/package.blood"), package)?;
+    let body = "let i: zstd.Instance = zstd.new()\n  let a: i32 = zstd.malloc(mut i, 100i32)\n  std.sys.Stdio.write_out(\"${zstd.ZSTD_decompress(mut i, a, 50i32, a, 50i32)}\\n\")?";
+    fs::write(
+        blood.join("app/main.blood"),
+        format!("namespace app\n\npub fn main() needs {{ std.sys.Stdio }} fails {{ std.sys.IoError }} {{\n  {body}\n}}\n"),
+    )?;
+    fs::write(go.join("go.mod"), "module bench\n\ngo 1.26\n")?;
+    let host = "type host struct{}\n\nfunc (host) Emscripten_notify_memory_growth(*zstd.Module, int32) {}\n";
+    fs::write(
+        go.join("main.go"),
+        format!(
+            "package main\n\nimport \"bench/zstd\"\n\n{host}\nfunc main() {{\n\tm := zstd.New(host{{}})\n\ta := m.Malloc(100)\n\tprintln(m.ZSTDDecompress(a, 50, a, 50))\n}}\n"
+        ),
+    )?;
+
+    let wasm = module(tools, name);
+    let mut convert = Command::new(tools.wasm2blood());
+    convert.arg(&wasm).arg("-o").arg(blood.join(name));
+    let mut build = tools.blood();
+    build.env("HOME", dir.join("home")).current_dir(blood.join("app")).args(["build", "app.main", "-o", "app"]);
+    steps("blood", name, [convert, build], results)?;
+
+    // Go's standard library ships as source; compile it first so that only the generated code is timed.
+    let cache = dir.join("go-cache");
+    process::measure(tools.go().env("GOCACHE", &cache).args(["build", "std"]))?;
+    let mut convert = Command::new(tools.wasm2go());
+    convert.args(["-pure", "-pkg", name, "-import", "bench/zstd", "-i"]).arg(&wasm).arg("-o").arg(go.join(name).join("m.go"));
+    let mut build = tools.go();
+    build.env("GOCACHE", &cache).current_dir(&go).args(["build", "-o", "app", "."]);
+    steps("go", name, [convert, build], results)
+}
+
+fn steps(engine: &str, name: &str, commands: [Command; 2], results: &mut Results) -> Result<()> {
+    let (mut ms, mut peak) = (0.0, 0f64);
+    for mut command in commands {
+        let usage = process::measure(&mut command)?;
+        ms += usage.wall_ms;
+        peak = peak.max(usage.peak_bytes);
+    }
+    results.insert(format!("whole.{engine}.{name}.ms"), ms);
+    results.insert(format!("whole.{engine}.{name}.peak_mb"), peak / 1e6);
+    Ok(())
+}

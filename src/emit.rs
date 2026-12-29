@@ -1,0 +1,631 @@
+//! IR -> Blood source text.
+//!
+//! Generated names: `f{n}` functions, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
+//! `m` is linear memory and `g` holds the globals and allocator state; both are passed to every function,
+//! which measured faster than reaching them through one struct.
+
+use crate::{
+    ir::{Arena, Id, Label, List, Node, Ty, join},
+    lower::Function,
+    module::{FuncType, Module},
+    reader::Unsupported,
+};
+
+/// Blood 0.0.26 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
+const IF_COST: u32 = 4;
+const WHILE_COST: u32 = 3;
+const MATCH_COST: u32 = 6;
+const MAX_COST: u32 = 360;
+
+/// An enclosing `while true` that stands for a block or a loop.
+struct Region {
+    label: Label,
+    is_loop: bool,
+    /// A jump from a nested region targets this one, so `br` must be tested after that region.
+    hit: bool,
+    /// Outermost region that a jump from inside leaves for.
+    outermost: usize,
+}
+
+/// Buffers that are reused from function to function.
+#[derive(Default)]
+pub struct Buffers {
+    regions: Vec<Region>,
+    locals: Vec<bool>,
+    slots: Vec<[bool; 4]>,
+}
+
+struct Emit<'e, 'f, 'm> {
+    ir: &'e Arena<'f>,
+    module: &'e Module<'m>,
+    out: &'e mut String,
+    buffers: &'e mut Buffers,
+    indent: usize,
+    cost: u32,
+    max_cost: u32,
+    uses_flag: bool,
+}
+
+macro_rules! put {
+    ($self:ident, $($part:expr),+) => {{ $( $self.out.push_str($part); )+ }};
+}
+
+/// Appends one function, or leaves `out` as it was and says why it cannot be expressed.
+pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f>, buffers: &mut Buffers, out: &mut String) -> Result<(), Unsupported> {
+    let start = out.len();
+    let mut e = Emit { ir, module, out, buffers, indent: 0, cost: 0, max_cost: 0, uses_flag: false };
+    e.function(func, function);
+    if e.max_cost > MAX_COST {
+        out.truncate(start);
+        return Err("nested too deeply for the Blood compiler");
+    }
+    Ok(())
+}
+
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`
+pub fn signature(out: &mut String, name: &str, extra: &str, ty: &FuncType) {
+    out.push_str("priv fn ");
+    out.push_str(name);
+    out.push_str("(mut m: [u8], mut g: G");
+    out.push_str(extra);
+    for (i, param) in ty.params.iter().enumerate() {
+        out.push_str(", p");
+        number(out, i as u64);
+        out.push_str(": ");
+        out.push_str(param.name());
+    }
+    out.push(')');
+    if let Some(result) = ty.result {
+        out.push_str(" -> ");
+        out.push_str(result.name());
+    }
+    out.push_str(" {");
+}
+
+pub fn number(out: &mut String, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend(digits[at..].iter().map(|&d| d as char));
+}
+
+impl<'f> Emit<'_, 'f, '_> {
+    fn function(&mut self, func: u32, function: &Function<'f>) {
+        self.buffers.locals.clear();
+        self.buffers.locals.resize(function.locals.len(), false);
+        self.buffers.slots.clear();
+        self.scan_list(function.body);
+
+        self.out.push_str("@overflow(wrap)\n");
+        signature(self.out, &format!("f{func}"), "", self.module.func_type(func));
+        self.indent = 1;
+        for (i, ty) in function.locals.iter().enumerate() {
+            if self.buffers.locals[i] {
+                self.line();
+                put!(self, "let v");
+                number(self.out, i as u64);
+                put!(self, ": ", ty.name(), " = ");
+                if i < function.params {
+                    put!(self, "p");
+                    number(self.out, i as u64);
+                } else {
+                    put!(self, ty.zero());
+                }
+            }
+        }
+        for i in 0..self.buffers.slots.len() {
+            for ty in Ty::ALL {
+                if self.buffers.slots[i][ty as usize] {
+                    self.line();
+                    put!(self, "let ");
+                    self.slot(i as u16, ty);
+                    put!(self, ": ", ty.name(), " = ", ty.zero());
+                }
+            }
+        }
+        let after_lets = self.out.len();
+        let count = self.ir.items(function.body).len();
+        for (i, id) in self.ir.items(function.body).enumerate() {
+            match self.ir.get(id) {
+                Node::Return(value) if i + 1 == count => {
+                    self.line();
+                    self.value(value);
+                }
+                _ => self.stmt(id),
+            }
+        }
+        if let Some(ty) = function.result
+            && !matches!(self.ir.last(function.body), Some(Node::Return(_)))
+        {
+            self.line();
+            put!(self, "assert false");
+            self.line();
+            put!(self, ty.zero());
+        }
+        if self.uses_flag {
+            self.out.insert_str(after_lets, "\n let br: i32 = 0i32");
+        }
+        put!(self, "\n}\n");
+    }
+
+    // ---- which variables exist ----
+
+    fn scan_list(&mut self, list: List<'f>) {
+        let ir = self.ir;
+        ir.items(list).for_each(|id| self.scan(id));
+    }
+
+    fn scan(&mut self, id: Id<'f>) {
+        match self.ir.get(id) {
+            Node::Local(local) => self.buffers.locals[local as usize] = true,
+            Node::SetLocal(local, a) => {
+                self.buffers.locals[local as usize] = true;
+                self.scan(a);
+            }
+            Node::Slot(slot, ty) => self.mark_slot(slot, ty),
+            Node::SetSlot(slot, ty, a) => {
+                self.mark_slot(slot, ty);
+                self.scan(a);
+            }
+            Node::Unary(_, a) | Node::Load(_, _, a) | Node::MemGrow(a) | Node::SetGlobal(_, a) | Node::Eval(a) | Node::BrIf(_, a) | Node::Return(a) => {
+                self.scan(a)
+            }
+            Node::Binary(_, a, b) | Node::Store(_, _, a, b) => [a, b].into_iter().for_each(|id| self.scan(id)),
+            Node::Select { cond: a, yes: b, no: c } | Node::MemCopy(a, b, c) | Node::MemFill(a, b, c) => [a, b, c].into_iter().for_each(|id| self.scan(id)),
+            Node::Call(_, list) | Node::Block(_, list) | Node::Loop(_, list) | Node::Seq(list) => self.scan_list(list),
+            Node::CallIndirect(_, a, list) | Node::BrTable(a, list) => {
+                self.scan(a);
+                self.scan_list(list);
+            }
+            Node::If(cond, yes, no) => {
+                self.scan(cond);
+                self.scan_list(yes);
+                self.scan_list(no);
+            }
+            Node::I32(_) | Node::I64(_) | Node::F32(_) | Node::F64(_) | Node::Global(_) | Node::MemSize | Node::Br(_) | Node::ReturnVoid | Node::Trap => {}
+        }
+    }
+
+    fn mark_slot(&mut self, slot: u16, ty: Ty) {
+        let slots = &mut self.buffers.slots;
+        if slots.len() <= slot as usize {
+            slots.resize(slot as usize + 1, [false; 4]);
+        }
+        slots[slot as usize][ty as usize] = true;
+    }
+
+    // ---- text helpers ----
+
+    fn line(&mut self) {
+        self.out.push('\n');
+        // Deep nesting would otherwise make the text quadratic in the input size.
+        for _ in 0..self.indent.min(8) {
+            self.out.push(' ');
+        }
+    }
+
+    fn slot(&mut self, slot: u16, ty: Ty) {
+        put!(self, "s");
+        number(self.out, slot as u64);
+        put!(self, ty.name());
+    }
+
+    fn nested(&mut self, cost: u32, body: impl FnOnce(&mut Self)) {
+        self.cost += cost;
+        self.max_cost = self.max_cost.max(self.cost);
+        self.indent += 1;
+        body(self);
+        self.indent -= 1;
+        self.cost -= cost;
+        self.line();
+        put!(self, "}");
+    }
+
+    // ---- expressions ----
+
+    fn is_bool(&self, id: Id<'f>) -> bool {
+        matches!(self.ir.get(id), Node::Binary(0x46..=0x4f | 0x51..=0x66, ..) | Node::Unary(0x45 | 0x50, _))
+    }
+
+    /// Writes `id != 0` as a Blood `bool`.
+    fn cond(&mut self, id: Id<'f>) {
+        match self.ir.get(id) {
+            Node::Unary(0x45, a) if self.is_bool(a) => {
+                put!(self, "!(");
+                self.cond(a);
+                put!(self, ")");
+            }
+            Node::Unary(0x45, a) => self.suffix(a, " == 0i32"),
+            Node::Unary(0x50, a) => self.suffix(a, " == 0i64"),
+            Node::Binary(op @ (0x46..=0x4f | 0x51..=0x5a), a, b) => {
+                let (index, cast) = if op < 0x50 { (op - 0x46, ".to_u32()") } else { (op - 0x51, ".to_u64()") };
+                let cast = if index >= 2 && index % 2 == 1 { cast } else { "" };
+                self.suffix(a, cast);
+                put!(self, [" == ", " != ", " < ", " < ", " > ", " > ", " <= ", " <= ", " >= ", " >= "][index as usize]);
+                self.suffix(b, cast);
+            }
+            Node::Binary(op @ 0x5b..=0x66, a, b) => self.infix(a, [" == ", " != ", " < ", " > ", " <= ", " >= "][((op - 0x5b) % 6) as usize], b),
+            _ => self.suffix(id, " != 0i32"),
+        }
+    }
+
+    fn suffix(&mut self, id: Id<'f>, text: &str) {
+        self.value(id);
+        put!(self, text);
+    }
+
+    fn infix(&mut self, a: Id<'f>, op: &str, b: Id<'f>) {
+        self.value(a);
+        put!(self, op);
+        self.value(b);
+    }
+
+    fn args(&mut self, args: List<'f>) {
+        let ir = self.ir;
+        for arg in ir.items(args) {
+            put!(self, ", ");
+            self.value(arg);
+        }
+        put!(self, ")");
+    }
+
+    fn signed(&mut self, value: i64, ty: Ty) {
+        let min = if ty == Ty::I32 { i32::MIN as i64 } else { i64::MIN };
+        if value == min {
+            put!(self, "std.", ty.name(), ".MIN");
+        } else if value < 0 {
+            put!(self, "(-");
+            number(self.out, value.unsigned_abs());
+            put!(self, ty.name(), ")");
+        } else {
+            number(self.out, value as u64);
+            put!(self, ty.name());
+        }
+    }
+
+    fn value(&mut self, id: Id<'f>) {
+        match self.ir.get(id) {
+            Node::I32(v) => self.signed(v as i64, Ty::I32),
+            Node::I64(v) => self.signed(join(v) as i64, Ty::I64),
+            Node::F32(v) => {
+                put!(self, "std.f32.from_bits(");
+                number(self.out, v as u64);
+                put!(self, "u32)");
+            }
+            Node::F64(v) => {
+                put!(self, "std.f64.from_bits(");
+                number(self.out, join(v));
+                put!(self, "u64)");
+            }
+            Node::Local(local) => {
+                put!(self, "v");
+                number(self.out, local as u64);
+            }
+            Node::Slot(slot, ty) => self.slot(slot, ty),
+            Node::Global(global) => {
+                put!(self, "g.g");
+                number(self.out, global as u64);
+            }
+            Node::MemSize => put!(self, "g.pages"),
+            Node::MemGrow(pages) => {
+                put!(self, "grow(mut g, ");
+                self.suffix(pages, ")");
+            }
+            Node::Load(op, offset, address) => {
+                const LOADS: [&str; 14] =
+                    ["ld32", "ld64", "ldf32", "ldf64", "ld8s", "ld8u", "ld16s", "ld16u", "ld8s64", "ld8u64", "ld16s64", "ld16u64", "ld32s64", "ld32u64"];
+                put!(self, LOADS[(op - 0x28) as usize], "(m, ");
+                self.address(address, offset);
+                put!(self, ")");
+            }
+            Node::Select { cond, yes, no } => {
+                put!(self, "(if ");
+                self.cond(cond);
+                put!(self, " { ");
+                self.suffix(yes, " } else { ");
+                self.suffix(no, " })");
+            }
+            Node::Call(func, args) => {
+                put!(self, "f");
+                number(self.out, func as u64);
+                put!(self, "(mut m, mut g");
+                self.args(args);
+            }
+            Node::CallIndirect(ty, index, args) => {
+                put!(self, "ci");
+                number(self.out, ty as u64);
+                put!(self, "(mut m, mut g, ");
+                self.value(index);
+                self.args(args);
+            }
+            Node::Unary(0x45 | 0x50, _) | Node::Binary(0x46..=0x66, ..) => {
+                put!(self, "(if ");
+                self.cond(id);
+                put!(self, " { 1i32 } else { 0i32 })");
+            }
+            Node::Unary(op, a) => {
+                let (before, after) = unary(op);
+                put!(self, before);
+                self.suffix(a, after);
+            }
+            Node::Binary(op, a, b) => self.binary(op, a, b),
+            _ => unreachable!("a statement in value position"),
+        }
+    }
+
+    fn address(&mut self, address: Id<'f>, offset: u32) {
+        self.suffix(address, ", ");
+        number(self.out, offset as u64);
+        put!(self, "u64");
+    }
+
+    fn binary(&mut self, op: u8, a: Id<'f>, b: Id<'f>) {
+        if op >= 0x92 {
+            let (ty, index) = if op < 0xa0 { ("std.f32.", op - 0x92) } else { ("std.f64.", op - 0xa0) };
+            if index < 4 {
+                put!(self, "(");
+                self.infix(a, [" + ", " - ", " * ", " / "][index as usize], b);
+            } else {
+                put!(self, ty, ["minimum(", "maximum(", "copysign("][index as usize - 4]);
+                self.infix(a, ", ", b);
+            }
+            return put!(self, ")");
+        }
+        let wide = op >= 0x7c;
+        let (signed, unsigned) = if wide { (".to_i64()", ".to_u64()") } else { (".to_i32()", ".to_u32()") };
+        let index = if wide { op - 0x7c } else { op - 0x6a };
+        match index {
+            4 | 6 | 12 => {
+                put!(self, "(");
+                self.suffix(a, unsigned);
+                put!(
+                    self,
+                    if index == 4 {
+                        " / "
+                    } else if index == 6 {
+                        " % "
+                    } else {
+                        " >> "
+                    }
+                );
+                self.suffix(b, unsigned);
+                put!(self, ")", signed);
+            }
+            13 | 14 => {
+                self.suffix(a, unsigned);
+                put!(self, if index == 13 { ".rotate_left((" } else { ".rotate_right((" });
+                self.suffix(b, if wide { " & 63i64)" } else { " & 31i32)" });
+                put!(self, unsigned, ")", signed);
+            }
+            _ => {
+                put!(self, "(");
+                self.infix(a, [" + ", " - ", " * ", " / ", "", " % ", "", " & ", " | ", " ^ ", " << ", " >> "][index as usize], b);
+                put!(self, ")");
+            }
+        }
+    }
+
+    // ---- statements ----
+
+    fn stmts(&mut self, list: List<'f>) {
+        let ir = self.ir;
+        ir.items(list).for_each(|id| self.stmt(id));
+    }
+
+    fn stmt(&mut self, id: Id<'f>) {
+        let node = self.ir.get(id);
+        if let Node::Seq(list) = node {
+            return self.stmts(list);
+        }
+        self.line();
+        match node {
+            Node::SetLocal(local, value) => {
+                put!(self, "v");
+                number(self.out, local as u64);
+                put!(self, " = ");
+                self.value(value);
+            }
+            Node::SetSlot(slot, ty, value) => {
+                self.slot(slot, ty);
+                put!(self, " = ");
+                self.value(value);
+            }
+            Node::SetGlobal(global, value) => {
+                put!(self, "g.g");
+                number(self.out, global as u64);
+                put!(self, " = ");
+                self.value(value);
+            }
+            Node::Eval(value) => self.value(value),
+            Node::Store(op, offset, address, value) => {
+                const STORES: [&str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w", "st16w", "st32w"];
+                put!(self, STORES[(op - 0x36) as usize], "(mut m, ");
+                self.address(address, offset);
+                put!(self, ", ");
+                self.suffix(value, ")");
+            }
+            Node::MemCopy(to, from, len) => {
+                // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
+                let short = matches!(self.ir.get(len), Node::I32(16));
+                put!(self, if short { "copy16(mut m, " } else { "copy(mut m, " });
+                self.infix(to, ", ", from);
+                if !short {
+                    put!(self, ", ");
+                    self.value(len);
+                }
+                put!(self, ")");
+            }
+            Node::MemFill(to, byte, len) => {
+                put!(self, "fill(mut m, ");
+                self.infix(to, ", ", byte);
+                put!(self, ", ");
+                self.suffix(len, ")");
+            }
+            Node::If(cond, yes, no) => {
+                put!(self, "if ");
+                self.cond(cond);
+                put!(self, " {");
+                self.nested(IF_COST, |e| e.stmts(yes));
+                if self.ir.items(no).len() > 0 {
+                    put!(self, " else {");
+                    self.nested(IF_COST, |e| e.stmts(no));
+                }
+            }
+            Node::Block(label, body) => self.region(label, false, body),
+            Node::Loop(label, body) => self.region(label, true, body),
+            Node::Br(label) => self.jump(label),
+            Node::BrIf(label, cond) => {
+                put!(self, "if ");
+                self.cond(cond);
+                put!(self, " { ");
+                self.jump(label);
+                put!(self, " }");
+            }
+            Node::BrTable(index, arms) => self.br_table(index, arms),
+            Node::Return(value) => {
+                put!(self, "return ");
+                self.value(value);
+            }
+            Node::ReturnVoid => put!(self, "return"),
+            Node::Trap => put!(self, "assert false"),
+            _ => unreachable!("a value in statement position"),
+        }
+    }
+
+    fn region(&mut self, label: Label, is_loop: bool, body: List<'f>) {
+        self.buffers.regions.push(Region { label, is_loop, hit: false, outermost: usize::MAX });
+        put!(self, "while true {");
+        self.nested(WHILE_COST, |e| {
+            e.stmts(body);
+            if !matches!(e.ir.last(body), Some(Node::Br(_) | Node::Return(_) | Node::ReturnVoid)) {
+                e.line();
+                put!(e, "break");
+            }
+        });
+        let outermost = self.buffers.regions.pop().unwrap().outermost;
+        let Some(index) = self.buffers.regions.len().checked_sub(1) else { return };
+        // A jump that crossed the region just closed has set `br` and left it with `break`.
+        let parent = &mut self.buffers.regions[index];
+        let (label, is_loop) = (parent.label, parent.is_loop);
+        parent.outermost = parent.outermost.min(if outermost < index { outermost } else { usize::MAX });
+        if std::mem::take(&mut parent.hit) {
+            self.line();
+            put!(self, "if br == ");
+            number(self.out, label as u64);
+            put!(self, if is_loop { "i32 { br = 0i32; continue }" } else { "i32 { br = 0i32; break }" });
+        }
+        if outermost < index {
+            self.line();
+            put!(self, "if br != 0i32 { break }");
+        }
+    }
+
+    fn jump(&mut self, label: Label) {
+        let regions = &mut self.buffers.regions;
+        let inner = regions.last_mut().expect("a jump inside a region");
+        if inner.label == label {
+            let is_loop = inner.is_loop;
+            return put!(self, if is_loop { "continue" } else { "break" });
+        }
+        let target = regions.binary_search_by_key(&label, |r| r.label).expect("the target encloses the jump");
+        regions[target].hit = true;
+        let inner = regions.last_mut().unwrap();
+        inner.outermost = inner.outermost.min(target);
+        self.uses_flag = true;
+        put!(self, "br = ");
+        number(self.out, label as u64);
+        put!(self, "i32; break");
+    }
+
+    fn br_table(&mut self, index: Id<'f>, arms: List<'f>) {
+        put!(self, "match ");
+        self.suffix(index, " {");
+        self.nested(MATCH_COST, |e| {
+            let ir = e.ir;
+            let count = ir.items(arms).len();
+            let mut new_arm = true;
+            for (i, id) in ir.items(arms).enumerate() {
+                if let Node::I32(case) = ir.get(id) {
+                    if new_arm {
+                        e.line();
+                    } else {
+                        put!(e, " | ");
+                    }
+                    number(e.out, case as u32 as u64);
+                    put!(e, "i32");
+                    new_arm = false;
+                    continue;
+                }
+                if i + 1 == count {
+                    e.line();
+                    put!(e, "_");
+                }
+                put!(e, " => {");
+                e.nested(0, |e| e.stmt(id));
+                new_arm = true;
+            }
+        });
+    }
+}
+
+/// Text before and after the operand.
+fn unary(op: u8) -> (&'static str, &'static str) {
+    match op {
+        0x67 => ("", ".to_u32().leading_zeros().to_i32()"),
+        0x68 => ("", ".to_u32().trailing_zeros().to_i32()"),
+        0x69 => ("", ".to_u32().popcount().to_i32()"),
+        0x79 => ("", ".to_u64().leading_zeros().to_i64()"),
+        0x7a => ("", ".to_u64().trailing_zeros().to_i64()"),
+        0x7b => ("", ".to_u64().popcount().to_i64()"),
+        0x8b => ("std.f32.abs(", ")"),
+        0x8c | 0x9a => ("(-", ")"),
+        0x8d => ("std.f32.ceil(", ")"),
+        0x8e => ("std.f32.floor(", ")"),
+        0x8f => ("std.f32.trunc(", ")"),
+        0x90 => ("std.f32.round_ties_even(", ")"),
+        0x91 => ("std.f32.sqrt(", ")"),
+        0x99 => ("std.f64.abs(", ")"),
+        0x9b => ("std.f64.ceil(", ")"),
+        0x9c => ("std.f64.floor(", ")"),
+        0x9d => ("std.f64.trunc(", ")"),
+        0x9e => ("std.f64.round_ties_even(", ")"),
+        0x9f => ("std.f64.sqrt(", ")"),
+        0xa7 | 0xd0 | 0xd2 => ("", ".to_i32()"),
+        0xa8 => ("i32_trunc_f32_s(", ")"),
+        0xa9 => ("i32_trunc_f32_u(", ")"),
+        0xaa => ("i32_trunc_f64_s(", ")"),
+        0xab => ("i32_trunc_f64_u(", ")"),
+        0xac | 0xd4 | 0xd6 => ("", ".to_i64()"),
+        0xad => ("", ".to_u32().to_i64()"),
+        0xae => ("i64_trunc_f32_s(", ")"),
+        0xaf => ("i64_trunc_f32_u(", ")"),
+        0xb0 => ("i64_trunc_f64_s(", ")"),
+        0xb1 => ("i64_trunc_f64_u(", ")"),
+        0xb2 | 0xb4 | 0xb6 => ("", ".to_f32()"),
+        0xb3 => ("", ".to_u32().to_f32()"),
+        0xb5 => ("", ".to_u64().to_f32()"),
+        0xb7 | 0xb9 | 0xbb => ("", ".to_f64()"),
+        0xb8 => ("", ".to_u32().to_f64()"),
+        0xba => ("", ".to_u64().to_f64()"),
+        0xbc => ("", ".to_bits().to_i32()"),
+        0xbd => ("", ".to_bits().to_i64()"),
+        0xbe => ("std.f32.from_bits(", ".to_u32())"),
+        0xbf => ("std.f64.from_bits(", ".to_u64())"),
+        0xc0 => ("", ".to_i8().to_i32()"),
+        0xc1 => ("", ".to_i16().to_i32()"),
+        0xc2 => ("", ".to_i8().to_i64()"),
+        0xc3 => ("", ".to_i16().to_i64()"),
+        0xc4 => ("", ".to_i32().to_i64()"),
+        // Blood's float-to-int conversions already saturate and map NaN to 0.
+        0xd1 | 0xd3 => ("", ".to_u32().to_i32()"),
+        0xd5 | 0xd7 => ("", ".to_u64().to_i64()"),
+        _ => unreachable!("not a unary opcode: {op:#x}"),
+    }
+}

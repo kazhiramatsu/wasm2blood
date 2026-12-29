@@ -1,0 +1,108 @@
+namespace bench
+
+@overflow(wrap)
+priv fn fnv(bytes: [u8]) -> u64 {
+  let h: u64 = 14695981039346656037u64
+  for i in 0u64..bytes.len() { h = (h ^ bytes[i].to_u64()) * 1099511628211u64 }
+  h
+}
+
+priv fn report(ns: u64, check: u64, pages: i32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  std.sys.Stdio.write_out("${ns} ${check} ${pages}\n")?
+}
+
+// HASH NAME INIT FINAL SIZE
+priv fn run_NAME(reps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let v: Vec<u8> = std.Vec.zeroed_u8(16384u64)
+  for k in 0u64..16384u64 { v[k] = ((k * 7u64 + 3u64) & 255u64).to_u8() }
+  let i: hash_NAME.Instance = hash_NAME.new()
+  let p: i32 = hash_NAME.Hash_GetBuffer(mut i)
+  let best: u64 = 99999999999u64
+  for _r in 0u64..reps {
+    hash_NAME.write_bytes(mut i, p, v)
+    let t: u64 = std.perf.now_ns()
+    hash_NAME.Hash_Init(mut iINIT)
+    for _k in 0u64..2048u64 { hash_NAME.Hash_Update(mut i, 16384i32) }
+    hash_NAME.Hash_Final(mut iFINAL)
+    let d: u64 = std.perf.now_ns() - t
+    if d < best { best = d }
+  }
+  report(best, fnv(hash_NAME.read_bytes(i, p, SIZEi32)), hash_NAME.memory_pages(i))?
+}
+// END
+
+priv fn run_zstd(reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+  let src: Vec<u8> = std.sys.Fs.read("data/text.zst")?
+  let i: zstd.Instance = zstd.new()
+  let best: u64 = 99999999999u64
+  let a: i32 = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b: i32 = zstd.malloc(mut i, 33554432i32)
+  let n: i32 = 0i32
+  for _r in 0u64..reps {
+    let t: u64 = std.perf.now_ns()
+    n = zstd.ZSTD_decompress(mut i, b, 33554432i32, a, src.len().to_i32())
+    let d: u64 = std.perf.now_ns() - t
+    if d < best { best = d }
+  }
+  report(best, fnv(zstd.read_bytes(i, b, n)), zstd.memory_pages(i))?
+}
+
+// CJSON NAME RELEASE
+priv fn run_NAME(file: str, times: u64, all: bool, reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+  let src: Vec<u8> = std.sys.Fs.read(file)?
+  let i: NAME.Instance = NAME.new()
+  let s: i32 = NAME.buf_(mut i, src.len().to_i32())
+  NAME.write_bytes(mut i, s, src)
+  let mark: i32 = MARK
+  let best: u64 = 99999999999u64
+  let h: u64 = 0u64
+  for _r in 0u64..reps {
+    let t: u64 = std.perf.now_ns()
+    for _k in 0u64..times {
+      let r: i32 = NAME.parse(mut i, s, src.len().to_i32())
+      h = NAME.sum(mut i, r).to_u32().to_u64()
+      if all { h = h << 32u64 | NAME.print(mut i, r).to_u32().to_u64() }
+      RELEASE
+    }
+    let d: u64 = std.perf.now_ns() - t
+    if d < best { best = d }
+  }
+  if mark < 0i32 { h = 0u64 }
+  report(best, h, NAME.memory_pages(i))?
+}
+// END
+
+// HEAP NAME
+priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let i: NAME.Instance = NAME.new()
+  let errors: i32 = if kind == "random" { NAME.stress(mut i, 400000i32, 1i32) } else if kind == "pinned" { NAME.pin(mut i) } else { NAME.phase(mut i) }
+  report(0u64, errors.to_u32().to_u64(), NAME.memory_pages(i))?
+}
+// END
+
+/// Creates instances and keeps them all alive.
+priv fn run_instances(count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let all: Vec<zstd.Instance> = []
+  let t: u64 = std.perf.now_ns()
+  for _k in 0u64..count { all.push(zstd.new()) }
+  report(std.perf.now_ns() - t, all.len(), 0i32)?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+  let name: str = std.sys.Env.arg(0u64).unwrap_or("")
+  let reps: u64 = std.num.parse_u64(std.sys.Env.arg(1u64).unwrap_or("1"))?
+  // DISPATCH
+  if name == "zstd" { run_zstd(reps)? }
+  if name == "json" { run_cjson("data/large.json", 1u64, true, reps)? }
+  if name == "json_small" { run_cjson("data/small.json", 20000u64, false, reps)? }
+  if name == "json.fast" { run_cjson_fast("data/large.json", 1u64, true, reps)? }
+  if name == "json_small.fast" { run_cjson_fast("data/small.json", 20000u64, false, reps)? }
+  if name == "json.own" { run_cjson_own("data/large.json", 1u64, true, reps)? }
+  if name == "json_small.own" { run_cjson_own("data/small.json", 20000u64, false, reps)? }
+  if name == "random" || name == "pinned" || name == "sizes" { run_heap(name)? }
+  if name == "random.own" { run_heap_own("random")? }
+  if name == "pinned.own" { run_heap_own("pinned")? }
+  if name == "sizes.own" { run_heap_own("sizes")? }
+  if name == "instances" { run_instances(reps)? }
+}
