@@ -84,7 +84,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Must,
         limit: Limit::Below(1.0),
         noise: TIME,
-        how: "7ワークロードの時間比のうち最も悪い値",
+        how: "8ワークロードの時間比のうち最も悪い値",
         value: |r| worst(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
@@ -147,7 +147,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: TIME,
-        how: "7ワークロードの時間比の幾何平均",
+        how: "8ワークロードの時間比の幾何平均",
         value: |r| mean(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
@@ -237,7 +237,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Goal,
         limit: Limit::AtMost(0.80),
         noise: TIME,
-        how: "7ワークロードの時間比の幾何平均",
+        how: "8ワークロードの時間比の幾何平均",
         value: |r| mean(r, "run", GOASM, &WORKLOADS, "ms"),
     },
     Kpi {
@@ -264,7 +264,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Goal,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "7ワークロードの時間比のうち最も悪い値",
+        how: "8ワークロードの時間比のうち最も悪い値",
         value: |r| worst(r, "run", WAVM, &WORKLOADS, "ms"),
     },
     Kpi {
@@ -282,8 +282,8 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Record,
         limit: Limit::AtMost(1.0),
         noise: TIME,
-        how: "同じCのソースを`clang -O3`で直接ビルドしたものとの比。どこまで縮められるかの目安",
-        value: |r| mean(r, "run", NATIVE, &WORKLOADS, "ms"),
+        how: "同じCのソースを`clang -O3`で直接ビルドしたものとの比（SQLiteを除く）。どこまで縮められるかの目安",
+        value: |r| mean(r, "run", NATIVE, &WORKLOADS[..7], "ms"),
     },
     Kpi {
         id: "alloc.default",

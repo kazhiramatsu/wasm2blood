@@ -1,7 +1,7 @@
 //! Builds the benchmark programs: the same workloads through wasm2blood, through wasm2go, on WAVM and in plain C.
 
 use crate::{
-    Result,
+    Result, fail,
     tools::{Tools, run},
 };
 use std::{
@@ -16,7 +16,7 @@ pub struct Programs {
 }
 
 /// Blood package name, fixture, extra converter arguments.
-const PACKAGES: [(&str, &str, &[&str]); 12] = [
+const PACKAGES: [(&str, &str, &[&str]); 13] = [
     ("hash_sha256", "hash_sha256", &[]),
     ("hash_md5", "hash_md5", &[]),
     ("hash_crc32", "hash_crc32", &[]),
@@ -26,6 +26,7 @@ const PACKAGES: [(&str, &str, &[&str]); 12] = [
     ("cjson_fast", "cjson", &["--fast"]),
     ("cjson_own", "cjson", &["--keep-malloc"]),
     ("zstd_strict", "zstd", &["--strict"]),
+    ("sqlite", "sqlite", &[]),
     ("cjson_strict", "cjson", &["--strict"]),
     ("heap_stress", "heap_stress", &[]),
     ("heap_stress_own", "heap_stress", &["--keep-malloc"]),
@@ -35,7 +36,7 @@ const PACKAGES: [(&str, &str, &[&str]); 12] = [
 /// converting and ships what that produced as assembly; `-pure` leaves Go source.
 pub const GO_MODES: [(&str, &[&str]); 2] = [("go", &["-pure"]), ("goasm", &[])];
 
-const MODULES: [&str; 6] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson"];
+const MODULES: [&str; 7] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite"];
 
 impl Programs {
     pub fn new(tools: &Tools) -> Self {
@@ -69,6 +70,8 @@ impl Programs {
             // The original library, as built into this harness.
             "zstd" => self.command(std::env::current_exe().unwrap().to_str().unwrap()),
             "json" | "json_small" => self.command("native/json"),
+            // Only the module is at hand, not the source it was made from.
+            "sqlite" => return engines,
             hash => self.command(&format!("native/{hash}")),
         };
         engines.push(("native", native));
@@ -87,7 +90,14 @@ impl Programs {
         fs::create_dir_all(&app)?;
         let (mut members, mut deps) = (String::new(), String::new());
         for (name, fixture, args) in PACKAGES {
-            run(Command::new(tools.wasm2blood()).arg(tools.fixture(&format!("{fixture}.wasm"))).arg("-o").arg(dir.join(name)).args(args))?;
+            let imports = dir.join(name).join("imports.blood");
+            if imports.exists() {
+                fs::remove_file(&imports)?;
+            }
+            run(Command::new(tools.wasm2blood()).arg(tools.module(fixture)).arg("-o").arg(dir.join(name)).args(args))?;
+            if name == "sqlite" {
+                fs::write(&imports, sqlite_imports(&fs::read_to_string(&imports)?)?)?;
+            }
             members += &format!("\"{name}\", ");
             deps += &format!("Dep {{ name: \"{name}\", source: .Path {{ path: \"../{name}\" }}, caps: [] }}, ");
         }
@@ -104,7 +114,7 @@ impl Programs {
             for name in MODULES {
                 let package = dir.join(name);
                 fs::create_dir_all(&package)?;
-                run(&mut tools.wasm2go_command(args, name, &tools.fixture(&format!("{name}.wasm")), &package))?;
+                run(&mut tools.wasm2go_command(args, name, &tools.module(name), &package))?;
             }
             fs::write(dir.join("go.mod"), "module bench\n\ngo 1.26\n")?;
             fs::write(dir.join("main.go"), include_str!("../programs/bench.go"))?;
@@ -117,10 +127,7 @@ impl Programs {
         let Some(wavm) = tools.wavm() else { return Ok(()) };
         fs::create_dir_all(self.dir.join("wavm"))?;
         for name in MODULES {
-            run(Command::new(wavm.join("bin/wavm"))
-                .arg("compile")
-                .arg(tools.fixture(&format!("{name}.wasm")))
-                .arg(self.dir.join(format!("wavm/{name}.wasm"))))?;
+            run(Command::new(wavm.join("bin/wavm")).arg("compile").arg(tools.module(name)).arg(self.dir.join(format!("wavm/{name}.wasm"))))?;
         }
         run(Command::new("clang++")
             .args(["-std=c++17", "-O2", "-DWAVM_API=", "-DWAVM_PLATFORM_WINDOWS=0", "-DWAVM_PLATFORM_POSIX=1"])
@@ -160,12 +167,27 @@ impl Programs {
     fn write_data(&self, tools: &Tools) -> Result<()> {
         let data = self.dir.join("data");
         let mut random = Random(0x9e3779b97f4a7c15);
+        fs::write(data.join("queries.sql"), concat!(include_str!("../programs/queries.sql"), "\0"))?;
         fs::write(data.join("small.json"), records(&mut random, 4))?;
         fs::write(data.join("large.json"), records(&mut random, 24_000))?;
         let text = text(&mut random, &fs::read(tools.fixture("src/cJSON.c"))?, 32 << 20);
         fs::write(data.join("text.zst"), zstd::bulk::compress(&text, 3)?)?;
         Ok(())
     }
+}
+
+/// What SQLite needs for a database in memory: no files, no environment, and a clock that stands still.
+fn sqlite_imports(stubs: &str) -> Result<String> {
+    let mut out = String::new();
+    for stub in stubs.split_inclusive("\n}\n") {
+        let answer = match stub {
+            s if s.contains("___syscall_openat(") => "  -44i32\n}",
+            s if s.contains("_environ_sizes_get(") => "  52i32\n}",
+            _ => "  0i32\n}",
+        };
+        out += &stub.replace("  assert false\n", "").replace("  0i32\n}", answer);
+    }
+    if out.contains("-44i32") && out.contains("52i32") { Ok(out) } else { fail("unexpected imports of SQLite") }
 }
 
 /// Expands the templates in `bench.blood`: a block from `// KIND …` to `// END` is repeated for each package.

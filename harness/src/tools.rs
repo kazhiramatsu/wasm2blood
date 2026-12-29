@@ -62,6 +62,12 @@ impl Tools {
         self.root.join("tests/fixtures").join(name)
     }
 
+    /// A module by name, wherever it comes from.
+    pub fn module(&self, name: &str) -> PathBuf {
+        let fixture = self.fixture(&format!("{name}.wasm"));
+        if fixture.exists() { fixture } else { self.sample(name) }
+    }
+
     pub fn sample(&self, name: &str) -> PathBuf {
         self.dir.join(format!("samples/{name}.wasm"))
     }

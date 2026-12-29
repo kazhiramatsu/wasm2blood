@@ -6,7 +6,9 @@ import (
 	"bench/hash_crc32"
 	"bench/hash_md5"
 	"bench/hash_sha256"
+	"bench/sqlite"
 	"bench/zstd"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"strconv"
@@ -17,8 +19,25 @@ type host struct{}
 
 func (host) Emscripten_notify_memory_growth(*zstd.Module, int32) {}
 
-func fnv(b []byte) uint64 {
-	h := uint64(14695981039346656037)
+// What SQLite needs for a database in memory: no files, no environment, and a clock that stands still.
+// Calling anything else is a nil dereference.
+type sqliteEnv struct{ sqlite.EnvImports }
+
+func (sqliteEnv) X__syscall_openat(*sqlite.Module, int32, int32, int32, int32) int32 { return -44 }
+func (sqliteEnv) Emscripten_date_now(*sqlite.Module) float64                         { return 0 }
+func (sqliteEnv) Emscripten_get_now(*sqlite.Module) float64                          { return 0 }
+func (sqliteEnv) Emscripten_resize_heap(*sqlite.Module, int32) int32                 { return 0 }
+
+type sqliteWASI struct {
+	sqlite.Wasi_snapshot_preview1Imports
+}
+
+func (sqliteWASI) Environ_sizes_get(*sqlite.Module, int32, int32) int32     { return 52 }
+func (sqliteWASI) Clock_time_get(*sqlite.Module, int32, int64, int32) int32 { return 0 }
+
+func fnv(b []byte) uint64 { return mix(14695981039346656037, b) }
+
+func mix(h uint64, b []byte) uint64 {
 	for _, c := range b {
 		h = (h ^ uint64(c)) * 1099511628211
 	}
@@ -80,6 +99,50 @@ func json(file string, times int, all bool, reps int) (int64, uint64) {
 	return best, h
 }
 
+// sql runs a script on a fresh database in memory. The answer is a hash of every value of every row.
+func sql(reps int) (int64, uint64) {
+	script := must(os.ReadFile("data/queries.sql"))
+	m := sqlite.NewWithWASI(sqliteWASI{}, sqliteEnv{})
+	m.EmscriptenStackInit()
+	m.SetStackLimits(m.EmscriptenStackGetBase(), m.EmscriptenStackGetEnd())
+	m.WasmCallCtors()
+	start := m.Malloc(int32(len(script)))
+	copy(m.Memory()[start:], script)
+	name := m.Malloc(16)
+	copy(m.Memory()[name:], ":memory:\x00")
+	out := m.Malloc(8)
+	word := func(p int32) int32 { return int32(binary.LittleEndian.Uint32(m.Memory()[p:])) }
+	h := uint64(0)
+	best := timed(reps, func() {
+		h = 14695981039346656037
+		ok := m.Sqlite3Open(name, out) == 0
+		db := word(out)
+		for next := start; ok && m.Memory()[next] != 0; {
+			ok = m.Sqlite3PrepareV2(db, next, -1, out, out+4) == 0
+			statement := word(out)
+			next = word(out + 4)
+			state := int32(101)
+			if statement != 0 {
+				state = m.Sqlite3Step(statement)
+			}
+			for state == 100 {
+				for c := range m.Sqlite3ColumnCount(statement) {
+					text := m.Sqlite3ColumnText(statement, c)
+					h = mix(h, m.Memory()[text:text+m.Sqlite3ColumnBytes(statement, c)])
+				}
+				state = m.Sqlite3Step(statement)
+			}
+			ok = ok && state == 101
+			m.Sqlite3Finalize(statement)
+		}
+		m.Sqlite3CloseV2(db)
+		if !ok {
+			h = 0
+		}
+	})
+	return best, h
+}
+
 func main() {
 	reps := must(strconv.Atoi(os.Args[2]))
 	var best int64
@@ -106,6 +169,8 @@ func main() {
 		n := int32(0)
 		best = timed(reps, func() { n = m.ZSTDDecompress(b, 33554432, a, int32(len(src))) })
 		check = fnv(m.Memory()[b : b+n])
+	case "sqlite":
+		best, check = sql(reps)
 	case "json":
 		best, check = json("data/large.json", 1, true, reps)
 	case "json_small":

@@ -16,7 +16,7 @@ use std::{
 
 pub type Results = BTreeMap<String, f64>;
 
-pub const WORKLOADS: [&str; 7] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small"];
+pub const WORKLOADS: [&str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small", "sqlite"];
 const VARIANTS: [&str; 6] = ["json.fast", "json_small.fast", "json.own", "json_small.own", "zstd.strict", "json.strict"];
 const HEAPS: [&str; 6] = ["random", "random.own", "pinned", "pinned.own", "sizes", "sizes.own"];
 /// Modules both converters can handle.
@@ -120,11 +120,6 @@ fn heap(programs: &Programs, results: &mut Results) -> Result<()> {
     Ok(())
 }
 
-fn module(tools: &Tools, name: &str) -> PathBuf {
-    let fixture = tools.fixture(&format!("{name}.wasm"));
-    if fixture.exists() { fixture } else { tools.sample(name) }
-}
-
 /// Go's standard library ships as source; compile it first so that only the generated code is timed. Without `-pure`,
 /// wasm2go compiles for both architectures on Linux, wherever it runs.
 fn go_cache(tools: &Tools, programs: &Programs) -> Result<PathBuf> {
@@ -145,7 +140,7 @@ fn converter(tools: &Tools, go_cache: &Path, rounds: u32, results: &mut Results)
     let out = tools.root.join("target/harness/converted");
     fs::create_dir_all(&out)?;
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
-        let wasm = module(tools, name);
+        let wasm = tools.module(name);
         for round in 0..rounds.max(3) {
             let mut commands = vec![("blood", Command::new(tools.wasm2blood()))];
             commands[0].1.arg(&wasm).arg("-o").arg(out.join(name)).arg("--allow-unsupported");
@@ -177,7 +172,7 @@ fn converter(tools: &Tools, go_cache: &Path, rounds: u32, results: &mut Results)
 pub fn converter_facts(tools: &Tools) -> Result<()> {
     let mut results = Results::new();
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
-        let wasm = module(tools, name);
+        let wasm = tools.module(name);
         let bytes = fs::read(&wasm)?;
         let options = wasm2blood::Options {
             name: name.into(),
@@ -223,7 +218,7 @@ fn whole_build(tools: &Tools, programs: &Programs, go_cache: &Path, results: &mu
         format!("namespace app\n\npub fn main() needs {{ std.sys.Stdio }} fails {{ std.sys.IoError }} {{\n  {body}\n}}\n"),
     )?;
 
-    let wasm = module(tools, name);
+    let wasm = tools.module(name);
     let mut convert = Command::new(tools.wasm2blood());
     convert.arg(&wasm).arg("-o").arg(blood.join(name));
     let mut build = tools.blood();
