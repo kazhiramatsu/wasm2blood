@@ -1,7 +1,7 @@
-// Linear memory. LEN covers every 32-bit address plus a 64 KiB offset, and pages are only backed by
-// physical memory once touched. Comparing the length against the constant lets the compiler prove most
-// accesses in bounds, which removes about two thirds of the checks.
-priv const LEN: u64 = 4295032832u64
+// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
+// once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
+// the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
+priv const LEN: u64 = 4311744512u64
 
 /// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
 @inline(always)
@@ -15,120 +15,105 @@ priv fn own(mut w: [u8]) -> [u8] from { w } {
 @inline(always)
 priv fn put8(mut m: [u8], at: u64, value: u8) { m[at] = value }
 
+/// The address itself, for the rare offsets of more than 23 bits.
+@inline(always) @overflow(wrap)
+priv fn far(address: i32, offset: u64) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a > 4294967295u64 { assert false }
+  a.to_u32().to_i32()
+}
+
 @inline(always) @overflow(wrap)
 priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset).to_i32()
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset).to_i64()
+  std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ldf32(m: [u8], address: i32, offset: u64) -> f32 {
-  if m.len() != LEN { assert false }
-  std.f32.from_bits(std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset))
+  std.f32.from_bits(std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64))
 }
 @inline(always) @overflow(wrap)
 priv fn ldf64(m: [u8], address: i32, offset: u64) -> f64 {
-  if m.len() != LEN { assert false }
-  std.f64.from_bits(std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset))
+  std.f64.from_bits(std.bytes.load_u64_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64))
 }
 @inline(always) @overflow(wrap)
 priv fn ld8s(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != LEN { assert false }
-  m[address.to_u32().to_u64()..LEN][offset].to_i8().to_i32()
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i8().to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != LEN { assert false }
-  m[address.to_u32().to_u64()..LEN][offset].to_i32()
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16s(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset).to_i16().to_i32()
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset).to_i32()
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  m[address.to_u32().to_u64()..LEN][offset].to_i8().to_i64()
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i8().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  m[address.to_u32().to_u64()..LEN][offset].to_i64()
+  m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset).to_i16().to_i64()
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset).to_i64()
+  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld32s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset).to_i32().to_i64()
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld32u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != LEN { assert false }
-  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset).to_i64()
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn st32(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u32())
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32())
 }
 @inline(always) @overflow(wrap)
 priv fn st64(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u64())
+  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u64())
 }
 @inline(always) @overflow(wrap)
 priv fn stf32(mut m: [u8], address: i32, offset: u64, value: f32) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_bits())
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_bits())
 }
 @inline(always) @overflow(wrap)
 priv fn stf64(mut m: [u8], address: i32, offset: u64, value: f64) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_bits())
+  std.bytes.store_u64_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_bits())
 }
 @inline(always) @overflow(wrap)
 priv fn st8(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != LEN { assert false }
-  put8(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u8())
+  put8(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u8())
 }
 @inline(always) @overflow(wrap)
 priv fn st16(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u16())
+  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u16())
 }
 @inline(always) @overflow(wrap)
 priv fn st8w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != LEN { assert false }
-  put8(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u8())
+  put8(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u8())
 }
 @inline(always) @overflow(wrap)
 priv fn st16w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u16())
+  std.bytes.store_u16_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u16())
 }
 @inline(always) @overflow(wrap)
 priv fn st32w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != LEN { assert false }
-  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset, value.to_u32())
+  std.bytes.store_u32_le_slice(mut m[address.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32())
 }
 
 priv fn grow(mut g: G, pages: i32) -> i32 {

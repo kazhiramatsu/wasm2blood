@@ -3,7 +3,11 @@
 //!
 //! Needs Blood 0.0.26: on `PATH`, or named by the `BLOOD` environment variable.
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct Library {
     fixture: &'static str,
@@ -24,6 +28,10 @@ fn output(command: &mut Command) -> String {
 
 /// Runs `body` as the main function of a program that depends on every library, each named after its fixture.
 fn run(test: &str, libraries: &[Library], body: &str) -> String {
+    output(&mut Command::new(build(test, libraries, body)))
+}
+
+fn build(test: &str, libraries: &[Library], body: &str) -> PathBuf {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&dir);
@@ -64,7 +72,7 @@ priv fn pattern() -> Vec<u8> {
     fs::write(app.join("main.blood"), main.replace("FIXTURES", fixtures.to_str().unwrap())).unwrap();
     let blood = std::env::var("BLOOD").unwrap_or("blood".into());
     output(Command::new(blood).current_dir(&app).args(["build", "app.main", "-o", "app"]));
-    output(&mut Command::new(app.join("app")))
+    app.join("app")
 }
 
 /// Hashes "abc", then 128 KiB of a pattern in 16 KiB updates. Prints the first eight digest bytes of each.
@@ -361,4 +369,40 @@ fn very_deep_nesting_becomes_a_state_machine() {
         }
     }
     assert_eq!(run("deep", &[library("deep_nesting")], &body), want);
+}
+
+/// Offsets of up to 23 bits are covered by the unused space behind the memory, larger ones are added to the address.
+#[test]
+fn constant_offsets_reach_the_right_bytes() {
+    const OFFSETS: [u32; 7] = [0, 65535, 65536, 8_388_600, 8_388_607, 8_388_608, 12_000_000];
+    let mut functions = String::new();
+    for offset in OFFSETS {
+        functions += &format!(
+            r#"(func (export "w{offset}") (param i32 i64) (i64.store offset={offset} (local.get 0) (local.get 1)))
+               (func (export "b{offset}") (param i32 i32) (i32.store8 offset={offset} (local.get 0) (local.get 1)))
+               (func (export "r{offset}") (param i32) (result i64) (i64.load offset={offset} (local.get 0)))
+               (func (export "h{offset}") (param i32) (result i32) (i32.load16_s offset={offset} (local.get 0)))"#
+        );
+    }
+    let wat = format!("(module (memory (export \"memory\") 200) {functions})");
+    fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("offsets.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let (mut body, mut want) = (String::from("  let i: offsets.Instance = offsets.new()\n"), String::new());
+    let mut print = |body: &mut String, call: String, value: i64| {
+        *body += &format!("  std.sys.Stdio.write_out(\"${{{call}}}\\n\")?\n");
+        want += &format!("{value}\n");
+    };
+    // Written through the offset and read by address, and the other way round.
+    for (k, offset) in OFFSETS.into_iter().enumerate() {
+        let (base, value) = (1_000 + k as u32 * 16, 0x1122_3344_5566_7780 + k as i64);
+        body += &format!("  offsets.w{offset}(mut i, {base}i32, {value}i64)\n");
+        print(&mut body, format!("offsets.r0(mut i, {}i32)", base + offset), value);
+        body += &format!("  offsets.b0(mut i, {}i32, 255i32)\n", base + offset + 1);
+        print(&mut body, format!("offsets.r{offset}(mut i, {base}i32)"), value | 0xff00);
+        print(&mut body, format!("offsets.h{offset}(mut i, {base}i32)"), (0xff80 + k as i64) as i16 as i64);
+    }
+    // An address past 4 GiB must not wrap around to the start of the memory.
+    body += "  std.sys.Stdio.write_out(\"${offsets.r12000000(mut i, -16i32)}\\n\")?\n";
+    let result = Command::new(build("offsets", &[library("offsets")], &body)).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&result.stdout), want);
+    assert!(!result.status.success());
 }

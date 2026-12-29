@@ -420,9 +420,17 @@ impl<'f> Emit<'_, 'f, '_> {
     }
 
     fn address(&mut self, address: Id<'f>, offset: u32) {
+        // The runtime handles offsets of up to 23 bits without a check.
+        let far = offset >> 23 != 0;
+        if far {
+            put!(self, "far(");
+        }
         self.suffix(address, ", ");
         number(self.out, offset as u64);
         put!(self, "u64");
+        if far {
+            put!(self, "), 0u64");
+        }
     }
 
     fn binary(&mut self, op: u8, a: Id<'f>, b: Id<'f>) {
