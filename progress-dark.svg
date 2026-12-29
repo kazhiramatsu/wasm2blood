@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 304" width="780" height="304" role="img" aria-label="コミットごとの進捗（wasm2go = 1.00、低いほど良い）" font-family="system-ui, 'Hiragino Sans', 'Noto Sans JP', sans-serif">
 <rect width="100%" height="100%" fill="#191919"/>
 <text x="16.0" y="26.0" font-size="15" fill="#efefef" text-anchor="start" font-weight="600">コミットごとの進捗（wasm2go = 1.00、低いほど良い）</text>
-<text x="16.0" y="45.0" font-size="12" fill="#9c9c9c" text-anchor="start">最初のコミット e949ce5（2026-12-29）から最新の 010a8c5（2026-12-29）まで、3回の計測</text>
+<text x="16.0" y="45.0" font-size="12" fill="#9c9c9c" text-anchor="start">最初のコミット e949ce5（2026-12-29）から最新の a656695（2026-12-29）まで、4回の計測</text>
 <text x="44.0" y="266.0" font-size="11" fill="#9c9c9c" text-anchor="end">0.00</text>
 <line x1="52.0" y1="262.0" x2="630.0" y2="262.0" stroke="#333333" stroke-width="1"/>
 <text x="44.0" y="227.2" font-size="11" fill="#9c9c9c" text-anchor="end">0.25</text>
@@ -17,20 +17,22 @@
 <text x="630.0" y="100.8" font-size="11" fill="#9c9c9c" text-anchor="end">wasm2go 1.00</text>
 <text x="66.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">e949ce5</text>
 <text x="66.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="341.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">f371434</text>
-<text x="341.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="616.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">010a8c5</text>
+<text x="249.3" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">f371434</text>
+<text x="249.3" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="432.7" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">010a8c5</text>
+<text x="432.7" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="616.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">a656695</text>
 <text x="616.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<polyline points="66.0,138.7 341.0,144.2 616.0,135.5" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="135.5" r="4.5" fill="#338ced" stroke="#191919" stroke-width="2"><title>実行時間: 0.81</title></circle>
-<polyline points="66.0,156.1 341.0,156.3 616.0,158.4" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="158.4" r="4.5" fill="#e76624" stroke="#191919" stroke-width="2"><title>ピークメモリ: 0.67</title></circle>
-<polyline points="66.0,139.0 341.0,149.2 616.0,151.5" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="66.0,138.7 249.3,144.2 432.7,135.5 616.0,145.8" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="145.8" r="4.5" fill="#338ced" stroke="#191919" stroke-width="2"><title>実行時間: 0.75</title></circle>
+<polyline points="66.0,156.1 249.3,156.3 432.7,158.4 616.0,159.4" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="159.4" r="4.5" fill="#e76624" stroke="#191919" stroke-width="2"><title>ピークメモリ: 0.66</title></circle>
+<polyline points="66.0,139.0 249.3,149.2 432.7,151.5 616.0,151.5" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="616.0" cy="151.5" r="4.5" fill="#00a888" stroke="#191919" stroke-width="2"><title>命令数: 0.71</title></circle>
-<line x1="623.0" y1="135.5" x2="644.0" y2="135.5" stroke="#338ced" stroke-width="1"/>
-<text x="648.0" y="139.5" font-size="12" fill="#efefef" text-anchor="start">実行時間 0.81</text>
-<line x1="623.0" y1="151.5" x2="644.0" y2="153.5" stroke="#00a888" stroke-width="1"/>
-<text x="648.0" y="157.5" font-size="12" fill="#efefef" text-anchor="start">命令数 0.71</text>
-<line x1="623.0" y1="158.4" x2="644.0" y2="171.5" stroke="#e76624" stroke-width="1"/>
-<text x="648.0" y="175.5" font-size="12" fill="#efefef" text-anchor="start">ピークメモリ 0.67</text>
+<line x1="623.0" y1="145.8" x2="644.0" y2="145.8" stroke="#338ced" stroke-width="1"/>
+<text x="648.0" y="149.8" font-size="12" fill="#efefef" text-anchor="start">実行時間 0.75</text>
+<line x1="623.0" y1="151.5" x2="644.0" y2="163.8" stroke="#00a888" stroke-width="1"/>
+<text x="648.0" y="167.8" font-size="12" fill="#efefef" text-anchor="start">命令数 0.71</text>
+<line x1="623.0" y1="159.4" x2="644.0" y2="181.8" stroke="#e76624" stroke-width="1"/>
+<text x="648.0" y="185.8" font-size="12" fill="#efefef" text-anchor="start">ピークメモリ 0.66</text>
 </svg>
