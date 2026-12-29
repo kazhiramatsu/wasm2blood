@@ -1,21 +1,22 @@
 // The default allocator: a bump arena that finds its own free space.
 //
 // malloc moves a pointer through the current hole. free marks the block and subtracts its size from the live
-// bytes of its 64 KiB chunk; a chunk that reaches zero is reused whole. Before memory grows, a few chunks that
-// are at least half empty are walked and their free runs become holes.
+// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. Before memory grows, a few chunks that
+// are at least half empty are walked and their free runs become holes. Larger blocks are runs of whole chunks.
 //
-// chunk:  +0 live bytes, +4 next free chunk, +8 first header ... +65528 end
+// chunk:  +0 live bytes, +8 first header ... +65528 end
 // header: block size, | 2 once freed; or (chunks << 4) | 1 for a run of whole chunks
 // While a chunk is current, its live bytes are in g.live and +0 holds minus what was freed since, so +0 can
 // only reach zero after the chunk was retired.
-// g.heap: +0 heads of the lists of free runs by length, +65536 one byte per chunk, 1 = retired and searchable
+// g.heap: one byte per chunk of the address space: 2 = free, 1 = retired and searchable, 0 = anything else.
+// The lowest free chunks are taken first, so free space joins up by itself and there is nothing to merge.
 
 @inline(always) @overflow(wrap)
 priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
-  if n.to_u32() > 16000u32 { return heap_run(mut m, mut g, n) }
+  if n.to_u32() > 32000u32 { return heap_run(mut m[0..LEN], mut g, n) }
   let t: i32 = (n + 23i32) & (-16i32)
   let a: i32 = g.bump
-  if (a + t).to_u32() > g.end.to_u32() { return heap_refill(mut m, mut g, t) }
+  if (a + t).to_u32() > g.end.to_u32() { return heap_refill(mut m[0..LEN], mut g, t) }
   g.bump = a + t
   g.live = g.live + t
   st32(mut m, a, 0u64, t)
@@ -29,22 +30,63 @@ priv fn heap_free(mut m: [u8], mut g: G, p: i32) {
   let c: i32 = p & (-65536i32)
   let v: i32 = ld32(m, c, 0u64) - (h & (-16i32))
   st32(mut m, c, 0u64, v)
-  if v == 0i32 { chunk_release(mut m, mut g, c) }
+  if v == 0i32 { chunk_release(mut m[0..LEN], mut g, c) }
+}
+@inline(always) @overflow(wrap)
+priv fn chunk_index(a: i32) -> i32 { a >> 16i32 & 65535i32 }
+// Marks chunks i to i + k as free.
+@overflow(wrap)
+priv fn chunks_free(mut m: [u8], mut g: G, i: i32, k: i32) {
+  if k == 1i32 { st8(mut m, g.heap + i, 0u64, 2i32) } else { fill(mut m, g.heap + i, 2i32, k) }
+  g.free = g.free + k
+  if i < g.low { g.low = i }
+}
+@inline(never) @overflow(wrap)
+priv fn chunk_release(mut w: [u8], mut g: G, c: i32) {
+  let m: [u8] = own(mut w)
+  let h: i32 = ld32(m, c, 8u64)
+  chunks_free(mut m, mut g, chunk_index(c), if (h & 1i32) != 0i32 { h >> 4i32 } else { 1i32 })
+}
+// The lowest k free chunks in a row, extended by growing memory if it ends in free chunks. Zero if out of memory.
+// g.clean says whether all of it is new and therefore still zero.
+@overflow(wrap)
+priv fn chunks_take(mut m: [u8], mut g: G, k: i32) -> i32 {
+  let n: i32 = 0i32
+  g.clean = 0i32
+  if g.free != 0i32 {
+    let i: i32 = g.low
+    let first: i32 = -1i32
+    while i < g.pages {
+      if ld8u(m, g.heap + i, 0u64) == 2i32 {
+        if first < 0i32 { first = i; g.low = i }
+        n = n + 1i32
+        i = i + 1i32
+        if n == k {
+          if first == i - k { g.low = i }
+          break
+        }
+      } else {
+        n = 0i32
+        i = i + 1i32
+        while (i & 7i32) == 0i32 && i + 8i32 <= g.pages && (ld64(m, g.heap + i, 0u64) & 144680345676153346i64) == 0i64 { i = i + 8i32 }
+      }
+    }
+    if n == k {
+      fill(mut m, g.heap + i - k, 0i32, k)
+      g.free = g.free - k
+      return (i - k) << 16i32
+    }
+  }
+  let end: i32 = g.pages
+  if !heap_grow(mut g, k - n) { return 0i32 }
+  if n != 0i32 { fill(mut m, g.heap + end - n, 0i32, n); g.free = g.free - n } else { g.clean = 1i32 }
+  (end - n) << 16i32
 }
 @overflow(wrap)
-priv fn chunk_state(g: G, c: i32) -> i32 { g.heap + 65536i32 + (c >> 16i32 & 65535i32) }
-@inline(never) @overflow(wrap)
-priv fn chunk_release(mut m: [u8], mut g: G, c: i32) {
-  let h: i32 = ld32(m, c, 8u64)
-  if (h & 1i32) != 0i32 && (h >> 4i32) > 1i32 {
-    let q: i32 = run_list(g, h >> 4i32)
-    st32(mut m, c, 4u64, ld32(m, q, 0u64))
-    st32(mut m, q, 0u64, c)
-    return
-  }
-  st8(mut m, chunk_state(g, c), 0u64, 0i32)
-  st32(mut m, c, 4u64, g.free_chunk)
-  g.free_chunk = c
+priv fn heap_grow(mut g: G, k: i32) -> bool {
+  // The last chunk stays unused, so that a pointer just past a block never wraps to zero.
+  if k > 65535i32 - g.pages { return false }
+  grow(mut g, k) != (-1i32)
 }
 // Makes the next free run of at least t bytes, from a header onwards, the current hole of chunk c.
 @overflow(wrap)
@@ -67,7 +109,7 @@ priv fn next_hole(mut m: [u8], mut g: G, c: i32, from: i32, t: i32) -> bool {
   }
   false
 }
-@overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn bump_take(mut m: [u8], mut g: G, t: i32) -> i32 {
   let a: i32 = g.bump
   g.bump = a + t
@@ -79,30 +121,13 @@ priv fn bump_take(mut m: [u8], mut g: G, t: i32) -> i32 {
 priv fn chunk_reset(mut m: [u8], mut g: G, c: i32) {
   st32(mut m, c, 0u64, 0i32)
   st32(mut m, c, 8u64, 65520i32 | 2i32)
-  st8(mut m, chunk_state(g, c), 0u64, 0i32)
   g.live = 0i32
   g.bump = c + 8i32
   g.end = c + 65528i32
 }
-@overflow(wrap)
-priv fn chunk_get(mut m: [u8], mut g: G) -> i32 {
-  let c: i32 = g.free_chunk
-  if c != 0i32 { g.free_chunk = ld32(m, c, 4u64); return c }
-  let q: i32 = g.heap + 8i32
-  while q < g.heap + 320i32 {
-    let b: i32 = ld32(m, q, 0u64)
-    if b != 0i32 {
-      st32(mut m, q, 0u64, ld32(m, b, 4u64))
-      let i: i32 = (ld32(m, b, 8u64) >> 4i32) - 1i32
-      while i > 0i32 { let u: i32 = b + (i << 16i32); st32(mut m, u, 4u64, g.free_chunk); g.free_chunk = u; i = i - 1i32 }
-      return b
-    }
-    q = q + 4i32
-  }
-  heap_grow(mut g, 1i32)
-}
 @inline(never) @overflow(wrap)
-priv fn heap_refill(mut m: [u8], mut g: G, t: i32) -> i32 {
+priv fn heap_refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+  let m: [u8] = own(mut w)
   if g.end != 0i32 {
     let o: i32 = (g.end - 1i32) & (-65536i32)
     if g.bump != g.end { st32(mut m, g.bump, 0u64, (g.end - g.bump) | 2i32) }
@@ -112,91 +137,85 @@ priv fn heap_refill(mut m: [u8], mut g: G, t: i32) -> i32 {
     g.bump = 0i32
     if v == 0i32 { chunk_reset(mut m, mut g, o); return bump_take(mut m, mut g, t) }
     st32(mut m, o, 0u64, v)
-    st8(mut m, chunk_state(g, o), 0u64, 1i32)
+    st8(mut m, g.heap + chunk_index(o), 0u64, 1i32)
   }
-  if g.free_chunk == 0i32 {
+  if g.free == 0i32 {
     let i: i32 = 0i32
     while i < 16i32 {
       i = i + 1i32
       g.cursor = g.cursor + 1i32
-      if g.cursor >= g.pages { g.cursor = (g.heap >> 16i32 & 65535i32) + 2i32; if g.cursor >= g.pages { break } }
-      let c: i32 = g.cursor << 16i32
-      if ld8u(m, chunk_state(g, c), 0u64) == 1i32 {
+      if g.cursor >= g.pages { g.cursor = chunk_index(g.heap) + 1i32; if g.cursor >= g.pages { break } }
+      if ld8u(m, g.heap + g.cursor, 0u64) == 1i32 {
+        let c: i32 = g.cursor << 16i32
         let v: i32 = ld32(m, c, 0u64)
         if v <= 32768i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
           st32(mut m, c, 0u64, 0i32)
-          st8(mut m, chunk_state(g, c), 0u64, 0i32)
+          st8(mut m, g.heap + g.cursor, 0u64, 0i32)
           g.live = v
           return bump_take(mut m, mut g, t)
         }
       }
     }
   }
-  let c: i32 = chunk_get(mut m, mut g)
+  let c: i32 = chunks_take(mut m, mut g, 1i32)
   if c == 0i32 { return 0i32 }
   chunk_reset(mut m, mut g, c)
   bump_take(mut m, mut g, t)
 }
+@inline(always) @overflow(wrap)
+priv fn run_chunks(n: i32) -> i32 { ((n.to_u32().to_u64() + 65551u64) >> 16u64).to_i32() }
+@inline(always) @overflow(wrap)
+priv fn run_header(mut m: [u8], p: i32, k: i32) {
+  st32(mut m, p - 16i32, 0u64, k << 4i32)
+  st32(mut m, p - 8i32, 0u64, (k << 4i32) | 1i32)
+}
 @inline(never) @overflow(wrap)
-priv fn heap_run(mut m: [u8], mut g: G, n: i32) -> i32 {
+priv fn heap_run(mut w: [u8], mut g: G, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
   let k: i32 = run_chunks(n)
-  let c: i32 = 0i32
-  if k == 1i32 { c = chunk_get(mut m, mut g) } else {
-    let q: i32 = run_list(g, k)
-    c = ld32(m, q, 0u64)
-    if c != 0i32 { st32(mut m, q, 0u64, ld32(m, c, 4u64)) } else { c = heap_grow(mut g, k) }
-  }
+  let c: i32 = chunks_take(mut m, mut g, k)
   if c == 0i32 { return 0i32 }
-  st32(mut m, c, 0u64, k << 4i32)
-  st32(mut m, c, 8u64, (k << 4i32) | 1i32)
+  run_header(mut m, c + 16i32, k)
   c + 16i32
 }
-// Uses the address memory.grow returns, so the module may grow memory for itself in between.
+// Resizes a run where it is: gives chunks back, or takes the free ones behind it and grows memory at its end.
 @overflow(wrap)
-priv fn heap_grow(mut g: G, k: i32) -> i32 {
-  if g.pages + k > 65535i32 { return 0i32 }
-  let o: i32 = grow(mut g, k)
-  if o == (-1i32) { return 0i32 }
-  o << 16i32
+priv fn run_resize(mut m: [u8], mut g: G, p: i32, old: i32, k: i32) -> bool {
+  let end: i32 = chunk_index(p) + old
+  if k < old { chunks_free(mut m, mut g, end + k - old, old - k) } else {
+    let more: i32 = k - old
+    let i: i32 = 0i32
+    while i < more && end + i < g.pages { if ld8u(m, g.heap + end + i, 0u64) != 2i32 { return false }; i = i + 1i32 }
+    if i < more { if !heap_grow(mut g, more - i) { return false } }
+    if i != 0i32 { fill(mut m, g.heap + end, 0i32, i); g.free = g.free - i }
+  }
+  run_header(mut m, p, k)
+  true
 }
 @overflow(wrap)
-priv fn run_chunks(n: i32) -> i32 {
-  let k: i32 = ((n.to_u32().to_u64() + 65551u64) >> 16u64).to_i32()
-  if k <= 8i32 { return k }
-  let sh: i32 = 29i32 - (k - 1i32).to_u32().leading_zeros().to_i32()
-  (((k - 1i32) >> sh) + 1i32) << sh
-}
-@overflow(wrap)
-priv fn run_list(g: G, k: i32) -> i32 {
-  if k <= 8i32 { return g.heap + k * 4i32 }
-  let lg: i32 = 31i32 - (k - 1i32).to_u32().leading_zeros().to_i32()
-  g.heap + (9i32 + (lg - 3i32) * 4i32 + ((k - 1i32) >> (lg - 2i32)) - 4i32) * 4i32
-}
-@overflow(wrap)
-priv fn heap_calloc(mut m: [u8], mut g: G, a: i32, b: i32) -> i32 {
+priv fn heap_calloc(mut w: [u8], mut g: G, a: i32, b: i32) -> i32 {
+  let m: [u8] = own(mut w)
   let n: u64 = a.to_u32().to_u64() * b.to_u32().to_u64()
   if n > 4294900000u64 { return 0i32 }
   let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
-  if p != 0i32 { fill(mut m, p, 0i32, n.to_i32()) }
+  if p != 0i32 && (n <= 32000u64 || g.clean == 0i32) { fill(mut m, p, 0i32, n.to_i32()) }
   p
 }
 @overflow(wrap)
-priv fn heap_realloc(mut m: [u8], mut g: G, p: i32, n: i32) -> i32 {
+priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
   if p == 0i32 { return heap_malloc(mut m, mut g, n) }
   let h: i32 = ld32(m, p - 8i32, 0u64)
   let cap: i32 = h - 8i32
-  if (h & 1i32) != 0i32 { cap = ((h >> 4i32) << 16i32) - 16i32 }
-  if n.to_u32() <= cap.to_u32() { return p }
   if (h & 1i32) != 0i32 {
-    let k: i32 = run_chunks(n)
     let old: i32 = h >> 4i32
-    // Extending the last run is free, but only right if no free run fits: otherwise every buffer that grows
-    // step by step would leave one more unused run behind.
-    let spare: i32 = ld32(m, run_list(g, k), 0u64)
-    if spare == 0i32 && (p - 16i32) + (old << 16i32) == (g.pages << 16i32) && heap_grow(mut g, k - old) != 0i32 { st32(mut m, p - 8i32, 0u64, (k << 4i32) | 1i32); st32(mut m, p - 16i32, 0u64, k << 4i32); return p }
+    let k: i32 = run_chunks(n)
+    if k == old || run_resize(mut m, mut g, p, old, k) { return p }
+    cap = (old << 16i32) - 16i32
   } else {
+    if n.to_u32() <= cap.to_u32() { return p }
     let t: i32 = (n + 23i32) & (-16i32)
-    if n.to_u32() <= 16000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; g.live = g.live + t - h; st32(mut m, p - 8i32, 0u64, t); return p }
+    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; g.live = g.live + t - h; st32(mut m, p - 8i32, 0u64, t); return p }
   }
   let q: i32 = heap_malloc(mut m, mut g, n)
   if q == 0i32 { return 0i32 }

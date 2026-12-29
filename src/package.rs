@@ -134,7 +134,7 @@ fn initializer(module: &Module) -> Option<u32> {
 /// Field names, initial values, and pages reserved after the initial memory.
 fn allocator_state(plan: &Plan) -> (&'static [&'static str], Vec<u64>, u64) {
     match plan.allocator {
-        Allocator::Auto => (&["heap", "bump", "end", "live", "free_chunk", "cursor"], vec![plan.module.memory.0 << 16, 0, 0, 0, 0, 0], 2),
+        Allocator::Auto => (&["heap", "bump", "end", "live", "free", "low", "cursor", "clean"], vec![plan.module.memory.0 << 16, 0, 0, 0, 0, 65536, 0, 0], 1),
         Allocator::Fast => (&["bump", "end", "first"], vec![0; 3], 1),
         Allocator::Original => (&[], vec![], 0),
     }
@@ -148,7 +148,10 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         if ty.unsupported {
             continue;
         }
+        out.push_str("@inline(always) ");
         signature(out, &format!("ci{canonical}"), "m", ", index: i32", ty);
+        writeln!(out, " xci{canonical}(mut m[0..LEN], mut g, index{}) }}", arguments(ty)).unwrap();
+        signature(out, &format!("xci{canonical}"), "m", ", index: i32", ty);
         out.push_str("\n  match index {\n");
         for (index, &func) in module.table.iter().filter(|e| module.funcs[*e.1 as usize] == canonical) {
             writeln!(out, "    {index}i32 => f{func}(mut m, mut g{})", arguments(ty)).unwrap();
@@ -162,7 +165,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         let ty = module.func_type(i as u32);
         out.push_str("@inline(always) ");
         signature(out, &format!("f{i}"), "m", "", ty);
-        writeln!(out, " {}(mut m, mut g{}) }}", names[i], arguments(ty)).unwrap();
+        writeln!(out, " {}(mut m[0..LEN], mut g{}) }}", names[i], arguments(ty)).unwrap();
     }
 }
 
@@ -292,8 +295,8 @@ fn identifier(name: &str) -> String {
     if ident.is_empty() || ident.as_bytes()[0].is_ascii_digit() {
         ident.insert(0, '_');
     }
-    // `f12` and `ci3` are the names of generated functions.
-    let digits = ident.strip_prefix("ci").or(ident.strip_prefix('f'));
+    // `f12`, `x12`, `ci3` and `xci3` are the names of generated functions.
+    let digits = ["xci", "ci", "x", "f"].into_iter().find_map(|prefix| ident.strip_prefix(prefix));
     if KEYWORDS.contains(&ident.as_str()) || digits.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
         ident.push('_');
     }
@@ -381,7 +384,7 @@ pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
-        writeln!(out, " heap_{name}(mut m, mut g{}) }}", arguments(ty)).unwrap();
+        writeln!(out, " heap_{name}(mut m[0..LEN], mut g{}) }}", arguments(ty)).unwrap();
     }
 }
 
@@ -426,7 +429,7 @@ mod tests {
         let taken = reserved_names("zstd");
         assert!(taken.contains("heap_malloc") && taken.contains("arena_reset") && taken.contains("unpack"));
         assert_eq!(identifier("a.b-c"), "a_b_c");
-        assert_eq!(identifier("f12"), "f12_");
+        assert_eq!(["f12", "x3", "xci4"].map(identifier), ["f12_", "x3_", "xci4_"]);
         assert_eq!(identifier("free"), "free");
         assert_eq!(identifier("match"), "match_");
         assert_eq!(identifier("7z"), "_7z");
