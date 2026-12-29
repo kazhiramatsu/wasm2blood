@@ -1,121 +1,139 @@
-# KPI（a303806）
+# KPIs (7a2ff53)
 
-| 種別 | KPI | 目標 | 前回 | 今回 | 判定 |
+| Kind | KPI | Limit | Before | Now | Verdict |
 |---|---|---|---|---|---|
-| **必須** | 結果の不一致 | 0以下 | 0 | 0 | ✅ |
-| **必須** | 実行時間 対wasm2go（最悪） | 1未満 | 0.83 | 0.83 | ✅ |
-| **必須** | 実行時ピークメモリ 対wasm2go（最悪） | 1未満 | 0.95 | 0.95 | ✅ |
-| **必須** | 変換時間 対wasm2go（最悪） | 1未満 | 0.01 | 0.01 | ✅ |
-| **必須** | 変換ピークメモリ 対wasm2go（最悪） | 1未満 | 0.43 | 0.42 | ✅ |
-| 記録 | 変換＋ビルド時間 対wasm2go | 1未満 | 1.88 | 1.91 | — |
-| 記録 | 変換＋ビルドのピークメモリ 対wasm2go | 1未満 | 2.42 | 1.99 | — |
-| **必須** | 繰り返しで増えるメモリ | 0以下 | 0 | 0 | ✅ |
-| 目標 | 実行時間 対wasm2go（平均） | 0.80以下 | 0.71 | 0.70 | ✅ |
-| 目標 | 実行時ピークメモリ 対wasm2go（平均） | 0.70以下 | 0.65 | 0.68 | ✅ |
-| 目標 | 命令数 対wasm2go（最悪） | 1以下 | 0.96 | 0.96 | ✅ |
-| 目標 | 命令数 対wasm2go（平均） | 0.80以下 | 0.68 | 0.68 | ✅ |
-| **必須** | 実行時間 対wasm2go標準（最悪） | 1未満 | — | 0.81 | ✅ |
-| **必須** | 実行時ピークメモリ 対wasm2go標準（最悪） | 1未満 | — | 0.95 | ✅ |
-| **必須** | 変換時間 対wasm2go標準（最悪） | 1未満 | — | 0.00 | ✅ |
-| **必須** | 変換ピークメモリ 対wasm2go標準（最悪） | 1未満 | — | 0.10 | ✅ |
-| 記録 | 変換＋ビルド時間 対wasm2go標準 | 1未満 | — | 0.75 | — |
-| 記録 | 変換＋ビルドのピークメモリ 対wasm2go標準 | 1未満 | — | 1.81 | — |
-| 目標 | 実行時間 対wasm2go標準（平均） | 0.80以下 | — | 0.68 | ✅ |
-| 目標 | 命令数 対wasm2go標準（平均） | 0.80以下 | — | 0.67 | ✅ |
-| 目標 | 実行時間 対WAVM（平均） | 1以下 | 0.93 | 0.93 | ✅ |
-| 目標 | 実行時間 対WAVM（最悪） | 1以下 | 1.00 | 1.00 | ✅ |
-| 目標 | 命令数 対WAVM（平均） | 1以下 | 0.94 | 0.94 | ✅ |
-| 記録 | 実行時間 対ネイティブ（平均） | 1以下 | 1.04 | 1.04 | — |
-| 目標 | デフォルトのarena 対 元のmalloc | 0.90以下 | 0.89 | 0.89 | ✅ |
-| 目標 | --fast 対 デフォルト | 0.95以下 | 0.98 | 0.98 | ⚠️ 未達 |
-| 目標 | ヒープの大きさ 対 元のmalloc（最悪） | 1.50以下 | 1.45 | 1.45 | ✅ |
-| 目標 | インスタンス1個の物理メモリ（KB） | 64以下 | 3.12 | 3.16 | ✅ |
-| 目標 | 変換できた関数（%） | 100以上 | 100 | 100 | ✅ |
-| 目標 | ソースの膨張（最悪、倍） | 8以下 | 5.84 | 5.84 | ✅ |
-| 目標 | 変換器のメモリ確保（回／関数） | 0.50以下 | 0.43 | 0.43 | ✅ |
-| 予定 | 公式specテストの合格率（%） | 100以上 | — | — | — 未計測 |
-| 予定 | wasmtimeとの差分ファジングの不一致 | 0以下 | — | — | — 未計測 |
-| 予定 | 範囲外アクセスで必ず止まる | 100以上 | — | — | — 未計測 |
+| record | Workloads | at least 8 | — | 8 | — |
+| **must** | Wrong results | at most 0 | 0 | 0 | ✅ |
+| **must** | Run time vs wasm2go (worst) | below 1 | 0.83 | 0.83 | ✅ |
+| **must** | Peak memory at run time vs wasm2go (worst) | below 1 | 0.95 | 0.93 | ✅ |
+| **must** | Translation time vs wasm2go (worst) | below 1 | 0.01 | 0.01 | ✅ |
+| **must** | Peak memory of translation vs wasm2go (worst) | below 1 | 0.42 | 0.09 | ✅ |
+| record | Translate + build time vs wasm2go | below 1 | 1.91 | 1.89 | — |
+| record | Peak memory of translate + build vs wasm2go | below 1 | 1.99 | 1.95 | — |
+| **must** | Memory growth over repetitions | at most 0 | 0 | 0 | ✅ |
+| goal | Run time vs wasm2go (mean) | at most 0.80 | 0.70 | 0.71 | ✅ |
+| goal | Peak memory at run time vs wasm2go (mean) | at most 0.70 | 0.68 | 0.61 | ✅ |
+| goal | Instructions vs wasm2go (worst) | at most 1 | 0.96 | 0.96 | ✅ |
+| goal | Instructions vs wasm2go (mean) | at most 0.80 | 0.68 | 0.69 | ✅ |
+| **must** | Run time vs wasm2go default (worst) | below 1 | 0.81 | 0.81 | ✅ |
+| **must** | Peak memory at run time vs wasm2go default (worst) | below 1 | 0.95 | 0.92 | ✅ |
+| **must** | Translation time vs wasm2go default (worst) | below 1 | 0.00 | 0.00 | ✅ |
+| **must** | Peak memory of translation vs wasm2go default (worst) | below 1 | 0.10 | 0.02 | ✅ |
+| record | Translate + build time vs wasm2go default | below 1 | 0.75 | 0.75 | — |
+| record | Peak memory of translate + build vs wasm2go default | below 1 | 1.81 | 1.89 | — |
+| goal | Run time vs wasm2go default (mean) | at most 0.80 | 0.68 | 0.68 | ✅ |
+| goal | Instructions vs wasm2go default (mean) | at most 0.80 | 0.67 | 0.67 | ✅ |
+| goal | Run time vs WAVM (mean) | at most 1 | 0.93 | 0.94 | ✅ |
+| goal | Run time vs WAVM (worst) | at most 1 | 1.00 | 1.09 | ⚠️ not reached yet |
+| goal | Instructions vs WAVM (mean) | at most 1 | 0.94 | 0.95 | ✅ |
+| record | Run time vs native (mean) | at most 1 | 1.04 | 1.03 | — |
+| goal | Default arena vs original malloc | at most 0.90 | 0.89 | 0.88 | ✅ |
+| goal | --fast vs default | at most 0.95 | 0.98 | 0.97 | ⚠️ not reached yet |
+| goal | Heap size vs original malloc (worst) | at most 1.50 | 1.45 | 1.45 | ✅ |
+| goal | Physical memory per instance (KB) | at most 64 | 3.16 | 3.35 | ✅ |
+| goal | Functions translated (%) | at least 100 | 100 | 100 | ✅ |
+| goal | Source growth (worst, factor) | at most 8 | 5.84 | 5.81 | ✅ |
+| goal | Allocations in the translator (per function) | at most 0.50 | 0.43 | 0.27 | ✅ |
+| **must** | Official spec tests failed | at most 0 | — | 0 | ✅ |
+| record | Official spec tests covered (%) | at least 100 | — | 85.55 | — |
+| **must** | Differences from wasmtime in fuzzing | at most 0 | — | 0 | ✅ |
+| **must** | Out-of-bounds accesses that trap with `--strict` (%) | at least 100 | — | 100 | ✅ |
+| record | Run time with `--strict` vs default | at most 1 | — | 1.67 | — |
 
-## 内訳
+## Details
 
-**wasm2go -pureとの比較**（blood / wasm2go / 比）
+**Compared with wasm2go -pure** (blood / wasm2go / ratio)
 
-| 処理 | 時間 ms | ピークMB | 百万命令 |
+| Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| 実行 sha256 | 82.9 / 144.5 / **0.57** | 2.7 / 4.4 / **0.61** | 1052.8 / 1505.1 / **0.70** |
-| 実行 md5 | 48.5 / 60.8 / **0.80** | 2.7 / 4.2 / **0.63** | 336.2 / 349.7 / **0.96** |
-| 実行 crc32 | 13.9 / 21.3 / **0.65** | 2.7 / 4.5 / **0.59** | 142.6 / 285.5 / **0.50** |
-| 実行 blake3 | 46.9 / 56.6 / **0.83** | 2.7 / 4.6 / **0.58** | 529.5 / 639.0 / **0.83** |
-| 実行 zstd | 36.2 / 54.8 / **0.66** | 51.8 / 54.6 / **0.95** | 405.7 / 733.2 / **0.55** |
-| 実行 json | 93.6 / 121.7 / **0.77** | 40.7 / 48.3 / **0.84** | 1068.0 / 1528.4 / **0.70** |
-| 実行 json_small | 100.1 / 146.5 / **0.68** | 2.7 / 4.4 / **0.61** | 1301.0 / 2020.3 / **0.64** |
-| 変換 zstd | 4.8 / 413.2 / **0.01** | 15.5 / 36.7 / **0.42** | 16.9 / 4308.1 / **0.00** |
-| 変換 cjson | 4.4 / 571.0 / **0.01** | 17.6 / 51.5 / **0.34** | 13.3 / 6054.2 / **0.00** |
-| 変換 sqlite | 15.8 / 6251.4 / **0.00** | 66.0 / 412.1 / **0.16** | 226.5 / 69009.0 / **0.00** |
-| 変換＋ビルド zstd | 2423.6 / 1265.9 / **1.91** | 283.8 / 142.5 / **1.99** | — |
+| run sha256 | 82.7 / 144.5 / **0.57** | 3.9 / 7.3 / **0.54** | 1052.8 / 1505.1 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 3.9 / 7.6 / **0.51** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.3 / **0.65** | 3.9 / 7.4 / **0.53** | 142.6 / 285.5 / **0.50** |
+| run blake3 | 46.9 / 56.6 / **0.83** | 3.9 / 7.7 / **0.50** | 529.5 / 638.9 / **0.83** |
+| run zstd | 36.4 / 54.2 / **0.67** | 53.4 / 57.5 / **0.93** | 405.7 / 733.2 / **0.55** |
+| run json | 90.4 / 120.7 / **0.75** | 42.4 / 51.2 / **0.83** | 1018.3 / 1528.4 / **0.67** |
+| run json_small | 96.5 / 146.6 / **0.66** | 4.0 / 7.4 / **0.54** | 1252.0 / 2020.3 / **0.62** |
+| run sqlite | 105.6 / 126.6 / **0.83** | 7.3 / 11.8 / **0.62** | 1155.9 / 1445.1 / **0.80** |
+| translate zstd | 3.9 / 412.3 / **0.01** | 3.4 / 36.1 / **0.09** | 15.1 / 4252.0 / **0.00** |
+| translate cjson | 3.3 / 561.0 / **0.01** | 3.2 / 52.1 / **0.06** | 11.5 / 6064.9 / **0.00** |
+| translate sqlite | 11.8 / 6181.9 / **0.00** | 7.7 / 414.4 / **0.02** | 205.1 / 69117.7 / **0.00** |
+| translate + build zstd | 2435.7 / 1289.1 / **1.89** | 293.2 / 150.2 / **1.95** | — |
 
-**wasm2go標準との比較**（blood / wasm2go / 比）
+**Compared with wasm2go default** (blood / wasm2go / ratio)
 
-| 処理 | 時間 ms | ピークMB | 百万命令 |
+| Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| 実行 sha256 | 82.9 / 145.0 / **0.57** | 2.7 / 4.7 / **0.57** | 1052.8 / 1507.7 / **0.70** |
-| 実行 md5 | 48.5 / 60.8 / **0.80** | 2.7 / 4.7 / **0.56** | 336.2 / 349.6 / **0.96** |
-| 実行 crc32 | 13.9 / 21.3 / **0.65** | 2.7 / 4.6 / **0.57** | 142.6 / 285.6 / **0.50** |
-| 実行 blake3 | 46.9 / 57.7 / **0.81** | 2.7 / 4.7 / **0.56** | 529.5 / 646.7 / **0.82** |
-| 実行 zstd | 36.2 / 55.3 / **0.65** | 51.8 / 54.7 / **0.95** | 405.7 / 740.5 / **0.55** |
-| 実行 json | 93.6 / 138.7 / **0.67** | 40.7 / 48.4 / **0.84** | 1068.0 / 1633.7 / **0.65** |
-| 実行 json_small | 100.1 / 164.2 / **0.61** | 2.7 / 4.7 / **0.57** | 1301.0 / 2137.8 / **0.61** |
-| 変換 zstd | 4.8 / 2932.7 / **0.00** | 15.5 / 153.7 / **0.10** | 16.9 / 31271.9 / **0.00** |
-| 変換 cjson | 4.4 / 8400.0 / **0.00** | 17.6 / 410.6 / **0.04** | 13.3 / 99590.3 / **0.00** |
-| 変換 sqlite | 15.8 / 44980.1 / **0.00** | 66.0 / 1563.7 / **0.04** | 226.5 / 572945.4 / **0.00** |
-| 変換＋ビルド zstd | 2423.6 / 3225.6 / **0.75** | 283.8 / 156.7 / **1.81** | — |
+| run sha256 | 82.7 / 145.0 / **0.57** | 3.9 / 8.2 / **0.47** | 1052.8 / 1507.7 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 3.9 / 8.1 / **0.48** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.2 / **0.65** | 3.9 / 8.3 / **0.47** | 142.6 / 285.6 / **0.50** |
+| run blake3 | 46.9 / 57.6 / **0.81** | 3.9 / 8.2 / **0.47** | 529.5 / 646.8 / **0.82** |
+| run zstd | 36.4 / 54.8 / **0.66** | 53.4 / 58.2 / **0.92** | 405.7 / 740.5 / **0.55** |
+| run json | 90.4 / 138.2 / **0.65** | 42.4 / 51.9 / **0.82** | 1018.3 / 1632.5 / **0.62** |
+| run json_small | 96.5 / 162.8 / **0.59** | 4.0 / 8.1 / **0.49** | 1252.0 / 2137.8 / **0.59** |
+| run sqlite | 105.6 / 142.3 / **0.74** | 7.3 / 11.5 / **0.63** | 1155.9 / 1538.9 / **0.75** |
+| translate zstd | 3.9 / 2908.5 / **0.00** | 3.4 / 156.2 / **0.02** | 15.1 / 31204.7 / **0.00** |
+| translate cjson | 3.3 / 8121.2 / **0.00** | 3.2 / 397.3 / **0.01** | 11.5 / 98231.1 / **0.00** |
+| translate sqlite | 11.8 / 44113.1 / **0.00** | 7.7 / 1555.7 / **0.00** | 205.1 / 574032.4 / **0.00** |
+| translate + build zstd | 2435.7 / 3238.1 / **0.75** | 293.2 / 155.0 / **1.89** | — |
 
-| 実行 | 時間 ms（blood / WAVM / ネイティブ） | 百万命令（blood / WAVM / ネイティブ） | ピークMB（blood / WAVM / ネイティブ） |
+| Run | Time, ms (blood / WAVM / native) | Million instructions (blood / WAVM / native) | Peak, MB (blood / WAVM / native) |
 |---|---|---|---|
-| sha256 | 82.9 / 96.9 / 84.1 | 1052.8 / 1044.1 / 1007.7 | 2.7 / 43.0 / 2.7 |
-| md5 | 48.5 / 48.7 / 48.4 | 336.2 / 335.9 / 319.9 | 2.7 / 45.5 / 2.7 |
-| crc32 | 13.9 / 14.3 / 14.9 | 142.6 / 156.5 / 151.0 | 2.7 / 45.5 / 2.7 |
-| blake3 | 46.9 / 48.5 / 45.4 | 529.5 / 551.2 / 522.0 | 2.7 / 42.9 / 2.7 |
-| zstd | 36.2 / 38.1 / 26.2 | 405.7 / 419.2 / 262.5 | 51.8 / 93.7 / 44.2 |
-| json | 93.6 / 97.9 / 108.3 | 1068.0 / 1123.2 / 1030.8 | 40.7 / 90.2 / 51.6 |
-| json_small | 100.1 / 121.0 / 88.8 | 1301.0 / 1583.6 / 1216.7 | 2.7 / 43.9 / 2.7 |
+| sha256 | 82.7 / 96.9 / 84.1 | 1052.8 / 1044.1 / 1007.7 | 3.9 / 45.5 / 3.1 |
+| md5 | 48.5 / 48.7 / 48.4 | 336.2 / 335.9 / 319.9 | 3.9 / 45.6 / 3.1 |
+| crc32 | 13.9 / 14.3 / 14.9 | 142.6 / 156.5 / 151.0 | 3.9 / 45.5 / 3.1 |
+| blake3 | 46.9 / 48.6 / 45.4 | 529.5 / 551.2 / 522.0 | 3.9 / 45.5 / 3.1 |
+| zstd | 36.4 / 38.2 / 25.7 | 405.7 / 419.1 / 262.5 | 53.4 / 93.7 / 44.5 |
+| json | 90.4 / 97.7 / 108.0 | 1018.3 / 1123.2 / 1030.8 | 42.4 / 90.3 / 51.6 |
+| json_small | 96.5 / 121.1 / 88.8 | 1252.0 / 1583.6 / 1216.7 | 4.0 / 46.5 / 3.1 |
+| sqlite | 105.6 / 97.2 / — | 1155.9 / 1037.0 / — | 7.3 / 81.4 / — |
 
-## 測り方
+**The converter in Blood and the one in Rust**, by number of threads (time, ms / peak, MB / million instructions)
 
-| ID | KPI | 測り方 |
+| Module | Converter | 1 | 2 | 4 |
+|---|---|---|---|---|
+| sqlite | Blood | 26.4 / 5.1 / 204.2 | 15.3 / 6.4 / 204.8 | 10.8 / 7.9 / 205.1 |
+| sqlite | Rust | 29.0 / 24.5 / 222.6 | 18.5 / 30.6 / 222.8 | 16.5 / 38.7 / 223.1 |
+| esbuild | Blood | 399.6 / 34.4 / 4013.8 | 215.0 / 40.0 / 4015.7 | 130.3 / 45.0 / 4016.7 |
+| esbuild | Rust | 419.9 / 86.3 / 4489.5 | 249.9 / 105.8 / 4490.2 | 166.7 / 135.8 / 4491.3 |
+
+## How it is measured
+
+| ID | KPI | How it is measured |
 |---|---|---|
-| `correct` | 結果の不一致 | 全ワークロードの答えがwasm2go、各アロケータと一致しない回数。heap_stressが見つけた破損も含む |
-| `run.time.worst` | 実行時間 対wasm2go（最悪） | 7ワークロードの時間比のうち最も悪い値 |
-| `run.memory.worst` | 実行時ピークメモリ 対wasm2go（最悪） | 同じワークロードを走らせたプロセスの最大RSSの比。最も悪い値 |
-| `convert.time.worst` | 変換時間 対wasm2go（最悪） | zstd、cJSON、SQLiteの変換時間の比。最も悪い値 |
-| `convert.memory.worst` | 変換ピークメモリ 対wasm2go（最悪） | 同じ変換の最大RSSの比。最も悪い値 |
-| `whole.time` | 変換＋ビルド時間 対wasm2go | zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の半分近くを使う |
-| `whole.memory` | 変換＋ビルドのピークメモリ 対wasm2go | 上の手順の最大RSSの比。中身のないBloodプログラムだけで約250MBを使うため、このプロジェクトでは1未満にできない |
-| `heap.leak` | 繰り返しで増えるメモリ | JSON処理の2回目と12回目の線形メモリの差（ページ） |
-| `run.time.mean` | 実行時間 対wasm2go（平均） | 7ワークロードの時間比の幾何平均 |
-| `run.memory.mean` | 実行時ピークメモリ 対wasm2go（平均） | 最大RSSの比の幾何平均 |
-| `run.count.worst` | 命令数 対wasm2go（最悪） | 同じWASM関数を同じ入力で呼び、CPUが実行した命令の数の比。最も悪い値 |
-| `run.count.mean` | 命令数 対wasm2go（平均） | 命令数の比の幾何平均 |
-| `goasm.time.worst` | 実行時間 対wasm2go標準（最悪） | `-pure`を付けないwasm2goとの比。変換中にGoコンパイラの出力をアセンブリとして書き出すモード |
-| `goasm.memory.worst` | 実行時ピークメモリ 対wasm2go標準（最悪） | 最大RSSの比のうち最も悪い値 |
-| `goasm.convert.time.worst` | 変換時間 対wasm2go標準（最悪） | zstd、cJSON、SQLiteの変換時間の比。wasm2goが呼ぶGoコンパイラの時間を含む。最も悪い値 |
-| `goasm.convert.memory.worst` | 変換ピークメモリ 対wasm2go標準（最悪） | 同じ変換の最大RSSの比。最も悪い値 |
-| `goasm.whole.time` | 変換＋ビルド時間 対wasm2go標準 | `whole.time`と同じ手順を標準モードで行った場合との比 |
-| `goasm.whole.memory` | 変換＋ビルドのピークメモリ 対wasm2go標準 | 上の手順の最大RSSの比 |
-| `goasm.time.mean` | 実行時間 対wasm2go標準（平均） | 7ワークロードの時間比の幾何平均 |
-| `goasm.count.mean` | 命令数 対wasm2go標準（平均） | 命令数の比の幾何平均 |
-| `wavm.time.mean` | 実行時間 対WAVM（平均） | WAVMで同じWASMを実行した時間との比の幾何平均。WAVMは事前にコンパイルし、実行だけを測る |
-| `wavm.time.worst` | 実行時間 対WAVM（最悪） | 7ワークロードの時間比のうち最も悪い値 |
-| `wavm.count.mean` | 命令数 対WAVM（平均） | 同じ処理の命令数の比の幾何平均 |
-| `native.time.mean` | 実行時間 対ネイティブ（平均） | 同じCのソースを`clang -O3`で直接ビルドしたものとの比。どこまで縮められるかの目安 |
-| `alloc.default` | デフォルトのarena 対 元のmalloc | cJSONの時間比（6MB級1回と1KB級2万回の幾何平均） |
-| `alloc.fast` | --fast 対 デフォルト | 同上。1に近いと、--fastのリスクを取る意味がない |
-| `heap.worst` | ヒープの大きさ 対 元のmalloc（最悪） | ランダム、固定物あり、サイズ変化、JSONの4種で、線形メモリの最大ページ数の比 |
-| `instance.kb` | インスタンス1個の物理メモリ（KB） | zstdのインスタンスを32個増やしたときのRSSの増分 |
-| `convert.covered` | 変換できた関数（%） | esbuild 0.28.2の全関数のうち |
-| `convert.growth` | ソースの膨張（最悪、倍） | 生成したコード ÷ WASM。zstd、cJSON、SQLite、esbuild |
-| `convert.allocations` | 変換器のメモリ確保（回／関数） | esbuildの変換中にヒープ確保を呼んだ回数 ÷ 関数の数 |
-| `spec` | 公式specテストの合格率（%） | 手順2で測る |
-| `fuzz` | wasmtimeとの差分ファジングの不一致 | 手順2で測る |
-| `strict` | 範囲外アクセスで必ず止まる | 手順2の厳密モードで測る |
+| `workloads` | Workloads | Number of workloads that the run-time KPIs cover. When it changes, those are not compared with the previous commit |
+| `correct` | Wrong results | How often the answer of any workload differs from wasm2go or between allocators, plus the corruption that heap_stress finds |
+| `run.time.worst` | Run time vs wasm2go (worst) | Worst time ratio among the 8 workloads |
+| `run.memory.worst` | Peak memory at run time vs wasm2go (worst) | Worst ratio of the maximum RSS of processes that run the same workload |
+| `convert.time.worst` | Translation time vs wasm2go (worst) | Worst ratio of the time to translate zstd, cJSON and SQLite |
+| `convert.memory.worst` | Peak memory of translation vs wasm2go (worst) | Worst ratio of the maximum RSS during the same translations |
+| `whole.time` | Translate + build time vs wasm2go | Ratio of the time until a small program that uses zstd is finished, starting with empty caches. Blood needs about 40% of this even for an empty program |
+| `whole.memory` | Peak memory of translate + build vs wasm2go | Ratio of the maximum RSS of the steps above. On a clean machine, Blood needs about 240 MB for an empty program alone |
+| `heap.leak` | Memory growth over repetitions | Difference in linear memory between the 2nd and the 12th round of JSON processing (pages) |
+| `run.time.mean` | Run time vs wasm2go (mean) | Geometric mean of the time ratios of the 8 workloads |
+| `run.memory.mean` | Peak memory at run time vs wasm2go (mean) | Geometric mean of the ratios of maximum RSS |
+| `run.count.worst` | Instructions vs wasm2go (worst) | Worst ratio of CPU instructions executed when the same Wasm function is called with the same input |
+| `run.count.mean` | Instructions vs wasm2go (mean) | Geometric mean of the instruction ratios |
+| `goasm.time.worst` | Run time vs wasm2go default (worst) | Ratio to wasm2go without `-pure`, the mode that writes the output of the Go compiler as assembly during translation |
+| `goasm.memory.worst` | Peak memory at run time vs wasm2go default (worst) | Worst ratio of maximum RSS |
+| `goasm.convert.time.worst` | Translation time vs wasm2go default (worst) | Worst ratio of the time to translate zstd, cJSON and SQLite, including the Go compiler that wasm2go calls |
+| `goasm.convert.memory.worst` | Peak memory of translation vs wasm2go default (worst) | Worst ratio of the maximum RSS during the same translations |
+| `goasm.whole.time` | Translate + build time vs wasm2go default | Ratio to the steps of `whole.time` in the default mode |
+| `goasm.whole.memory` | Peak memory of translate + build vs wasm2go default | Ratio of the maximum RSS of the steps above |
+| `goasm.time.mean` | Run time vs wasm2go default (mean) | Geometric mean of the time ratios of the 8 workloads |
+| `goasm.count.mean` | Instructions vs wasm2go default (mean) | Geometric mean of the instruction ratios |
+| `wavm.time.mean` | Run time vs WAVM (mean) | Geometric mean of the ratios to the time that WAVM needs for the same Wasm. WAVM compiles ahead of time, and only execution is measured |
+| `wavm.time.worst` | Run time vs WAVM (worst) | Worst time ratio among the 8 workloads |
+| `wavm.count.mean` | Instructions vs WAVM (mean) | Geometric mean of the instruction ratios for the same work |
+| `native.time.mean` | Run time vs native (mean) | Ratio to the same C source built directly with `clang -O3` (without SQLite). Shows how much room is left |
+| `alloc.default` | Default arena vs original malloc | Time ratio for cJSON (geometric mean of one 6 MB document and 20,000 documents of 1 KB) |
+| `alloc.fast` | --fast vs default | As above. Close to 1, --fast is not worth its risks |
+| `heap.worst` | Heap size vs original malloc (worst) | Ratio of the largest number of linear memory pages in four patterns: random, with long-lived blocks, changing sizes, JSON |
+| `instance.kb` | Physical memory per instance (KB) | Growth of the RSS per instance from 1024 to 3072 zstd instances |
+| `convert.covered` | Functions translated (%) | Of all functions in esbuild 0.28.2 |
+| `convert.growth` | Source growth (worst, factor) | Generated code ÷ Wasm, for zstd, cJSON, SQLite and esbuild |
+| `convert.allocations` | Allocations in the translator (per function) | Heap allocations while translating esbuild on one thread ÷ number of functions |
+| `spec` | Official spec tests failed | Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN) |
+| `spec.coverage` | Official spec tests covered (%) | Share of all assertions that ran and passed (`--strict`). The others need unsupported features, link modules or test the text format |
+| `fuzz` | Differences from wasmtime in fuzzing | Calls the functions of 240 random modules, a third of them from wasm-smith, and counts differences from wasmtime in results, traps and the whole memory. Total for the same four modes as the spec tests. The modules change with every commit |
+| `strict` | Out-of-bounds accesses that trap with `--strict` (%) | Share of the out-of-bounds memory accesses in the official spec tests that trapped |
+| `strict.time` | Run time with `--strict` vs default | Time ratio for zstd and cJSON with a 6 MB document (geometric mean) |
