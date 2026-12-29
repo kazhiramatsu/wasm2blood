@@ -135,7 +135,11 @@ fn initializer(module: &Module) -> Option<u32> {
 /// Field names, initial values, and pages reserved after the initial memory.
 fn allocator_state(plan: &Plan) -> (&'static [&'static str], Vec<u64>, u64) {
     match plan.allocator {
-        Allocator::Auto => (&["heap", "bump", "end", "live", "free", "low", "cursor", "clean"], vec![plan.module.memory.0 << 16, 0, 0, 0, 0, 65536, 0, 0], 1),
+        Allocator::Auto => (
+            &["heap", "bump", "end", "live", "bump2", "end2", "live2", "free", "low", "cursor", "clean"],
+            vec![plan.module.memory.0 << 16, 0, 0, 0, 0, 0, 0, 0, 65536, 0, 0],
+            1,
+        ),
         Allocator::Fast => (&["bump", "end", "first"], vec![0; 3], 1),
         Allocator::Original => (&[], vec![], 0),
     }

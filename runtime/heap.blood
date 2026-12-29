@@ -1,8 +1,9 @@
 // The default allocator: a bump arena that finds its own free space.
 //
 // malloc moves a pointer through the current hole. free marks the block and subtracts its size from the live
-// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. Before memory grows, a few chunks that
-// are at least half empty are walked and their free runs become holes. Larger blocks are runs of whole chunks.
+// bytes of its 64 KiB chunk; a chunk that reaches zero is free as a whole. When a hole is used up, a few chunks are
+// looked at, and the free runs of one that is at least half empty become the next holes. Failing that, the hole is a
+// free chunk, or new memory. Blocks that do not fit a chunk are runs of whole chunks.
 //
 // chunk:  +0 live bytes, +8 first header ... +65528 end
 // header: block size, | 2 once freed; or (chunks << 4) | 1 for a run of whole chunks
@@ -125,8 +126,30 @@ priv fn chunk_reset(mut m: [u8], mut g: G, c: i32) {
   g.bump = c + 8i32
   g.end = c + 65528i32
 }
+@overflow(wrap)
+priv fn swap_holes(mut g: G) {
+  let bump: i32 = g.bump
+  let end: i32 = g.end
+  let live: i32 = g.live
+  g.bump = g.bump2
+  g.end = g.end2
+  g.live = g.live2
+  g.bump2 = bump
+  g.end2 = end
+  g.live2 = live
+}
+// Larger blocks have a hole of their own. One of them would otherwise discard many small holes that it does not fit.
 @inline(never) @overflow(wrap)
 priv fn heap_refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if t <= 1024i32 { return refill(mut m[0..LEN], mut g, t) }
+  swap_holes(mut g)
+  let p: i32 = if (g.bump + t).to_u32() <= g.end.to_u32() { bump_take(mut m, mut g, t) } else { refill(mut m[0..LEN], mut g, t) }
+  swap_holes(mut g)
+  p
+}
+@inline(never) @overflow(wrap)
+priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
   let m: [u8] = own(mut w)
   if g.end != 0i32 {
     let o: i32 = (g.end - 1i32) & (-65536i32)
@@ -139,21 +162,19 @@ priv fn heap_refill(mut w: [u8], mut g: G, t: i32) -> i32 {
     st32(mut m, o, 0u64, v)
     st8(mut m, g.heap + chunk_index(o), 0u64, 1i32)
   }
-  if g.free == 0i32 {
-    let i: i32 = 0i32
-    while i < 16i32 {
-      i = i + 1i32
-      g.cursor = g.cursor + 1i32
-      if g.cursor >= g.pages { g.cursor = chunk_index(g.heap) + 1i32; if g.cursor >= g.pages { break } }
-      if ld8u(m, g.heap + g.cursor, 0u64) == 1i32 {
-        let c: i32 = g.cursor << 16i32
-        let v: i32 = ld32(m, c, 0u64)
-        if v <= 32768i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
-          st32(mut m, c, 0u64, 0i32)
-          st8(mut m, g.heap + g.cursor, 0u64, 0i32)
-          g.live = v
-          return bump_take(mut m, mut g, t)
-        }
+  let i: i32 = 0i32
+  while i < 16i32 {
+    i = i + 1i32
+    g.cursor = g.cursor + 1i32
+    if g.cursor >= g.pages { g.cursor = chunk_index(g.heap) + 1i32; if g.cursor >= g.pages { break } }
+    if ld8u(m, g.heap + g.cursor, 0u64) == 1i32 {
+      let c: i32 = g.cursor << 16i32
+      let v: i32 = ld32(m, c, 0u64)
+      if v <= 32768i32 && next_hole(mut m, mut g, c, c + 8i32, t) {
+        st32(mut m, c, 0u64, 0i32)
+        st8(mut m, g.heap + g.cursor, 0u64, 0i32)
+        g.live = v
+        return bump_take(mut m, mut g, t)
       }
     }
   }
