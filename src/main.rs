@@ -19,6 +19,7 @@ usage: wasm2blood INPUT.wasm -o DIR [options]
   --keep-malloc          keep the module's own malloc
   --malloc-fns LIST      function indices for modules without names, e.g. malloc=75,free=78,calloc=80,realloc=81
   --allow-unsupported    turn functions that cannot be translated into traps
+  --state-machines       write every function the way that is meant for very deep nesting; slower, for testing
   -j N                   threads (default: all cores)
 
 By default malloc is replaced with an arena that reclaims freed memory by itself, but only if the whole malloc
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(1);
     let (mut input, mut out, mut name, mut family) = (None, None, None, None);
-    let (mut allocator, mut allow_unsupported) = (Allocator::Auto, false);
+    let (mut allocator, mut allow_unsupported, mut state_machines) = (Allocator::Auto, false, false);
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| Error::new(format!("{arg} needs a value")));
@@ -71,6 +72,10 @@ fn run() -> Result<(), Error> {
                 allow_unsupported = true;
                 continue;
             }
+            "--state-machines" => {
+                state_machines = true;
+                continue;
+            }
             "--fast" => Allocator::Fast,
             "--keep-malloc" => Allocator::Original,
             _ if arg.starts_with('-') || input.is_some() => return Err(Error::new(format!("unexpected argument {arg}\n\n{USAGE}"))),
@@ -94,7 +99,7 @@ fn run() -> Result<(), Error> {
     }
 
     let wasm = fs::read(&input).map_err(|e| Error::new(format!("{}: {e}", input.display())))?;
-    let options = Options { name, allocator, family, threads, allow_unsupported };
+    let options = Options { name, allocator, family, threads, allow_unsupported, state_machines };
     let staging = Staging::new(&out)?;
     let report = translate(&wasm, &options, &mut |name, text| fs::write(staging.dir.join(name), text))?;
     staging.publish(&out)?;

@@ -144,7 +144,8 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
         let wasm = module(tools, name);
         let bytes = fs::read(&wasm)?;
-        let options = wasm2blood::Options { name: name.into(), allocator: Default::default(), family: None, threads: 1, allow_unsupported: true };
+        let options =
+            wasm2blood::Options { name: name.into(), allocator: Default::default(), family: None, threads: 1, allow_unsupported: true, state_machines: false };
         let mut code = 0;
         let mut write = |file: &str, text: &str| {
             code += if file.starts_with("code_") { text.len() } else { 0 };

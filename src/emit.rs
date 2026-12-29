@@ -8,7 +8,6 @@ use crate::{
     ir::{Arena, Id, Label, List, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
-    reader::Unsupported,
 };
 
 /// Blood 0.0.26 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
@@ -31,6 +30,10 @@ struct Region {
 #[derive(Default)]
 pub struct Buffers {
     regions: Vec<Region>,
+    /// In a state machine: the state that a jump to each enclosing label leads to.
+    states: Vec<(Label, u32)>,
+    /// Labels inside the statement that `fits` looks at.
+    inner: Vec<Label>,
     locals: Vec<bool>,
     slots: Vec<[bool; 4]>,
 }
@@ -48,22 +51,45 @@ struct Emit<'e, 'f, 'm> {
     uses_memory: bool,
     /// What calls pass on: `m`, or the parameter itself if this function has no use for memory.
     memory: &'static str,
+    /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
+    /// already ended with a jump.
+    piece: u32,
+    states: u32,
+    ended: bool,
 }
 
 macro_rules! put {
     ($self:ident, $($part:expr),+) => {{ $( $self.out.push_str($part); )+ }};
 }
 
-/// Appends one function, or leaves `out` as it was and says why it cannot be expressed.
-pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, buffers: &mut Buffers, out: &mut String) -> Result<(), Unsupported> {
+/// Appends one function. A function that nests deeper than Blood allows becomes a state machine; `flat` asks for
+/// that in any case.
+pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, flat: bool, buffers: &mut Buffers, out: &mut String) {
     let start = out.len();
-    let mut e = Emit { ir, module, out, buffers, indent: 0, cost: 0, max_cost: 0, uses_flag: false, uses_memory: false, memory: "w" };
-    e.function(func, function);
-    if e.max_cost > MAX_COST {
+    // For testing, states are cut as small as they can be.
+    let piece = if flat { WHILE_COST + MATCH_COST } else { MAX_COST };
+    for flat in [flat, true] {
         out.truncate(start);
-        return Err("nested too deeply for the Blood compiler");
+        let mut e = Emit {
+            ir,
+            module,
+            out,
+            buffers,
+            indent: 0,
+            cost: 0,
+            max_cost: 0,
+            uses_flag: false,
+            uses_memory: false,
+            memory: "w",
+            piece,
+            states: 0,
+            ended: false,
+        };
+        e.function(func, function, flat);
+        if e.max_cost <= MAX_COST {
+            break;
+        }
     }
-    Ok(())
 }
 
 /// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
@@ -106,7 +132,7 @@ pub fn number(out: &mut String, mut value: u64) {
 }
 
 impl<'f> Emit<'_, 'f, '_> {
-    fn function(&mut self, func: u32, function: &Function<'f, '_>) {
+    fn function(&mut self, func: u32, function: &Function<'f, '_>, flat: bool) {
         self.buffers.locals.clear();
         self.buffers.locals.resize(function.locals.len(), false);
         self.buffers.slots.clear();
@@ -159,8 +185,11 @@ impl<'f> Emit<'_, 'f, '_> {
             }
         }
         let after_lets = self.out.len();
-        let count = self.ir.items(function.body).len();
-        for (i, id) in self.ir.items(function.body).enumerate() {
+        if flat {
+            self.state_machine(function.body, function.result.is_some());
+        }
+        let count = if flat { 0 } else { self.ir.items(function.body).len() };
+        for (i, id) in self.ir.items(function.body).take(count).enumerate() {
             match self.ir.get(id) {
                 Node::Return(value) if i + 1 == count => {
                     self.line();
@@ -170,7 +199,7 @@ impl<'f> Emit<'_, 'f, '_> {
             }
         }
         if let Some(ty) = function.result
-            && !matches!(self.ir.last(function.body), Some(Node::Return(_)))
+            && (flat || !matches!(self.ir.last(function.body), Some(Node::Return(_))))
         {
             self.line();
             put!(self, "assert false");
@@ -561,7 +590,12 @@ impl<'f> Emit<'_, 'f, '_> {
 
     fn jump(&mut self, label: Label) {
         let regions = &mut self.buffers.regions;
-        let inner = regions.last_mut().expect("a jump inside a region");
+        let Some(inner) = regions.last_mut() else {
+            let at = self.buffers.states.binary_search_by_key(&label, |s| s.0).expect("the target encloses the jump");
+            let state = self.buffers.states[at].1;
+            self.go(state);
+            return put!(self, "; continue");
+        };
         if inner.label == label {
             let is_loop = inner.is_loop;
             return put!(self, if is_loop { "continue" } else { "break" });
@@ -574,6 +608,152 @@ impl<'f> Emit<'_, 'f, '_> {
         put!(self, "br = ");
         number(self.out, label as u64);
         put!(self, "i32; break");
+    }
+
+    // ---- state machines ----
+
+    /// `while true { match pc { 0 => {..} 1 => {..} } }`: every statement that is too deep, or that is left by a jump
+    /// from inside a loop of its own, is cut into states. Everything else keeps its structure.
+    fn state_machine(&mut self, body: List<'f>, returns: bool) {
+        self.line();
+        put!(self, "let pc: i32 = 0i32");
+        self.line();
+        put!(self, "while true {");
+        self.nested(WHILE_COST, |e| {
+            e.line();
+            put!(e, "match pc {");
+            e.nested(MATCH_COST, |e| {
+                e.states = 1;
+                e.open_state(0);
+                e.flat_list(body);
+                if !e.ended {
+                    // Only a function without a result reaches its end this way.
+                    e.line();
+                    put!(e, if returns { "assert false" } else { "return" });
+                }
+                e.line();
+                put!(e, "}");
+                e.line();
+                put!(e, "_ => { assert false }");
+            });
+        });
+    }
+
+    fn new_state(&mut self) -> u32 {
+        self.states += 1;
+        self.states - 1
+    }
+
+    fn open_state(&mut self, state: u32) {
+        self.line();
+        number(self.out, state as u64);
+        put!(self, "i32 => {");
+        self.ended = false;
+    }
+
+    /// Ends the current state, continuing with `next` unless it has jumped already, and starts `state`.
+    fn switch_state(&mut self, next: u32, state: u32) {
+        if !self.ended {
+            self.line();
+            self.go(next);
+        }
+        self.line();
+        put!(self, "}");
+        self.open_state(state);
+    }
+
+    fn go(&mut self, state: u32) {
+        put!(self, "pc = ");
+        number(self.out, state as u64);
+        put!(self, "i32");
+    }
+
+    fn flat_list(&mut self, list: List<'f>) {
+        let ir = self.ir;
+        ir.items(list).for_each(|id| self.flat_stmt(id));
+    }
+
+    fn flat_stmt(&mut self, id: Id<'f>) {
+        let node = self.ir.get(id);
+        if let Node::Seq(list) = node {
+            return self.flat_list(list);
+        }
+        if self.fits(id, WHILE_COST + MATCH_COST) {
+            self.ended = matches!(node, Node::Br(_) | Node::Return(_) | Node::ReturnVoid);
+            return self.stmt(id);
+        }
+        match node {
+            Node::Block(label, body) => {
+                let after = self.new_state();
+                self.buffers.states.push((label, after));
+                self.flat_list(body);
+                self.buffers.states.pop();
+                self.switch_state(after, after);
+            }
+            Node::Loop(label, body) => {
+                let head = self.new_state();
+                self.switch_state(head, head);
+                self.buffers.states.push((label, head));
+                self.flat_list(body);
+                self.buffers.states.pop();
+                let after = self.new_state();
+                self.switch_state(after, after);
+            }
+            Node::If(cond, yes, no) => {
+                let (then, after) = (self.new_state(), self.new_state());
+                let other = if self.ir.items(no).len() > 0 { self.new_state() } else { after };
+                self.line();
+                put!(self, "pc = if ");
+                self.cond(cond);
+                put!(self, " { ");
+                number(self.out, then as u64);
+                put!(self, "i32 } else { ");
+                number(self.out, other as u64);
+                put!(self, "i32 }");
+                self.ended = true;
+                self.switch_state(then, then);
+                self.flat_list(yes);
+                if other != after {
+                    self.switch_state(after, other);
+                    self.flat_list(no);
+                }
+                self.switch_state(after, after);
+            }
+            _ => unreachable!("only nested statements can fail to fit"),
+        }
+    }
+
+    fn jumps_stay_inside(&self, id: Id<'f>) -> bool {
+        match self.ir.get(id) {
+            Node::BrTable(_, list) | Node::Seq(list) => self.ir.items(list).all(|id| self.jumps_stay_inside(id)),
+            Node::Br(label) => self.buffers.inner.contains(&label),
+            _ => true,
+        }
+    }
+
+    /// Whether a statement can stay in one piece inside a state.
+    fn fits(&mut self, id: Id<'f>, cost: u32) -> bool {
+        let ir = self.ir;
+        let (more, label, lists) = match ir.get(id) {
+            Node::Seq(list) => (0, None, [Some(list), None]),
+            Node::If(_, yes, no) => (IF_COST, None, [Some(yes), Some(no)]),
+            // Its arms only jump, so it never needs to be cut.
+            Node::BrTable(..) => return self.buffers.inner.is_empty() || self.jumps_stay_inside(id),
+            Node::Block(label, body) | Node::Loop(label, body) => (WHILE_COST, Some(label), [Some(body), None]),
+            // `continue` reaches the state machine only if no loop is in between.
+            Node::Br(label) | Node::BrIf(label, _) => return self.buffers.inner.is_empty() || self.buffers.inner.contains(&label),
+            _ => return true,
+        };
+        let cost = cost + more;
+        if cost > self.piece {
+            return false;
+        }
+        self.buffers.inner.extend(label);
+        let fits = lists.into_iter().flatten().all(|list| ir.items(list).all(|id| self.fits(id, cost)));
+        if label.is_some() {
+            self.buffers.inner.pop();
+        }
+        fits
     }
 
     fn br_table(&mut self, index: Id<'f>, arms: List<'f>) {

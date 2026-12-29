@@ -32,7 +32,10 @@ fn run(test: &str, libraries: &[Library], body: &str) -> String {
     let (mut members, mut deps) = (String::new(), String::new());
     for library in libraries {
         let name = library.fixture;
-        output(Command::new(env!("CARGO_BIN_EXE_wasm2blood")).arg(fixtures.join(name).with_extension("wasm")).arg("-o").arg(dir.join(name)).args(library.args));
+        // Modules that a test makes itself are in the temporary directory.
+        let made = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).with_extension("wasm");
+        let wasm = if made.exists() { made } else { fixtures.join(name).with_extension("wasm") };
+        output(Command::new(env!("CARGO_BIN_EXE_wasm2blood")).arg(wasm).arg("-o").arg(dir.join(name)).args(library.args));
         members += &format!("\"{name}\", ");
         deps += &format!("Dep {{ name: \"{name}\", source: .Path {{ path: \"../{name}\" }}, caps: [] }}, ");
     }
@@ -122,11 +125,10 @@ fn xxhash64() {
     assert_eq!(run("hash_xxhash64", &[library("hash_xxhash64")], &body), format!("{} {}\n", 0x44bc2cf5ad770999u64, 0x92613613fc489f44u64));
 }
 
-#[test]
-fn zstd_decompresses() {
+fn zstd(test: &str, args: &'static [&'static str]) {
     let text = run(
-        "zstd",
-        &[library("zstd")],
+        test,
+        &[Library { fixture: "zstd", args }],
         "
   let src: Vec<u8> = std.sys.Fs.read(\"FIXTURES/words.zst\")?
   let i: zstd.Instance = zstd.new()
@@ -142,6 +144,17 @@ fn zstd_decompresses() {
 ",
     );
     assert_eq!(text, "394954 12829312558434908914\n".repeat(3));
+}
+
+#[test]
+fn zstd_decompresses() {
+    zstd("zstd", &[]);
+}
+
+/// Every statement that can be cut into states is, which real code only needs when it nests very deeply.
+#[test]
+fn zstd_as_state_machines() {
+    zstd("zstd_flat", &["--state-machines"]);
 }
 
 /// The module starts with 16 MiB, so a 20 MB buffer makes it grow and call `emscripten_notify_memory_growth`.
@@ -244,4 +257,108 @@ fn heap_keeps_contents_and_reuses_memory() {
         assert!(words[2].parse::<u32>().unwrap() < limit, "{text}");
     }
     assert_eq!(text.lines().count(), 4);
+}
+
+/// Far deeper than Blood accepts: `if`s, blocks and loops around each other, with jumps that leave many at once.
+mod deep_nesting {
+    const DEPTH: u32 = 400;
+
+    /// `r` collects the path taken, `c` counts loop ends.
+    pub fn wat(d: u32) -> String {
+        if d == DEPTH {
+            return "(local.set $r (i32.add (local.get $r) (i32.const 1)))".into();
+        }
+        let inner = wat(d + 1);
+        let mark = format!("(local.set $r (i32.add (i32.mul (local.get $r) (i32.const 31)) (i32.const {d})))");
+        match d % 40 {
+            7 => format!(
+                "(loop $l{d} {inner} (local.set $c (i32.add (local.get $c) (i32.const 1))) (br_if $l{d} (i32.and (i32.lt_u (local.get $c) (i32.const 40)) (i32.eqz (i32.rem_u (local.get $c) (i32.const 3)))))) {mark}"
+            ),
+            13 | 26 => format!(
+                "(block $b{d} (br_if $b{d} (i32.eq (local.get $k) (i32.const {d}))) {inner} {mark} (br_if $b{} (i32.eq (local.get $k) (i32.const {}))) {mark}) {mark}",
+                if d > 150 { d / 40 * 40 - 120 + 13 } else { d },
+                1000 + d
+            ),
+            _ if d % 2 == 0 => format!("(if (i32.gt_u (local.get $n) (i32.const {d})) (then {inner} {mark}) (else {mark} {mark}))"),
+            _ => format!("(if (i32.gt_u (local.get $n) (i32.const {d})) (then {mark} {inner}))"),
+        }
+    }
+
+    /// The same program in Rust. Returns the label a jump is on its way to.
+    pub fn run(d: u32, n: u32, k: u32, r: &mut i32, c: &mut u32) -> Option<u32> {
+        let mark = |r: &mut i32| *r = r.wrapping_mul(31).wrapping_add(d as i32);
+        if d == DEPTH {
+            *r = r.wrapping_add(1);
+            return None;
+        }
+        match d % 40 {
+            7 => loop {
+                if let Some(to) = run(d + 1, n, k, r, c) {
+                    return Some(to);
+                }
+                *c += 1;
+                if *c >= 40 || !c.is_multiple_of(3) {
+                    break;
+                }
+            },
+            13 | 26 => {
+                let mut body = || {
+                    if k == d {
+                        return Some(d);
+                    }
+                    if let Some(to) = run(d + 1, n, k, r, c) {
+                        return Some(to);
+                    }
+                    mark(r);
+                    if k == 1000 + d {
+                        return Some(if d > 150 { d / 40 * 40 - 120 + 13 } else { d });
+                    }
+                    mark(r);
+                    None
+                };
+                if let Some(to) = body()
+                    && to != d
+                {
+                    return Some(to);
+                }
+            }
+            _ if d % 2 == 0 => {
+                if n > d {
+                    if let Some(to) = run(d + 1, n, k, r, c) {
+                        return Some(to);
+                    }
+                } else {
+                    mark(r);
+                }
+            }
+            _ => {
+                if n > d {
+                    mark(r);
+                    return run(d + 1, n, k, r, c);
+                }
+                return None;
+            }
+        }
+        mark(r);
+        None
+    }
+}
+
+#[test]
+fn very_deep_nesting_becomes_a_state_machine() {
+    let wat = format!(
+        r#"(module (func (export "f") (param $n i32) (param $k i32) (result i32) (local $r i32) (local $c i32) {} (local.get $r)))"#,
+        deep_nesting::wat(0)
+    );
+    fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("deep_nesting.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let (mut body, mut want) = (String::from("  let i: deep_nesting.Instance = deep_nesting.new()\n"), String::new());
+    for n in [0, 1, 6, 8, 14, 33, 150, 399, 1000] {
+        for k in [0, 13, 26, 53, 213, 346, 1013, 1173, 1253, 1386] {
+            body += &format!("  std.sys.Stdio.write_out(\"${{deep_nesting.f(mut i, {n}i32, {k}i32)}}\\n\")?\n");
+            let (mut r, mut c) = (0, 0);
+            assert_eq!(deep_nesting::run(0, n, k, &mut r, &mut c), None);
+            want += &format!("{r}\n");
+        }
+    }
+    assert_eq!(run("deep", &[library("deep_nesting")], &body), want);
 }
