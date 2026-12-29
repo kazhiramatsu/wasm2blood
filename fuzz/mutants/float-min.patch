@@ -1,0 +1,11 @@
+--- a/src/emit.rs
++++ b/src/emit.rs
+@@ -481,7 +481,7 @@
+                 put!(self, "(");
+                 self.infix(a, [" + ", " - ", " * ", " / "][index as usize], b);
+             } else {
+-                put!(self, ty, ["minimum(", "maximum(", "copysign("][index as usize - 4]);
++                put!(self, ty, ["maximum(", "maximum(", "copysign("][index as usize - 4]);
+                 self.infix(a, ", ", b);
+             }
+             return put!(self, ")");

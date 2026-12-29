@@ -1,0 +1,10 @@
+--- a/src/lower.rs
++++ b/src/lower.rs
+@@ -502,7 +502,6 @@
+             return Err("malformed function body");
+         }
+         let mut value = self.pop()?.id;
+-        self.spill_where(self.stack.len(), |e| e.deps.locals & bit(local) != 0);
+         // `s0 = f(); l1 = s0` -> `l1 = f()`: the slot was popped, so nothing else reads it.
+         if let (Node::Slot(slot, _), Some(last)) = (self.ir.get(value), self.stmts[self.frames.last().unwrap().first_stmt..].last())
+             && let Node::SetSlot(set, _, inner) = self.ir.get(last.id)

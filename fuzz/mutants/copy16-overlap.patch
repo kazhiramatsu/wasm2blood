@@ -1,0 +1,12 @@
+--- a/runtime/memory.blood
++++ b/runtime/memory.blood
+@@ -163,8 +163,8 @@
+   let b: u64 = s.to_u32().to_u64()
+   let a: u64 = d.to_u32().to_u64()
+   let x: u64 = std.bytes.load_u64_le(m, b)
++  std.bytes.store_u64_le_slice(mut m, a, x)
+   let y: u64 = std.bytes.load_u64_le(m, b + 8u64)
+-  std.bytes.store_u64_le_slice(mut m, a, x)
+   std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
+ }
+ priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {

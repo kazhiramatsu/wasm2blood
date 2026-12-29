@@ -32,6 +32,8 @@ jobs:
       - run: cargo harness check
       - run: cargo harness spec
         if: ${{ !cancelled() }}
+      - run: cargo harness fuzz --seed ${{ github.run_number }}
+        if: ${{ !cancelled() }}
 
   # WAVM publishes no build for Linux on ARM. Built once, in a job that may not write anything here.
   wavm:

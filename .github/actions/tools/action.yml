@@ -17,7 +17,7 @@ runs:
           .tools/spec
           ~/.cargo/registry
           target
-        key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/src/tools.rs', 'Cargo.lock', 'rust-toolchain.toml') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/src/tools.rs', 'Cargo.lock', 'fuzz/Cargo.lock', 'rust-toolchain.toml') }}
     - name: Linker
       if: runner.os == 'Linux'
       shell: bash

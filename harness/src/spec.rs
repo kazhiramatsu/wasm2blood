@@ -4,7 +4,7 @@
 
 use crate::{
     Result, fail,
-    tools::{SPEC, Tools},
+    tools::{SPEC, Tools, run as run_command},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -41,7 +41,28 @@ pub const MODES: [Mode; 3] = [
     Mode { name: "state_machines", strict: true, state_machines: true },
 ];
 
-pub const RESULTS: &str = "target/harness/spec.tsv";
+/// Where the numbers of the last run are.
+pub fn results(tools: &Tools, group: &str) -> PathBuf {
+    tools.root.join(format!("target/harness/{group}.tsv"))
+}
+
+/// Where random modules and what wasmtime answered are, as test files.
+pub fn generated(tools: &Tools) -> PathBuf {
+    tools.root.join("target/harness/fuzz")
+}
+
+pub fn generate(tools: &Tools, seed: u64, count: usize) -> Result<()> {
+    let dir = generated(tools);
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    fs::create_dir_all(&dir)?;
+    let mut command = Command::new("cargo");
+    command.args(["run", "--release", "--manifest-path"]).arg(tools.root.join("fuzz/Cargo.toml"));
+    // Not in the main target directory, where a build with other features would replace files.
+    command.env("CARGO_TARGET_DIR", tools.root.join("target/fuzz")).current_dir(&tools.root);
+    run_command(command.arg("--").args([seed.to_string(), count.to_string()]).arg(&dir))
+}
 
 /// Differences that the normal mode accepts to be faster.
 const UNCHECKED: &str = "by design: access beyond the memory's size, but within 4 GiB";
@@ -111,10 +132,14 @@ impl Outcome {
     }
 }
 
-/// Runs the test files whose names start with one of `only`, or all of them.
-pub fn run(tools: &Tools, mode: &Mode, only: &[String]) -> Result<Outcome> {
-    let dir = tools.dir.join("spec").join(SPEC).join("test/core");
-    let mut names: Vec<String> = fs::read_dir(&dir)
+/// The official tests.
+pub fn official(tools: &Tools) -> PathBuf {
+    tools.dir.join("spec").join(SPEC).join("test/core")
+}
+
+/// Runs the test files in `dir` that are named in `only`, or all of them.
+pub fn run(tools: &Tools, mode: &Mode, dir: &Path, only: &[String]) -> Result<Outcome> {
+    let mut names: Vec<String> = fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}. Run `cargo harness setup` first.", dir.display()))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok()?.strip_suffix(".wast").map(String::from))
         .filter(|n| only.is_empty() || only.contains(n))
@@ -159,6 +184,8 @@ pub fn run(tools: &Tools, mode: &Mode, only: &[String]) -> Result<Outcome> {
 
 // ---- reading a test file ----
 
+/// Not an export: stands for a hash of the whole memory.
+const MEMORY: &str = "$memory";
 const LINKED: &str = "several modules linked together";
 
 type Exports = HashMap<String, std::result::Result<(String, Option<Ty>), String>>;
@@ -200,6 +227,11 @@ fn read(mode: &Mode, file: &str, text: &str, outcome: &mut Outcome) -> Result<Ve
                 Ok(found) => found,
                 Err(why) => return outcome.skip(why.clone()),
             };
+            if invoke.name == MEMORY {
+                let code = "fnv(PACKAGE.bytes(i, 0i32, PACKAGE.memory_pages(i) << 16i32))".into();
+                units[*unit].calls.extend(expect(Some(Ty::I64)).map(|expect| Call { line: at, code, answers: true, expect }));
+                return;
+            }
             let (name, result) = match exports.get(invoke.name) {
                 Some(Ok(export)) => export,
                 Some(Err(why)) => {
@@ -424,6 +456,12 @@ fn build(tools: &Tools, dir: &Path, units: &[Unit]) -> Result<PathBuf> {
         "namespace app
 
 priv fn out(id: u64, bits: u64) needs {{ std.sys.Stdio }} fails {{ std.sys.IoError }} {{ std.sys.Stdio.write_out(\"${{id}} ${{bits}}\\n\")? }}
+@overflow(wrap)
+priv fn fnv(bytes: [u8]) -> u64 {{
+  let h: u64 = 14695981039346656037u64
+  for i in 0u64..bytes.len() {{ h = (h ^ bytes[i].to_u64()) * 1099511628211u64 }}
+  h
+}}
 priv fn wanted(skip: [u8], id: u64) -> bool {{ id >= skip.len() || skip[id] == 48u8 }}
 
 pub fn main() needs {{ std.sys.Stdio, std.sys.Env }} fails {{ std.sys.IoError, std.Malformed, std.Overflow }} {{

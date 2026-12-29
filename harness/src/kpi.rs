@@ -14,8 +14,6 @@ pub enum Kind {
     Goal,
     /// Written down only: mostly decided by the Blood compiler, not by this project.
     Record,
-    /// Not measured yet.
-    Planned,
 }
 
 #[derive(Clone, Copy)]
@@ -381,11 +379,11 @@ pub const KPIS: [Kpi; 36] = [
     Kpi {
         id: "fuzz",
         title: "wasmtimeとの差分ファジングの不一致",
-        kind: Kind::Planned,
+        kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "手順2で測る",
-        value: |_| None,
+        how: "wasm-smithで作ったランダムなモジュール240個の関数を呼び、戻り値、停止の有無、メモリ全体の内容をwasmtimeと比べた不一致の数。公式specテストと同じ3通りの合計で、モジュールはコミットごとに変わる",
+        value: |r| spec::MODES.iter().map(|m| get(r, &format!("fuzz.{}.failed", m.name))).sum(),
     },
     Kpi {
         id: "strict",
@@ -456,7 +454,6 @@ pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict
             Kind::Must => "**必須**",
             Kind::Goal => "目標",
             Kind::Record => "記録",
-            Kind::Planned => "予定",
         };
         let (value, before) = (kpi.value(results), before(kpi.id));
         let worse = value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));

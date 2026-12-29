@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 pub type Results = BTreeMap<String, f64>;
@@ -40,10 +40,14 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         let (key, value) = line.split_once('\t').ok_or("converter-facts: unexpected output")?;
         results.insert(key.into(), value.parse()?);
     }
-    // Failed tests are judged by the KPIs, so only their number matters here.
-    let failed = !Command::new(&this).arg("spec").current_dir(&tools.root).stdout(Stdio::null()).status()?.success();
-    results.extend(read_results(&tools.root.join(spec::RESULTS))?);
-    eprintln!("official tests: {}", if failed { "FAILED" } else { "ok" });
+    // Failed tests are judged by the KPIs, so only their number matters here. Every commit gets other random modules.
+    let seed = output(Command::new("git").args(["rev-parse", "--short=8", "HEAD"]).current_dir(&tools.root))?;
+    let seed = u64::from_str_radix(seed.trim(), 16)?.to_string();
+    for args in [&["spec"][..], &["fuzz", "--seed", &seed]] {
+        eprintln!("== {}", args.join(" "));
+        Command::new(&this).args(args).current_dir(&tools.root).stdout(std::io::stderr()).status()?;
+        results.extend(read_results(&spec::results(tools, args[0]))?);
+    }
     let go_cache = go_cache(tools, &programs)?;
     converter(tools, &go_cache, rounds, &mut results)?;
     for round in 0..rounds {

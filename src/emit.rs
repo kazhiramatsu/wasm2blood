@@ -44,6 +44,9 @@ pub struct Buffers {
     inner: Vec<Label>,
     locals: Vec<bool>,
     slots: Vec<[bool; 4]>,
+    variables: Vec<(Variable, Ty)>,
+    /// Values of a `br_table` that share the next jump.
+    cases: Vec<i32>,
 }
 
 struct Emit<'e, 'f, 'm> {
@@ -174,7 +177,9 @@ impl<'f> Emit<'_, 'f, '_> {
         let (locals, slots) = (&self.buffers.locals, &self.buffers.slots);
         let slots =
             slots.iter().enumerate().flat_map(|(i, used)| Ty::ALL.into_iter().filter(|&ty| used[ty as usize]).map(move |ty| (Variable::Slot(i as u16), ty)));
-        let variables: Vec<_> = function.locals.iter().enumerate().filter(|(i, _)| locals[*i]).map(|(i, &ty)| (Variable::Local(i), ty)).chain(slots).collect();
+        let mut variables = std::mem::take(&mut self.buffers.variables);
+        variables.clear();
+        variables.extend(function.locals.iter().enumerate().filter(|(i, _)| locals[*i]).map(|(i, &ty)| (Variable::Local(i), ty)).chain(slots));
         for group in variables.chunks(if variables.len() > MAX_LETS { LET_GROUP } else { 1 }) {
             self.line();
             put!(self, "let ");
@@ -205,6 +210,7 @@ impl<'f> Emit<'_, 'f, '_> {
             }
             put!(self, if group.len() > 1 { ")" } else { "" });
         }
+        self.buffers.variables = variables;
         let after_lets = self.out.len();
         if flat {
             self.state_machine(function.body, function.result.is_some());
@@ -821,8 +827,8 @@ impl<'f> Emit<'_, 'f, '_> {
         self.nested(MATCH_COST, |e| {
             let ir = e.ir;
             let count = ir.items(arms).len();
-            // Values that share the next jump.
-            let mut cases = vec![];
+            let mut cases = std::mem::take(&mut e.buffers.cases);
+            cases.clear();
             for (i, id) in ir.items(arms).enumerate() {
                 if let Node::I32(case) = ir.get(id) {
                     cases.push(case);
@@ -845,6 +851,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 }
                 cases.clear();
             }
+            e.buffers.cases = cases;
         });
     }
 }

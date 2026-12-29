@@ -34,6 +34,8 @@ usage: cargo harness COMMAND
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
   spec [FILE...]                 run the official WebAssembly tests, or only the named files
+  fuzz [--seed N] [--count N]    run random modules and compare with wasmtime
+       [--again] [--mode MODE]     the modules of the last run; only one way of translating
   definitions                    print what each KPI means
 
 The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
@@ -70,27 +72,13 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
         // Steps of `measure` that run as separate processes.
         Some("build-programs") => programs::Programs::build(&tools)?,
         Some("converter-facts") => measure::converter_facts(&tools)?,
-        Some("spec") => {
-            run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
-            let (mut results, mut failed) = (measure::Results::new(), false);
-            for mode in &spec::MODES {
-                let outcome = spec::run(&tools, mode, &args[1..])?;
-                let skipped = outcome.skipped.values().sum::<usize>();
-                outcome.failures.iter().take(200).for_each(|f| println!("FAILED {f}"));
-                outcome.skipped.iter().for_each(|(why, n)| println!("skipped {n:6}  {why}"));
-                println!("{}: {} passed, {} failed, {skipped} skipped", mode.name, outcome.passed, outcome.failures.len());
-                failed |= !outcome.failures.is_empty();
-                let numbers = [
-                    ("passed", outcome.passed),
-                    ("failed", outcome.failures.len()),
-                    ("skipped", skipped),
-                    ("accesses", outcome.accesses),
-                    ("stopped", outcome.stopped),
-                ];
-                results.extend(numbers.map(|(what, n)| (format!("spec.{}.{what}", mode.name), n as f64)));
+        Some("spec") => return spec(&tools, "spec", &spec::official(&tools), &args[1..], None),
+        Some("fuzz") => {
+            if !args.iter().any(|a| a == "--again") {
+                let seed = option("--seed").map_or(Ok(0), |n| n.parse())?;
+                spec::generate(&tools, seed, option("--count").map_or(Ok(240), |n| n.parse())?)?;
             }
-            write_results(&tools.root.join(spec::RESULTS), &results)?;
-            return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+            return spec(&tools, "fuzz", &spec::generated(&tools), &[], option("--mode"));
         }
         Some("definitions") => print!("{}", kpi::definitions()),
         _ => {
@@ -101,10 +89,40 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Runs a directory of `.wast` files in every mode and keeps the numbers for `measure`.
+fn spec(tools: &Tools, group: &str, dir: &Path, only: &[String], mode: Option<&String>) -> Result<ExitCode> {
+    run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
+    let (mut results, mut failed) = (measure::Results::new(), false);
+    for mode in spec::MODES.iter().filter(|m| mode.is_none_or(|only| m.name == only)) {
+        let outcome = spec::run(tools, mode, dir, only)?;
+        let skipped = outcome.skipped.values().sum::<usize>();
+        outcome.failures.iter().take(200).for_each(|f| println!("FAILED {f}"));
+        outcome.skipped.iter().for_each(|(why, n)| println!("skipped {n:6}  {why}"));
+        println!("{}: {} passed, {} failed, {skipped} skipped", mode.name, outcome.passed, outcome.failures.len());
+        failed |= !outcome.failures.is_empty();
+        let numbers = [
+            ("passed", outcome.passed),
+            ("failed", outcome.failures.len()),
+            ("skipped", skipped),
+            ("accesses", outcome.accesses),
+            ("stopped", outcome.stopped),
+        ];
+        results.extend(numbers.map(|(what, n)| (format!("{group}.{}.{what}", mode.name), n as f64)));
+    }
+    write_results(&spec::results(tools, group), &results)?;
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
 fn check(tools: &Tools) -> Result<ExitCode> {
     tools.require()?;
-    let steps: [&[&str]; 3] =
-        [&["fmt", "--all", "--check"], &["clippy", "--release", "--workspace", "--all-targets", "--", "-D", "warnings"], &["test", "--release", "--workspace"]];
+    let fuzz = "fuzz/Cargo.toml";
+    let steps: [&[&str]; 5] = [
+        &["fmt", "--all", "--check"],
+        &["fmt", "--manifest-path", fuzz, "--check"],
+        &["clippy", "--release", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        &["clippy", "--release", "--manifest-path", fuzz, "--target-dir", "target/fuzz", "--", "-D", "warnings"],
+        &["test", "--release", "--workspace"],
+    ];
     let mut failed = vec![];
     for step in steps {
         println!("== cargo {}", step.join(" "));

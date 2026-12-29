@@ -1,0 +1,10 @@
+--- a/src/lower.rs
++++ b/src/lower.rs
+@@ -647,7 +647,6 @@
+                     let offset = r.memarg()?;
+                     let value = self.pop()?.id;
+                     let address = self.pop()?.id;
+-                    self.spill_memory();
+                     self.stmt(Node::Store(op, offset, address, value));
+                 }
+                 0x3f => {

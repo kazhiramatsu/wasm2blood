@@ -1,0 +1,10 @@
+--- a/src/lower.rs
++++ b/src/lower.rs
+@@ -479,7 +479,6 @@
+             return Err("v128, reference or multi-value signature");
+         }
+         let first = self.stack.len().checked_sub(sig.params.len()).ok_or("malformed function body")?;
+-        self.spill_where(first, |e| e.deps.memory);
+         let args = self.ir.list(self.stack[first..].iter().map(|e| e.id));
+         self.stack.truncate(first);
+         let call = self.ir.node(match (func, index) {
