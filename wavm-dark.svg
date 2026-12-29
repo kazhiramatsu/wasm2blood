@@ -11,64 +11,64 @@
 <text x="86.0" y="255.0" font-size="12" fill="#efefef" text-anchor="end">json_small</text>
 <text x="96.0" y="70.0" font-size="12" fill="#9c9c9c" text-anchor="start">実行時間</text>
 <line x1="96.0" y1="84.0" x2="96.0" y2="266.0" stroke="#333333" stroke-width="1"/>
-<line x1="343.3" y1="78.0" x2="343.3" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M96.0 87.0h206.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-206.9z" fill="#338ced"><title>sha256 実行時間: 0.85</title></path>
+<line x1="329.3" y1="78.0" x2="329.3" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M96.0 87.0h195.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-195.2z" fill="#338ced"><title>sha256 実行時間: 0.85</title></path>
 <text x="406.0" y="99.0" font-size="12" fill="#efefef" text-anchor="end">0.85</text>
-<line x1="310.3" y1="85.0" x2="310.3" y2="105.0" stroke="#191919" stroke-width="6"/>
-<line x1="310.3" y1="85.0" x2="310.3" y2="105.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 113.0h242.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-242.5z" fill="#338ced"><title>md5 実行時間: 1.00</title></path>
+<line x1="298.5" y1="85.0" x2="298.5" y2="105.0" stroke="#191919" stroke-width="6"/>
+<line x1="298.5" y1="85.0" x2="298.5" y2="105.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 113.0h228.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-228.6z" fill="#338ced"><title>md5 実行時間: 1.00</title></path>
 <text x="406.0" y="125.0" font-size="12" fill="#efefef" text-anchor="end">1.00</text>
-<line x1="341.9" y1="111.0" x2="341.9" y2="131.0" stroke="#191919" stroke-width="6"/>
-<line x1="341.9" y1="111.0" x2="341.9" y2="131.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 139.0h235.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-235.8z" fill="#338ced"><title>crc32 実行時間: 0.97</title></path>
+<line x1="328.1" y1="111.0" x2="328.1" y2="131.0" stroke="#191919" stroke-width="6"/>
+<line x1="328.1" y1="111.0" x2="328.1" y2="131.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 139.0h222.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-222.5z" fill="#338ced"><title>crc32 実行時間: 0.97</title></path>
 <text x="406.0" y="151.0" font-size="12" fill="#efefef" text-anchor="end">0.97</text>
-<line x1="353.1" y1="137.0" x2="353.1" y2="157.0" stroke="#191919" stroke-width="6"/>
-<line x1="353.1" y1="137.0" x2="353.1" y2="157.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 165.0h234.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-234.9z" fill="#338ced"><title>blake3 実行時間: 0.97</title></path>
+<line x1="338.6" y1="137.0" x2="338.6" y2="157.0" stroke="#191919" stroke-width="6"/>
+<line x1="338.6" y1="137.0" x2="338.6" y2="157.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 165.0h221.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-221.3z" fill="#338ced"><title>blake3 実行時間: 0.97</title></path>
 <text x="406.0" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.97</text>
-<line x1="327.0" y1="163.0" x2="327.0" y2="183.0" stroke="#191919" stroke-width="6"/>
-<line x1="327.0" y1="163.0" x2="327.0" y2="183.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 191.0h231.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-231.8z" fill="#338ced"><title>zstd 実行時間: 0.95</title></path>
+<line x1="314.0" y1="163.0" x2="314.0" y2="183.0" stroke="#191919" stroke-width="6"/>
+<line x1="314.0" y1="163.0" x2="314.0" y2="183.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 191.0h217.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-217.0z" fill="#338ced"><title>zstd 実行時間: 0.95</title></path>
 <text x="406.0" y="203.0" font-size="12" fill="#efefef" text-anchor="end">0.95</text>
-<line x1="267.0" y1="189.0" x2="267.0" y2="209.0" stroke="#191919" stroke-width="6"/>
-<line x1="267.0" y1="189.0" x2="267.0" y2="209.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 217.0h232.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-232.8z" fill="#338ced"><title>json 実行時間: 0.96</title></path>
-<text x="406.0" y="229.0" font-size="12" fill="#efefef" text-anchor="end">0.96</text>
+<line x1="258.1" y1="189.0" x2="258.1" y2="209.0" stroke="#191919" stroke-width="6"/>
+<line x1="258.1" y1="189.0" x2="258.1" y2="209.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 217.0h221.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-221.7z" fill="#338ced"><title>json 実行時間: 0.97</title></path>
+<text x="406.0" y="229.0" font-size="12" fill="#efefef" text-anchor="end">0.97</text>
 <line x1="358.0" y1="215.0" x2="358.0" y2="235.0" stroke="#191919" stroke-width="6"/>
 <line x1="358.0" y1="215.0" x2="358.0" y2="235.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M96.0 243.0h206.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-206.7z" fill="#338ced"><title>json_small 実行時間: 0.85</title></path>
-<text x="406.0" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.85</text>
-<line x1="277.3" y1="241.0" x2="277.3" y2="261.0" stroke="#191919" stroke-width="6"/>
-<line x1="277.3" y1="241.0" x2="277.3" y2="261.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M96.0 243.0h189.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-189.7z" fill="#338ced"><title>json_small 実行時間: 0.83</title></path>
+<text x="406.0" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.83</text>
+<line x1="267.0" y1="241.0" x2="267.0" y2="261.0" stroke="#191919" stroke-width="6"/>
+<line x1="267.0" y1="241.0" x2="267.0" y2="261.0" stroke="#efefef" stroke-width="2.5"/>
 <text x="430.0" y="70.0" font-size="12" fill="#9c9c9c" text-anchor="start">命令数</text>
 <line x1="430.0" y1="84.0" x2="430.0" y2="266.0" stroke="#333333" stroke-width="1"/>
-<line x1="677.3" y1="78.0" x2="677.3" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M430.0 87.0h245.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-245.4z" fill="#338ced"><title>sha256 命令数: 1.01</title></path>
+<line x1="663.3" y1="78.0" x2="663.3" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M430.0 87.0h231.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-231.2z" fill="#338ced"><title>sha256 命令数: 1.01</title></path>
 <text x="740.0" y="99.0" font-size="12" fill="#efefef" text-anchor="end">1.01</text>
-<line x1="668.7" y1="85.0" x2="668.7" y2="105.0" stroke="#191919" stroke-width="6"/>
-<line x1="668.7" y1="85.0" x2="668.7" y2="105.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 113.0h243.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-243.5z" fill="#338ced"><title>md5 命令数: 1.00</title></path>
+<line x1="655.1" y1="85.0" x2="655.1" y2="105.0" stroke="#191919" stroke-width="6"/>
+<line x1="655.1" y1="85.0" x2="655.1" y2="105.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 113.0h229.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-229.5z" fill="#338ced"><title>md5 命令数: 1.00</title></path>
 <text x="740.0" y="125.0" font-size="12" fill="#efefef" text-anchor="end">1.00</text>
-<line x1="665.5" y1="111.0" x2="665.5" y2="131.0" stroke="#191919" stroke-width="6"/>
-<line x1="665.5" y1="111.0" x2="665.5" y2="131.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 139.0h221.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-221.4z" fill="#338ced"><title>crc32 命令数: 0.91</title></path>
+<line x1="652.2" y1="111.0" x2="652.2" y2="131.0" stroke="#191919" stroke-width="6"/>
+<line x1="652.2" y1="111.0" x2="652.2" y2="131.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 139.0h208.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-208.6z" fill="#338ced"><title>crc32 命令数: 0.91</title></path>
 <text x="740.0" y="151.0" font-size="12" fill="#efefef" text-anchor="end">0.91</text>
-<line x1="668.7" y1="137.0" x2="668.7" y2="157.0" stroke="#191919" stroke-width="6"/>
-<line x1="668.7" y1="137.0" x2="668.7" y2="157.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 165.0h233.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-233.6z" fill="#338ced"><title>blake3 命令数: 0.96</title></path>
+<line x1="655.1" y1="137.0" x2="655.1" y2="157.0" stroke="#191919" stroke-width="6"/>
+<line x1="655.1" y1="137.0" x2="655.1" y2="157.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 165.0h220.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-220.1z" fill="#338ced"><title>blake3 命令数: 0.96</title></path>
 <text x="740.0" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.96</text>
-<line x1="664.2" y1="163.0" x2="664.2" y2="183.0" stroke="#191919" stroke-width="6"/>
-<line x1="664.2" y1="163.0" x2="664.2" y2="183.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 191.0h231.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-231.6z" fill="#338ced"><title>zstd 命令数: 0.95</title></path>
+<line x1="650.9" y1="163.0" x2="650.9" y2="183.0" stroke="#191919" stroke-width="6"/>
+<line x1="650.9" y1="163.0" x2="650.9" y2="183.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 191.0h218.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-218.3z" fill="#338ced"><title>zstd 命令数: 0.95</title></path>
 <text x="740.0" y="203.0" font-size="12" fill="#efefef" text-anchor="end">0.95</text>
-<line x1="584.9" y1="189.0" x2="584.9" y2="209.0" stroke="#191919" stroke-width="6"/>
-<line x1="584.9" y1="189.0" x2="584.9" y2="209.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 217.0h231.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-231.0z" fill="#338ced"><title>json 命令数: 0.95</title></path>
+<line x1="576.1" y1="189.0" x2="576.1" y2="209.0" stroke="#191919" stroke-width="6"/>
+<line x1="576.1" y1="189.0" x2="576.1" y2="209.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 217.0h217.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-217.8z" fill="#338ced"><title>json 命令数: 0.95</title></path>
 <text x="740.0" y="229.0" font-size="12" fill="#efefef" text-anchor="end">0.95</text>
-<line x1="656.9" y1="215.0" x2="656.9" y2="235.0" stroke="#191919" stroke-width="6"/>
-<line x1="656.9" y1="215.0" x2="656.9" y2="235.0" stroke="#efefef" stroke-width="2.5"/>
-<path d="M430.0 243.0h200.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-200.4z" fill="#338ced"><title>json_small 命令数: 0.83</title></path>
-<text x="740.0" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.83</text>
-<line x1="620.0" y1="241.0" x2="620.0" y2="261.0" stroke="#191919" stroke-width="6"/>
-<line x1="620.0" y1="241.0" x2="620.0" y2="261.0" stroke="#efefef" stroke-width="2.5"/>
+<line x1="644.1" y1="215.0" x2="644.1" y2="235.0" stroke="#191919" stroke-width="6"/>
+<line x1="644.1" y1="215.0" x2="644.1" y2="235.0" stroke="#efefef" stroke-width="2.5"/>
+<path d="M430.0 243.0h187.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-187.5z" fill="#338ced"><title>json_small 命令数: 0.82</title></path>
+<text x="740.0" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.82</text>
+<line x1="609.2" y1="241.0" x2="609.2" y2="261.0" stroke="#191919" stroke-width="6"/>
+<line x1="609.2" y1="241.0" x2="609.2" y2="261.0" stroke="#efefef" stroke-width="2.5"/>
 </svg>
