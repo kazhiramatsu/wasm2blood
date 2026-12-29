@@ -84,6 +84,7 @@ impl<'a> Module<'a> {
         let mut m = Module::default();
         let mut memories = 0;
         let mut tables = 0;
+        let mut table_size = 0;
         let mut validator = Validator::new_with_features(WasmFeatures::all());
         for payload in Parser::new(0).parse_all(wasm) {
             let payload = payload?;
@@ -124,7 +125,12 @@ impl<'a> Module<'a> {
                         m.funcs.push(m.canonical[ty? as usize]);
                     }
                 }
-                Payload::TableSection(section) => tables += section.count(),
+                Payload::TableSection(section) => {
+                    tables += section.count();
+                    if let Some(table) = section.into_iter().next() {
+                        table_size = table?.ty.initial;
+                    }
+                }
                 Payload::MemorySection(section) => {
                     for memory in section {
                         let memory = memory?;
@@ -165,7 +171,10 @@ impl<'a> Module<'a> {
                         }
                         if let ElementKind::Active { offset_expr, .. } = element.kind {
                             let at = m.constant(&offset_expr)? as u32;
-                            m.table.extend(m.referenced[first..].iter().enumerate().map(|(i, &f)| (at.wrapping_add(i as u32), f)));
+                            if tables == 1 && at as u64 + (m.referenced.len() - first) as u64 > table_size {
+                                return Err(Error::new("an element segment does not fit in the table"));
+                            }
+                            m.table.extend(m.referenced[first..].iter().enumerate().map(|(i, &f)| (at + i as u32, f)));
                         }
                     }
                     // Later segments overwrite earlier ones.

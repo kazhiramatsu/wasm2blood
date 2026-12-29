@@ -43,6 +43,8 @@ pub struct Options {
     pub allow_unsupported: bool,
     /// Write every function as a state machine, not only those that nest too deeply for Blood. For testing.
     pub state_machines: bool,
+    /// Trap on every access beyond the current size of the memory, as WebAssembly demands. Slower.
+    pub strict: bool,
 }
 
 pub struct Report {
@@ -220,7 +222,7 @@ fn translate_chunk(plan: &Plan, funcs: Range<u32>, scratch: &mut Scratch) -> Res
         let Scratch { ir, lower: buffers, emit, .. } = scratch;
         let result = ir.scope(|ir| {
             let function = lower(ir, buffers, plan.module, func)?;
-            emit::emit(ir, plan.module, func, &function, plan.options.state_machines, emit, &mut out);
+            emit::emit(ir, plan.module, func, &function, plan.options, emit, &mut out);
             Ok(())
         });
         if let Err(why) = result {

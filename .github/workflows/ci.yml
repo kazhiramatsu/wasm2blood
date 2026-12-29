@@ -30,6 +30,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tools
       - run: cargo harness check
+      - run: cargo harness spec
+        if: ${{ !cancelled() }}
 
   # WAVM publishes no build for Linux on ARM. Built once, in a job that may not write anything here.
   wavm:

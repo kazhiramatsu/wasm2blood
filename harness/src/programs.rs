@@ -16,7 +16,7 @@ pub struct Programs {
 }
 
 /// Blood package name, fixture, extra converter arguments.
-const PACKAGES: [(&str, &str, &[&str]); 10] = [
+const PACKAGES: [(&str, &str, &[&str]); 12] = [
     ("hash_sha256", "hash_sha256", &[]),
     ("hash_md5", "hash_md5", &[]),
     ("hash_crc32", "hash_crc32", &[]),
@@ -25,6 +25,8 @@ const PACKAGES: [(&str, &str, &[&str]); 10] = [
     ("cjson", "cjson", &[]),
     ("cjson_fast", "cjson", &["--fast"]),
     ("cjson_own", "cjson", &["--keep-malloc"]),
+    ("zstd_strict", "zstd", &["--strict"]),
+    ("cjson_strict", "cjson", &["--strict"]),
     ("heap_stress", "heap_stress", &[]),
     ("heap_stress_own", "heap_stress", &["--keep-malloc"]),
 ];
@@ -171,7 +173,7 @@ fn blood_source() -> String {
     let (mut out, mut dispatch) = (String::new(), String::new());
     let mut lines = include_str!("../programs/bench.blood").lines();
     while let Some(line) = lines.next() {
-        let Some(kind) = ["HASH", "CJSON", "HEAP"].into_iter().find(|k| line.starts_with(&format!("// {k} "))) else {
+        let Some(kind) = ["HASH", "ZSTD", "CJSON", "HEAP"].into_iter().find(|k| line.starts_with(&format!("// {k} "))) else {
             out += line;
             out.push('\n');
             continue;
@@ -186,8 +188,9 @@ fn blood_source() -> String {
                     dispatch += &format!("  if name == \"{name}\" {{ run_{name}(reps)? }}\n");
                 }
             }
+            "ZSTD" => ["zstd", "zstd_strict"].iter().for_each(|name| out += &block.replace("NAME", name)),
             "CJSON" => {
-                for name in ["cjson", "cjson_fast", "cjson_own"] {
+                for name in ["cjson", "cjson_fast", "cjson_own", "cjson_strict"] {
                     let fast = name == "cjson_fast";
                     let release = if fast { "cjson_fast.arena_reset(mut i, mark)".into() } else { format!("{name}.del(mut i, r)") };
                     out += &block.replace("NAME", name).replace("RELEASE", &release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" });

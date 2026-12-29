@@ -4,19 +4,20 @@ use crate::{
     Result, allocations, fail,
     process::{self, Usage},
     programs::{GO_MODES, Programs},
+    read_results, spec,
     tools::{Tools, output},
 };
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub type Results = BTreeMap<String, f64>;
 
 pub const WORKLOADS: [&str; 7] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small"];
-const VARIANTS: [&str; 4] = ["json.fast", "json_small.fast", "json.own", "json_small.own"];
+const VARIANTS: [&str; 6] = ["json.fast", "json_small.fast", "json.own", "json_small.own", "zstd.strict", "json.strict"];
 const HEAPS: [&str; 6] = ["random", "random.own", "pinned", "pinned.own", "sizes", "sizes.own"];
 /// Modules both converters can handle.
 pub const CONVERTED: [&str; 3] = ["zstd", "cjson", "sqlite"];
@@ -39,6 +40,10 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         let (key, value) = line.split_once('\t').ok_or("converter-facts: unexpected output")?;
         results.insert(key.into(), value.parse()?);
     }
+    // Failed tests are judged by the KPIs, so only their number matters here.
+    let failed = !Command::new(&this).arg("spec").current_dir(&tools.root).stdout(Stdio::null()).status()?.success();
+    results.extend(read_results(&tools.root.join(spec::RESULTS))?);
+    eprintln!("official tests: {}", if failed { "FAILED" } else { "ok" });
     let go_cache = go_cache(tools, &programs)?;
     converter(tools, &go_cache, rounds, &mut results)?;
     for round in 0..rounds {
@@ -170,8 +175,15 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
         let wasm = module(tools, name);
         let bytes = fs::read(&wasm)?;
-        let options =
-            wasm2blood::Options { name: name.into(), allocator: Default::default(), family: None, threads: 1, allow_unsupported: true, state_machines: false };
+        let options = wasm2blood::Options {
+            name: name.into(),
+            allocator: Default::default(),
+            family: None,
+            threads: 1,
+            allow_unsupported: true,
+            state_machines: false,
+            strict: false,
+        };
         let mut code = 0;
         let mut write = |file: &str, text: &str| {
             code += if file.starts_with("code_") { text.len() } else { 0 };

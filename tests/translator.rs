@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use wasm2blood::{Allocator, Error, Options, Report, malloc::Family, translate};
 
 fn options() -> Options {
-    Options { name: "x".into(), allocator: Allocator::Auto, family: None, threads: 1, allow_unsupported: false, state_machines: false }
+    Options { name: "x".into(), allocator: Allocator::Auto, family: None, threads: 1, allow_unsupported: false, state_machines: false, strict: false }
 }
 
 fn run(wasm: &[u8], options: &Options) -> Result<(Report, BTreeMap<String, String>), Error> {

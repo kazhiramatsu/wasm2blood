@@ -12,6 +12,7 @@ use std::{
 };
 
 const MEMORY: &str = include_str!("../runtime/memory.blood");
+const STRICT: &str = include_str!("../runtime/strict.blood");
 const HEAP: &str = include_str!("../runtime/heap.blood");
 const FAST: &str = include_str!("../runtime/fast.blood");
 
@@ -39,7 +40,8 @@ pub fn write_support(plan: &Plan, write: Sink) -> io::Result<()> {
         Allocator::Fast => FAST,
         Allocator::Original => "",
     };
-    write("runtime.blood", &format!("{}{MEMORY}{allocator}", header(plan)))?;
+    let strict = if plan.options.strict { STRICT } else { "" };
+    write("runtime.blood", &format!("{}{MEMORY}{strict}{allocator}", header(plan)))?;
     let data_files = write_data(plan, write)?;
     write("lib.blood", &library(plan, data_files))?;
     let imports = imports(plan);
@@ -108,8 +110,14 @@ fn library(plan: &Plan, data_files: usize) -> String {
         }
         let ty = module.func_type(*func);
         let mut ident = identifier(export);
+        let mut copies = 1;
         while !taken.insert(ident.clone()) {
-            ident.push('_');
+            if ident.len() < LONGEST {
+                ident.push('_');
+            } else {
+                copies += 1;
+                ident = format!("{}_{copies}", &ident[..SHORTENED]);
+            }
         }
         if ident != *export {
             write!(out, "\n/// Export `{}`.", export.escape_debug()).unwrap();
@@ -211,6 +219,9 @@ fn import_names(plan: &Plan) -> Vec<String> {
         let key = (&import.module, &import.name, module.func_type(i as u32));
         let mut name = String::from("import_");
         name.extend(format!("{}_{}", import.module, import.name).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }));
+        if name.len() >= LONGEST {
+            name.truncate(SHORTENED);
+        }
         while *taken.entry(name.clone()).or_insert(key) != key {
             write!(name, "_{i}").unwrap();
         }
@@ -297,8 +308,15 @@ const KEYWORDS: [&str; 66] = [
     "with_timeout",
 ];
 
+/// Bytes in an identifier: what Blood allows, and what is kept of a longer name to leave room for a number.
+const LONGEST: usize = 128;
+const SHORTENED: usize = 100;
+
 fn identifier(name: &str) -> String {
     let mut ident: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    if ident.len() >= LONGEST {
+        ident.truncate(SHORTENED);
+    }
     if ident.is_empty() || ident.as_bytes()[0].is_ascii_digit() {
         ident.insert(0, '_');
     }
@@ -312,7 +330,7 @@ fn identifier(name: &str) -> String {
 
 /// Names that exports must not take: the public API and every runtime function.
 fn reserved_names(package: &str) -> HashSet<String> {
-    let runtime = [MEMORY, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
+    let runtime = [MEMORY, STRICT, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
     runtime.chain(["LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
 }
 

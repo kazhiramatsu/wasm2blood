@@ -15,6 +15,9 @@ const WASM2GO: &str = "v0.9.1";
 const WAVM: &str = "https://github.com/WAVM/WAVM/releases/download/nightly%2F2026-04-05/wavm-nightly-2026-04-05-macos-arm64.tar.gz";
 const WAVM_SHA: &str = "282a2ced65ffcce9a7e15bf7c1f4160fa7e49d439ab6c4efd5fafda2c37d2c86";
 
+/// The WebAssembly specification with its tests, at the tag wg-2.0.
+pub const SPEC: &str = "fffc6e12fa454e475455a7b58d3b5dc343980c10";
+
 /// Sample modules for the converter: name, npm tarball, its SHA-256, path inside.
 const SAMPLES: [(&str, &str, &str, &str); 2] = [
     (
@@ -151,6 +154,16 @@ impl Tools {
             fs::create_dir_all(self.dir.join("wavm"))?;
             run(Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(self.dir.join("wavm")))?;
             fs::remove_file(archive)?;
+        }
+        let spec = self.dir.join("spec").join(SPEC);
+        if !spec.join("test/core").exists() {
+            println!("fetching the WebAssembly tests");
+            fs::create_dir_all(&spec)?;
+            let git = |args: &[&str]| run(Command::new("git").current_dir(&spec).args(args));
+            git(&["init", "-q"])?;
+            // Git checks that the content belongs to this commit.
+            git(&["fetch", "-q", "--depth", "1", "https://github.com/WebAssembly/spec.git", SPEC])?;
+            git(&["checkout", "-q", "FETCH_HEAD", "--", "test/core"])?;
         }
         println!("ready: {}", self.dir.display());
         Ok(())

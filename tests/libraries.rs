@@ -159,6 +159,11 @@ fn zstd_decompresses() {
     zstd("zstd", &[]);
 }
 
+#[test]
+fn zstd_strict() {
+    zstd("zstd_strict", &["--strict"]);
+}
+
 /// Every statement that can be cut into states is, which real code only needs when it nests very deeply.
 #[test]
 fn zstd_as_state_machines() {
@@ -219,6 +224,11 @@ fn cjson_with_the_reclaiming_arena() {
     let (result, many) = cjson("cjson_auto_300", &[], 300, "", "");
     assert_eq!(result, CJSON);
     assert_eq!(few, many, "memory grows with every round");
+}
+
+#[test]
+fn cjson_strict() {
+    assert_eq!(cjson("cjson_strict", &["--strict"], 5, "", "").0, CJSON);
 }
 
 #[test]

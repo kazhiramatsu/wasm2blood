@@ -1,6 +1,9 @@
 //! The KPIs: what each one means, its limit, and how a run is judged.
 
-use crate::measure::{CONVERTED, Results, WORKLOADS};
+use crate::{
+    measure::{CONVERTED, Results, WORKLOADS},
+    spec,
+};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,7 +70,7 @@ const TIME: f64 = 0.10;
 const COUNT: f64 = 0.02;
 const MEMORY: f64 = 0.06;
 
-pub const KPIS: [Kpi; 34] = [
+pub const KPIS: [Kpi; 36] = [
     Kpi {
         id: "correct",
         title: "結果の不一致",
@@ -356,12 +359,24 @@ pub const KPIS: [Kpi; 34] = [
     },
     Kpi {
         id: "spec",
-        title: "公式specテストの合格率（%）",
-        kind: Kind::Planned,
+        title: "公式specテストの不合格",
+        kind: Kind::Must,
+        limit: Limit::AtMost(0.0),
+        noise: 0.0,
+        how: "WebAssembly 2.0の公式テスト（SIMD以外）のうち、期待と違った項目の数。`--strict`、指定なし、`--state-machines`の3通りで実行した合計。指定なしで仕様と異なると決めた動作（範囲外アクセスとシグナリングNaN）は数えない",
+        value: |r| spec::MODES.iter().map(|m| get(r, &format!("spec.{}.failed", m.name))).sum(),
+    },
+    Kpi {
+        id: "spec.coverage",
+        title: "公式specテストの対象率（%）",
+        kind: Kind::Record,
         limit: Limit::AtLeast(100.0),
         noise: 0.0,
-        how: "手順2で測る",
-        value: |_| None,
+        how: "全項目のうち、実行して合格した割合（`--strict`）。残りは、未対応の機能、モジュール間の連結、テキスト形式の検査",
+        value: |r| {
+            let of = |what: &str| get(r, &format!("spec.strict.{what}"));
+            Some(100.0 * of("passed")? / (of("passed")? + of("failed")? + of("skipped")?))
+        },
     },
     Kpi {
         id: "fuzz",
@@ -374,12 +389,24 @@ pub const KPIS: [Kpi; 34] = [
     },
     Kpi {
         id: "strict",
-        title: "範囲外アクセスで必ず止まる",
-        kind: Kind::Planned,
+        title: "`--strict`で停止した範囲外アクセス（%）",
+        kind: Kind::Must,
         limit: Limit::AtLeast(100.0),
         noise: 0.0,
-        how: "手順2の厳密モードで測る",
-        value: |_| None,
+        how: "公式specテストにある、メモリ範囲外のアクセスのうち、停止した割合",
+        value: |r| Some(100.0 * get(r, "spec.strict.stopped")? / get(r, "spec.strict.accesses")?),
+    },
+    Kpi {
+        id: "strict.time",
+        title: "`--strict`の実行時間 対 指定なし",
+        kind: Kind::Record,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "zstdと6MB級のcJSONの時間比（幾何平均）",
+        value: |r| {
+            let one = |w: &str| Some(get(r, &format!("run.blood.{w}.strict.ms"))? / get(r, &format!("run.blood.{w}.ms"))?);
+            Some((one("zstd")? * one("json")?).sqrt())
+        },
     },
 ];
 

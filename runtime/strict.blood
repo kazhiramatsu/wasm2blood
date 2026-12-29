@@ -1,0 +1,45 @@
+
+// Strict mode: every access is compared with the current size of the memory, and no signaling NaN survives arithmetic.
+
+/// The sum of address and offset, which fits 32 bits as the memory ends there.
+@inline(always) @overflow(wrap)
+priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a + size > pages.to_u32().to_u64() << 16u64 { assert false }
+  a.to_u32().to_i32()
+}
+
+@inline(always) priv fn ld32_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld32(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ld64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld64(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn ldf32_in(m: [u8], address: i32, offset: u64, pages: i32) -> f32 { ldf32(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ldf64_in(m: [u8], address: i32, offset: u64, pages: i32) -> f64 { ldf64(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn ld8s_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld8s(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld8u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld8u(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld16s_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld16s(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld16u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld16u(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld8s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld8s64(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld8u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld8u64(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ld16s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld16s64(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld16u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld16u64(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ld32s64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld32s64(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ld32u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld32u64(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn st32_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st32(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+@inline(always) priv fn st64_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st64(mut m, within(address, offset, 8u64, pages), 0u64, value) }
+@inline(always) priv fn stf32_in(mut m: [u8], address: i32, offset: u64, value: f32, pages: i32) { stf32(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+@inline(always) priv fn stf64_in(mut m: [u8], address: i32, offset: u64, value: f64, pages: i32) { stf64(mut m, within(address, offset, 8u64, pages), 0u64, value) }
+@inline(always) priv fn st8_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st8(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn st16_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { st16(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn st8w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st8w(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn st16w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st16w(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn st32w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st32w(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+
+@inline(always)
+priv fn copy_in(mut m: [u8], d: i32, s: i32, n: i32, pages: i32) {
+  let size: u64 = n.to_u32().to_u64()
+  copy(mut m, within(d, 0u64, size, pages), within(s, 0u64, size, pages), n)
+}
+@inline(always)
+priv fn fill_in(mut m: [u8], d: i32, v: i32, n: i32, pages: i32) { fill(mut m, within(d, 0u64, n.to_u32().to_u64(), pages), v, n) }
+
+@inline(always) priv fn quiet32(x: f32) -> f32 { if x != x { std.f32.from_bits(x.to_bits() | 4194304u32) } else { x } }
+@inline(always) priv fn quiet64(x: f64) -> f64 { if x != x { std.f64.from_bits(x.to_bits() | 2251799813685248u64) } else { x } }

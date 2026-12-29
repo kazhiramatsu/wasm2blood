@@ -8,6 +8,7 @@ mod kpi;
 mod measure;
 mod process;
 mod programs;
+mod spec;
 mod tools;
 
 use std::{
@@ -32,6 +33,7 @@ usage: cargo harness COMMAND
           [--rounds N]
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
+  spec [FILE...]                 run the official WebAssembly tests, or only the named files
   definitions                    print what each KPI means
 
 The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
@@ -68,6 +70,28 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
         // Steps of `measure` that run as separate processes.
         Some("build-programs") => programs::Programs::build(&tools)?,
         Some("converter-facts") => measure::converter_facts(&tools)?,
+        Some("spec") => {
+            run(Command::new("cargo").args(["build", "--release"]).current_dir(&tools.root))?;
+            let (mut results, mut failed) = (measure::Results::new(), false);
+            for mode in &spec::MODES {
+                let outcome = spec::run(&tools, mode, &args[1..])?;
+                let skipped = outcome.skipped.values().sum::<usize>();
+                outcome.failures.iter().take(200).for_each(|f| println!("FAILED {f}"));
+                outcome.skipped.iter().for_each(|(why, n)| println!("skipped {n:6}  {why}"));
+                println!("{}: {} passed, {} failed, {skipped} skipped", mode.name, outcome.passed, outcome.failures.len());
+                failed |= !outcome.failures.is_empty();
+                let numbers = [
+                    ("passed", outcome.passed),
+                    ("failed", outcome.failures.len()),
+                    ("skipped", skipped),
+                    ("accesses", outcome.accesses),
+                    ("stopped", outcome.stopped),
+                ];
+                results.extend(numbers.map(|(what, n)| (format!("spec.{}.{what}", mode.name), n as f64)));
+            }
+            write_results(&tools.root.join(spec::RESULTS), &results)?;
+            return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+        }
         Some("definitions") => print!("{}", kpi::definitions()),
         _ => {
             print!("{USAGE}");

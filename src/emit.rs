@@ -8,7 +8,15 @@ use crate::{
     ir::{Arena, Id, Label, List, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
+    translate::Options,
 };
+
+/// Blood 0.0.26 refuses a function with about 512 variables, less what is nested below them. Variables that share a
+/// `let` count once.
+const MAX_LETS: usize = 256;
+const LET_GROUP: usize = 8;
+/// Blood 0.0.26 refuses a `match` arm with more than about 1000 values.
+const MAX_CASES: usize = 512;
 
 /// Blood 0.0.26 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
 const IF_COST: u32 = 4;
@@ -51,6 +59,8 @@ struct Emit<'e, 'f, 'm> {
     uses_memory: bool,
     /// What calls pass on: `m`, or the parameter itself if this function has no use for memory.
     memory: &'static str,
+    /// Accesses compare with the current size of the memory.
+    strict: bool,
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     piece: u32,
@@ -64,11 +74,11 @@ macro_rules! put {
 
 /// Appends one function. A function that nests deeper than Blood allows becomes a state machine; `flat` asks for
 /// that in any case.
-pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, flat: bool, buffers: &mut Buffers, out: &mut String) {
+pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, options: &Options, buffers: &mut Buffers, out: &mut String) {
     let start = out.len();
     // For testing, states are cut as small as they can be.
-    let piece = if flat { WHILE_COST + MATCH_COST } else { MAX_COST };
-    for flat in [flat, true] {
+    let piece = if options.state_machines { WHILE_COST + MATCH_COST } else { MAX_COST };
+    for flat in [options.state_machines, true] {
         out.truncate(start);
         let mut e = Emit {
             ir,
@@ -81,6 +91,7 @@ pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<
             uses_flag: false,
             uses_memory: false,
             memory: "w",
+            strict: options.strict,
             piece,
             states: 0,
             ended: false,
@@ -160,29 +171,39 @@ impl<'f> Emit<'_, 'f, '_> {
             self.line();
             put!(self, "let m: [u8] = own(mut w)");
         }
-        for (i, ty) in function.locals.iter().enumerate() {
-            if self.buffers.locals[i] {
-                self.line();
-                put!(self, "let v");
-                number(self.out, i as u64);
-                put!(self, ": ", ty.name(), " = ");
-                if i < function.params {
-                    put!(self, "p");
-                    number(self.out, i as u64);
-                } else {
-                    put!(self, ty.zero());
+        let (locals, slots) = (&self.buffers.locals, &self.buffers.slots);
+        let slots =
+            slots.iter().enumerate().flat_map(|(i, used)| Ty::ALL.into_iter().filter(|&ty| used[ty as usize]).map(move |ty| (Variable::Slot(i as u16), ty)));
+        let variables: Vec<_> = function.locals.iter().enumerate().filter(|(i, _)| locals[*i]).map(|(i, &ty)| (Variable::Local(i), ty)).chain(slots).collect();
+        for group in variables.chunks(if variables.len() > MAX_LETS { LET_GROUP } else { 1 }) {
+            self.line();
+            put!(self, "let ");
+            let start = if group.len() > 1 { "(" } else { "" };
+            for (i, &(variable, ty)) in group.iter().enumerate() {
+                put!(self, if i == 0 { start } else { ", " });
+                match variable {
+                    Variable::Local(local) => {
+                        put!(self, "v");
+                        number(self.out, local as u64);
+                    }
+                    Variable::Slot(slot) => self.slot(slot, ty),
+                }
+                if group.len() == 1 {
+                    put!(self, ": ", ty.name());
                 }
             }
-        }
-        for i in 0..self.buffers.slots.len() {
-            for ty in Ty::ALL {
-                if self.buffers.slots[i][ty as usize] {
-                    self.line();
-                    put!(self, "let ");
-                    self.slot(i as u16, ty);
-                    put!(self, ": ", ty.name(), " = ", ty.zero());
+            put!(self, if group.len() > 1 { ") = " } else { " = " });
+            for (i, &(variable, ty)) in group.iter().enumerate() {
+                put!(self, if i == 0 { start } else { ", " });
+                match variable {
+                    Variable::Local(local) if local < function.params => {
+                        put!(self, "p");
+                        number(self.out, local as u64);
+                    }
+                    _ => put!(self, ty.zero()),
                 }
             }
+            put!(self, if group.len() > 1 { ")" } else { "" });
         }
         let after_lets = self.out.len();
         if flat {
@@ -380,9 +401,9 @@ impl<'f> Emit<'_, 'f, '_> {
             Node::Load(op, offset, address) => {
                 const LOADS: [&str; 14] =
                     ["ld32", "ld64", "ldf32", "ldf64", "ld8s", "ld8u", "ld16s", "ld16u", "ld8s64", "ld8u64", "ld16s64", "ld16u64", "ld32s64", "ld32u64"];
-                put!(self, LOADS[(op - 0x28) as usize], "(m, ");
+                put!(self, LOADS[(op - 0x28) as usize], self.pick("_in(m, ", "(m, "));
                 self.address(address, offset);
-                put!(self, ")");
+                put!(self, self.pick(", g.pages)", ")"));
             }
             Node::Select { cond, yes, no } => {
                 put!(self, "(if ");
@@ -410,18 +431,38 @@ impl<'f> Emit<'_, 'f, '_> {
                 put!(self, " { 1i32 } else { 0i32 })");
             }
             Node::Unary(op, a) => {
+                let quiet = self.quiet(op);
                 let (before, after) = unary(op);
-                put!(self, before);
+                put!(self, quiet, before);
                 self.suffix(a, after);
+                put!(self, if quiet.is_empty() { "" } else { ")" });
             }
-            Node::Binary(op, a, b) => self.binary(op, a, b),
+            Node::Binary(op, a, b) => {
+                let quiet = self.quiet(op);
+                put!(self, quiet);
+                self.binary(op, a, b);
+                put!(self, if quiet.is_empty() { "" } else { ")" });
+            }
             _ => unreachable!("a statement in value position"),
         }
     }
 
+    /// LLVM may turn `x * 1.0` into `x`, although the product of a signaling NaN is a quiet one.
+    fn quiet(&self, op: u8) -> &'static str {
+        match op {
+            0x8d..=0x97 | 0xb6 => self.pick("quiet32(", ""),
+            0x9b..=0xa5 | 0xbb => self.pick("quiet64(", ""),
+            _ => "",
+        }
+    }
+
+    fn pick(&self, strict: &'static str, normal: &'static str) -> &'static str {
+        if self.strict { strict } else { normal }
+    }
+
     fn address(&mut self, address: Id<'f>, offset: u32) {
-        // The runtime handles offsets of up to 23 bits without a check.
-        let far = offset >> 23 != 0;
+        // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
+        let far = offset >> 23 != 0 && !self.strict;
         if far {
             put!(self, "far(");
         }
@@ -449,6 +490,17 @@ impl<'f> Emit<'_, 'f, '_> {
         let (signed, unsigned) = if wide { (".to_i64()", ".to_u64()") } else { (".to_i32()", ".to_u32()") };
         let index = if wide { op - 0x7c } else { op - 0x6a };
         match index {
+            // Always traps, but Blood refuses to compile it.
+            3..=6 if matches!(self.ir.get(b), Node::I32(0) | Node::I64([0, 0])) => {
+                put!(self, if wide { "i64_by_zero(" } else { "i32_by_zero(" });
+                self.suffix(a, ")");
+            }
+            // The smallest number % -1 is 0 in wasm, but an overflow in Blood.
+            5 if !matches!(self.ir.get(b), Node::I32(d) if d != -1) && !matches!(self.ir.get(b), Node::I64(d) if d != [u32::MAX; 2]) => {
+                put!(self, if wide { "i64_rem_s(" } else { "i32_rem_s(" });
+                self.infix(a, ", ", b);
+                put!(self, ")");
+            }
             4 | 6 | 12 => {
                 put!(self, "(");
                 self.suffix(a, unsigned);
@@ -513,29 +565,28 @@ impl<'f> Emit<'_, 'f, '_> {
             Node::Eval(value) => self.value(value),
             Node::Store(op, offset, address, value) => {
                 const STORES: [&str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w", "st16w", "st32w"];
-                put!(self, STORES[(op - 0x36) as usize], "(mut m, ");
+                put!(self, STORES[(op - 0x36) as usize], self.pick("_in(mut m, ", "(mut m, "));
                 self.address(address, offset);
                 put!(self, ", ");
-                self.suffix(value, ")");
+                self.suffix(value, self.pick(", g.pages)", ")"));
             }
             Node::MemCopy(to, from, len) => {
                 // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
-                let short = matches!(self.ir.get(len), Node::I32(16));
-                put!(self, if short { "copy16" } else { "copy" });
+                let short = matches!(self.ir.get(len), Node::I32(16)) && !self.strict;
+                put!(self, if short { "copy16" } else { self.pick("copy_in", "copy") });
                 put!(self, "(mut m, ");
                 self.infix(to, ", ", from);
                 if !short {
                     put!(self, ", ");
                     self.value(len);
                 }
-                put!(self, ")");
+                put!(self, self.pick(", g.pages)", ")"));
             }
             Node::MemFill(to, byte, len) => {
-                put!(self, "fill");
-                put!(self, "(mut m, ");
+                put!(self, self.pick("fill_in", "fill"), "(mut m, ");
                 self.infix(to, ", ", byte);
                 put!(self, ", ");
-                self.suffix(len, ")");
+                self.suffix(len, self.pick(", g.pages)", ")"));
             }
             Node::If(cond, yes, no) => {
                 put!(self, "if ");
@@ -770,29 +821,38 @@ impl<'f> Emit<'_, 'f, '_> {
         self.nested(MATCH_COST, |e| {
             let ir = e.ir;
             let count = ir.items(arms).len();
-            let mut new_arm = true;
+            // Values that share the next jump.
+            let mut cases = vec![];
             for (i, id) in ir.items(arms).enumerate() {
                 if let Node::I32(case) = ir.get(id) {
-                    if new_arm {
-                        e.line();
-                    } else {
-                        put!(e, " | ");
-                    }
-                    number(e.out, case as u32 as u64);
-                    put!(e, "i32");
-                    new_arm = false;
+                    cases.push(case);
                     continue;
+                }
+                for cases in cases.chunks(MAX_CASES) {
+                    e.line();
+                    for (i, &case) in cases.iter().enumerate() {
+                        put!(e, if i == 0 { "" } else { " | " });
+                        number(e.out, case as u32 as u64);
+                        put!(e, "i32");
+                    }
+                    put!(e, " => {");
+                    e.nested(0, |e| e.stmt(id));
                 }
                 if i + 1 == count {
                     e.line();
-                    put!(e, "_");
+                    put!(e, "_ => {");
+                    e.nested(0, |e| e.stmt(id));
                 }
-                put!(e, " => {");
-                e.nested(0, |e| e.stmt(id));
-                new_arm = true;
+                cases.clear();
             }
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum Variable {
+    Local(usize),
+    Slot(u16),
 }
 
 /// Text before and after the operand.

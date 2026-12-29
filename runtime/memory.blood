@@ -226,3 +226,14 @@ priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
     i = i + 4u64
   }
 }
+
+priv fn i32_by_zero(a: i32) -> i32 {
+  assert false
+  a
+}
+priv fn i64_by_zero(a: i64) -> i64 {
+  assert false
+  a
+}
+@inline(always) priv fn i32_rem_s(a: i32, b: i32) -> i32 { if b == -1i32 { 0i32 } else { a % b } }
+@inline(always) priv fn i64_rem_s(a: i64, b: i64) -> i64 { if b == -1i64 { 0i64 } else { a % b } }

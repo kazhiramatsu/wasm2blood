@@ -97,14 +97,24 @@ cjson.arena_reset(mut i, mark)
 ## 対応状況
 
 - **対応**: WebAssembly MVP（整数、浮動小数点、分岐、メモリ、間接呼び出し）、符号拡張、飽和変換、`memory.copy`、`memory.fill`
-- **未対応**: SIMD、スレッド、例外、GC、参照型、複数の戻り値、WASI。該当する関数を挙げてエラーにします。`--allow-unsupported`を付けると、呼ばれたときに停止する関数に置き換えます。
+- **未対応**: SIMD、スレッド、例外、GC、参照型、複数の戻り値、テーブルの一括操作、受動的なデータセグメント、関数以外のインポート、WASI。該当する関数を挙げてエラーにします。`--allow-unsupported`を付けると、呼ばれたときに停止する関数に置き換えます。
+
+### 公式テストの結果
+
+WebAssembly 2.0の[公式テスト](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core)からSIMDを除いた26,798項目のうち、22,941項目を実行し、すべて合格しています（`--strict`）。残りは次の理由で対象外です。
+
+- 上の「未対応」の機能を使う項目
+- 複数のモジュールを連結する項目
+- テキスト形式の構文を調べる項目（変換器はバイナリだけを読みます）
+
+指定なしでも同じテストを実行し、仕様との違いが下の「範囲外アクセス」と「NaN」の2点だけであることを確かめています。`cargo harness spec`で再現できます。
 
 ### 既知の制限
 
 - **大きなモジュール**: 変換は10MBのWASMでも0.1秒ほどですが、Blood側の処理が重くなります。以前の版のesbuild（出力37MB）では、`blood check`に約3分半、メモリ約10GBかかりました。
-- **メモリ範囲外のアクセス**: 予約済みの範囲内なら、`memory.size`を超えたアクセスでも停止しません。隔離は保たれますが、WASMの仕様とは異なります。
+- **メモリ範囲外のアクセス**: 指定なしでは、予約済みの範囲内なら、`memory.size`を超えたアクセスでも停止しません。隔離は保たれますが、WASMの仕様とは異なります。仕様どおりに停止させるには`--strict`を付けてください。その分遅くなります。
 - **Linuxでの4GiB予約**: `vm.overcommit_memory`が0で、RAMとスワップの合計が4GiB未満の環境や、2に設定された環境では、予約に失敗する可能性があります。
-- **浮動小数点**: 変換はしますが、公式specテストでの確認はまだです。
+- **NaN**: 指定なしでは、シグナリングNaNの演算結果が、仕様と違ってシグナリングのまま残ることがあります。`--strict`では仕様どおりです。
 
 ## 開発
 
@@ -113,6 +123,7 @@ cjson.arena_reset(mut i, mark)
 ```sh
 cargo harness setup         # 固定版のBlood、wasm2go、計測用WASMを.toolsに取得（ホームは汚しません）
 cargo harness check         # 整形、lint、全テスト
+cargo harness spec          # WebAssemblyの公式テスト（数分）
 cargo harness measure       # KPIの計測と判定、グラフの生成
 cargo harness definitions   # 各KPIの測り方
 ```
