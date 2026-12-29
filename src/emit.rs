@@ -55,7 +55,7 @@ macro_rules! put {
 }
 
 /// Appends one function, or leaves `out` as it was and says why it cannot be expressed.
-pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f>, buffers: &mut Buffers, out: &mut String) -> Result<(), Unsupported> {
+pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, buffers: &mut Buffers, out: &mut String) -> Result<(), Unsupported> {
     let start = out.len();
     let mut e = Emit { ir, module, out, buffers, indent: 0, cost: 0, max_cost: 0, uses_flag: false, uses_memory: false, memory: "w" };
     e.function(func, function);
@@ -67,9 +67,12 @@ pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<
 }
 
 /// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
-pub fn signature(out: &mut String, name: &str, memory: &str, extra: &str, ty: &FuncType) {
+pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType) {
     out.push_str("priv fn ");
     out.push_str(name);
+    if let Some(index) = index {
+        number(out, index as u64);
+    }
     out.push_str("(mut ");
     out.push_str(memory);
     out.push_str(": [u8], mut g: G");
@@ -99,11 +102,11 @@ pub fn number(out: &mut String, mut value: u64) {
             break;
         }
     }
-    out.extend(digits[at..].iter().map(|&d| d as char));
+    out.push_str(std::str::from_utf8(&digits[at..]).expect("ASCII digits"));
 }
 
 impl<'f> Emit<'_, 'f, '_> {
-    fn function(&mut self, func: u32, function: &Function<'f>) {
+    fn function(&mut self, func: u32, function: &Function<'f, '_>) {
         self.buffers.locals.clear();
         self.buffers.locals.resize(function.locals.len(), false);
         self.buffers.slots.clear();
@@ -115,7 +118,7 @@ impl<'f> Emit<'_, 'f, '_> {
         // instead takes Blood's borrow checker time quadratic in the number of calls.
         let ty = self.module.func_type(func);
         self.out.push_str("@inline(always) ");
-        signature(self.out, &format!("f{func}"), "m", "", ty);
+        signature(self.out, ("f", Some(func)), "m", "", ty);
         put!(self, " x");
         number(self.out, func as u64);
         put!(self, "(mut m[0..LEN], mut g");
@@ -124,7 +127,7 @@ impl<'f> Emit<'_, 'f, '_> {
             number(self.out, i as u64);
         }
         put!(self, ") }\n@overflow(wrap)\n");
-        signature(self.out, &format!("x{func}"), "w", "", ty);
+        signature(self.out, ("x", Some(func)), "w", "", ty);
         self.indent = 1;
         if self.uses_memory {
             self.memory = "m";

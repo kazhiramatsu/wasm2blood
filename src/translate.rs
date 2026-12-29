@@ -3,9 +3,9 @@
 use crate::{
     Error,
     calls::Calls,
-    emit::{self, Buffers},
+    emit,
     ir::Storage,
-    lower::lower,
+    lower::{self, lower},
     malloc::{self, Family},
     module::Module,
     package,
@@ -77,7 +77,7 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     let calls = Calls::collect(&module);
     let (allocator, family, allocator_note) = choose_allocator(&module, &calls, options)?;
     let mut calls = calls;
-    family.members().for_each(|(_, f)| calls.callees[f as usize].clear());
+    family.members().for_each(|(_, f)| calls.cut(f));
     let (live, indirect) = calls.live(&module);
     let plan = Plan { module: &module, options, allocator, family, live, indirect };
 
@@ -130,13 +130,11 @@ fn write_functions(plan: &Plan, write: &mut dyn FnMut(&str, &str) -> std::io::Re
             // Emission recurses over nested blocks, and generated wasm nests thousands of them.
             let worker = std::thread::Builder::new().stack_size(512 << 20);
             worker.spawn_scoped(scope, move || {
-                let mut storage = Storage::default();
-                let mut buffers = Buffers::default();
-                let mut allocations = FuncValidatorAllocations::default();
+                let mut scratch = Scratch::default();
                 loop {
                     let index = next.fetch_add(1, Relaxed);
                     let Some(range) = chunks.get(index) else { return };
-                    let chunk = translate_chunk(plan, range.clone(), &mut storage, &mut buffers, &mut allocations);
+                    let chunk = translate_chunk(plan, range.clone(), &mut scratch);
                     let failed = chunk.is_err();
                     // The receiver is gone once writing failed.
                     if send.send(chunk.map(|(text, bad)| (index, text, bad))).is_err() || failed {
@@ -194,17 +192,22 @@ fn split(module: &Module) -> Vec<Range<u32>> {
     chunks
 }
 
-fn translate_chunk(
-    plan: &Plan,
-    funcs: Range<u32>,
-    storage: &mut Storage,
-    buffers: &mut Buffers,
-    allocations: &mut FuncValidatorAllocations,
-) -> Result<(String, Vec<(u32, Unsupported)>), Error> {
-    let mut out = String::new();
+/// What a worker keeps from function to function, so that translating one allocates nothing.
+#[derive(Default)]
+struct Scratch {
+    ir: Storage,
+    validator: FuncValidatorAllocations,
+    lower: lower::Buffers,
+    emit: emit::Buffers,
+}
+
+fn translate_chunk(plan: &Plan, funcs: Range<u32>, scratch: &mut Scratch) -> Result<(String, Vec<(u32, Unsupported)>), Error> {
+    // Enough for nearly every chunk. Memory that is not written to costs nothing.
+    let bytes: usize = funcs.clone().filter_map(|f| plan.module.bodies.get((f - plan.module.imported()) as usize)).map(|b| b.len()).sum();
+    let mut out = String::with_capacity(bytes * 8 + 4096);
     let mut unsupported = vec![];
     for func in funcs {
-        plan.module.validate(func, allocations)?;
+        plan.module.validate(func, &mut scratch.validator)?;
         if !plan.live[func as usize] {
             continue;
         }
@@ -212,9 +215,10 @@ fn translate_chunk(
             package::write_allocator_call(plan, name, func, &mut out);
             continue;
         }
-        let result = storage.scope(|ir| {
-            let function = lower(ir, plan.module, func)?;
-            emit::emit(ir, plan.module, func, &function, buffers, &mut out)
+        let Scratch { ir, lower: buffers, emit, .. } = scratch;
+        let result = ir.scope(|ir| {
+            let function = lower(ir, buffers, plan.module, func)?;
+            emit::emit(ir, plan.module, func, &function, emit, &mut out)
         });
         if let Err(why) = result {
             package::write_trap(plan, func, why, &mut out);

@@ -69,14 +69,14 @@ pub fn find(module: &Module, calls: &Calls, given: Option<Family>) -> Result<Fam
     let members: Vec<u32> = family.members().map(|m| m.1).collect();
     let inside = calls.reachable(members.iter().copied());
     let mut without = calls.clone();
-    members.iter().for_each(|&f| without.callees[f as usize].clear());
+    members.iter().for_each(|&f| without.cut(f));
     let alive = without.reachable(roots(module));
     for func in module.imported()..module.funcs.len() as u32 {
         if !inside[func as usize] || !alive[func as usize] || members.contains(&func) {
             continue;
         }
         match module.names.get(&func) {
-            Some(name) if STATELESS.contains(&name.as_str()) => {}
+            Some(name) if STATELESS.contains(name) => {}
             // The user vouched for the family, and without names there is nothing to check against.
             None if given.is_some() => {}
             _ => return Err(format!("{} belongs to the original allocator but is also used elsewhere", module.describe(func))),
@@ -88,7 +88,7 @@ pub fn find(module: &Module, calls: &Calls, given: Option<Family>) -> Result<Fam
 fn by_name(module: &Module) -> Result<Family, String> {
     let named = |name: &str| {
         let exported = module.exports.iter().find(|e| e.0 == name).map(|e| e.1);
-        module.names.iter().filter(|n| n.1 == name).map(|n| *n.0).min().or(exported)
+        module.names.iter().filter(|n| *n.1 == name).map(|n| *n.0).min().or(exported)
     };
     let family = Family { malloc: named("malloc"), free: named("free"), calloc: named("calloc"), realloc: named("realloc") };
     if family.malloc.is_none() || family.free.is_none() {

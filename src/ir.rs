@@ -168,10 +168,11 @@ impl Storage {
     }
 }
 
-/// Empties a vector and changes its element lifetime. Collecting in place keeps the allocation.
-fn recycle<'a, 'b>(mut nodes: Vec<Node<'a>>) -> Vec<Node<'b>> {
-    nodes.clear();
-    nodes.into_iter().map(|_| unreachable!()).collect()
+/// Empties a vector and changes the lifetime of its elements. Collecting in place keeps the allocation.
+pub fn recycle<A, B>(mut items: Vec<A>) -> Vec<B> {
+    const { assert!(size_of::<A>() == size_of::<B>() && align_of::<A>() == align_of::<B>()) };
+    items.clear();
+    items.into_iter().map(|_| unreachable!()).collect()
 }
 
 #[cfg(test)]

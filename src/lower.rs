@@ -5,20 +5,21 @@
 //! value or when control flow merges. Slots are shared by height, so a function needs few variables.
 
 use crate::{
-    ir::{Arena, Id, Label, List, Node, Op, Ty, split},
+    ir::{Arena, Id, Label, List, Node, Op, Ty, recycle, split},
     module::Module,
     reader::{Reader, Unsupported, unsupported},
 };
+use std::mem::take;
 
 /// Expressions deeper than this are spilled, which keeps Blood's parser well inside its nesting limit.
 const MAX_EXPR_DEPTH: u8 = 10;
 /// Stop turning jumps into nested `if`s beyond this statement depth. Blood 0.0.26 accepts 93 nested `if`s.
 const MAX_IF_DEPTH: u32 = 40;
 
-pub struct Function<'f> {
+pub struct Function<'f, 'b> {
     pub body: List<'f>,
     /// Parameters, then declared locals.
-    pub locals: Vec<Ty>,
+    pub locals: &'b [Ty],
     pub params: usize,
     pub result: Option<Ty>,
 }
@@ -81,23 +82,38 @@ struct Frame<'f> {
     then: Option<(List<'f>, u32)>,
 }
 
+/// Memory that is reused from function to function.
+#[derive(Default)]
+pub struct Buffers {
+    locals: Vec<Ty>,
+    stack: Vec<Operand<'static>>,
+    stmts: Vec<Stmt<'static>>,
+    frames: Vec<Frame<'static>>,
+    cases: Vec<(u32, u32)>,
+    arms: Vec<Id<'static>>,
+}
+
 struct Lower<'f, 'a, 'm> {
     ir: &'a mut Arena<'f>,
     module: &'a Module<'m>,
-    locals: Vec<Ty>,
+    locals: &'a [Ty],
     stack: Vec<Operand<'f>>,
     stmts: Vec<Stmt<'f>>,
     frames: Vec<Frame<'f>>,
+    cases: Vec<(u32, u32)>,
+    arms: Vec<Id<'f>>,
     labels: Label,
 }
 
-pub fn lower<'f>(ir: &mut Arena<'f>, module: &Module, func: u32) -> Result<Function<'f>, Unsupported> {
+pub fn lower<'f, 'b>(ir: &mut Arena<'f>, buffers: &'b mut Buffers, module: &Module, func: u32) -> Result<Function<'f, 'b>, Unsupported> {
     let ty = module.func_type(func);
     if ty.unsupported {
         return Err("v128, reference or multi-value signature");
     }
     let mut reader = module.body(func).expect("a defined function");
-    let mut locals = ty.params.clone();
+    let Buffers { locals, stack, stmts, frames, cases, arms } = buffers;
+    locals.clear();
+    locals.extend(&ty.params);
     for _ in 0..reader.u32()? {
         let count = reader.u32()? as usize;
         let ty = reader.value_type()?;
@@ -106,10 +122,22 @@ pub fn lower<'f>(ir: &mut Arena<'f>, module: &Module, func: u32) -> Result<Funct
         }
         locals.extend(std::iter::repeat_n(ty, count));
     }
-    let mut lower = Lower { ir, module, locals, stack: vec![], stmts: vec![], frames: vec![], labels: 0 };
+    let mut lower = Lower {
+        ir,
+        module,
+        locals,
+        stack: recycle(take(stack)),
+        stmts: recycle(take(stmts)),
+        frames: recycle(take(frames)),
+        cases: take(cases),
+        arms: recycle(take(arms)),
+        labels: 0,
+    };
     lower.enter(Kind::Function, ty.result, None);
-    let body = lower.run(&mut reader)?;
-    Ok(Function { body, locals: lower.locals, params: ty.params.len(), result: ty.result })
+    let body = lower.run(&mut reader);
+    (*stack, *stmts, *frames) = (recycle(lower.stack), recycle(lower.stmts), recycle(lower.frames));
+    (*cases, *arms) = (lower.cases, recycle(lower.arms));
+    Ok(Function { body: body?, locals, params: ty.params.len(), result: ty.result })
 }
 
 impl<'f> Lower<'f, '_, '_> {
@@ -403,13 +431,18 @@ impl<'f> Lower<'f, '_, '_> {
 
     fn br_table(&mut self, reader: &mut Reader) -> Result<(), Unsupported> {
         let count = reader.u32()?;
-        let mut cases = (0..count).map(|case| Ok((reader.u32()?, case))).collect::<Result<Vec<_>, Unsupported>>()?;
+        let mut cases = take(&mut self.cases);
+        cases.clear();
+        for case in 0..count {
+            cases.push((reader.u32()?, case));
+        }
         let default = reader.u32()?;
         let index = self.pop()?.id;
         self.spill_memory();
         cases.retain(|case| case.0 != default);
         cases.sort_unstable();
-        let mut arms = Vec::with_capacity(cases.len() + 8);
+        let mut arms = take(&mut self.arms);
+        arms.clear();
         for group in cases.chunk_by(|a, b| a.0 == b.0) {
             for &(_, case) in group {
                 arms.push(self.ir.node(Node::I32(case as i32)));
@@ -417,8 +450,9 @@ impl<'f> Lower<'f, '_, '_> {
             arms.push(self.jump(group[0].0)?);
         }
         arms.push(self.jump(default)?);
-        let arms = self.ir.list(arms.into_iter());
-        self.stmt_of_height(Node::BrTable(index, arms), 2);
+        let list = self.ir.list(arms.iter().copied());
+        self.stmt_of_height(Node::BrTable(index, list), 2);
+        (self.cases, self.arms) = (cases, arms);
         Ok(())
     }
 

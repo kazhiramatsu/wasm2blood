@@ -1,7 +1,7 @@
 //! Everything in the output package except function bodies.
 
 use crate::{
-    emit::{number, signature},
+    emit::signature,
     module::{FuncType, Import, Module},
     translate::{Allocator, Plan},
 };
@@ -149,12 +149,13 @@ fn dispatchers(plan: &Plan, out: &mut String) {
             continue;
         }
         out.push_str("@inline(always) ");
-        signature(out, &format!("ci{canonical}"), "m", ", index: i32", ty);
+        signature(out, ("ci", Some(canonical)), "m", ", index: i32", ty);
         writeln!(out, " xci{canonical}(mut m[0..LEN], mut g, index{}) }}", arguments(ty)).unwrap();
-        signature(out, &format!("xci{canonical}"), "m", ", index: i32", ty);
+        signature(out, ("xci", Some(canonical)), "m", ", index: i32", ty);
         out.push_str("\n  match index {\n");
-        for (index, &func) in module.table.iter().filter(|e| module.funcs[*e.1 as usize] == canonical) {
-            writeln!(out, "    {index}i32 => f{func}(mut m, mut g{})", arguments(ty)).unwrap();
+        let arguments = arguments(ty);
+        for (index, func) in module.table.iter().filter(|e| module.funcs[e.1 as usize] == canonical) {
+            writeln!(out, "    {index}i32 => f{func}(mut m, mut g{arguments})").unwrap();
         }
         let zero = ty.result.map_or(String::new(), |t| format!("; {}", t.zero()));
         writeln!(out, "    _ => {{ assert false{zero} }}\n  }}\n}}").unwrap();
@@ -164,7 +165,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
     for i in (0..module.imports.len()).filter(|&i| plan.live[i]) {
         let ty = module.func_type(i as u32);
         out.push_str("@inline(always) ");
-        signature(out, &format!("f{i}"), "m", "", ty);
+        signature(out, ("f", Some(i as u32)), "m", "", ty);
         writeln!(out, " {}(mut m[0..LEN], mut g{}) }}", names[i], arguments(ty)).unwrap();
     }
 }
@@ -184,7 +185,7 @@ fn imports(plan: &Plan) -> String {
         }
         let ty = plan.module.func_type(i as u32);
         out.push('\n');
-        signature(&mut out, name, "m", "", ty);
+        signature(&mut out, (name, None), "m", "", ty);
         let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
         if is_notice(plan.module, i) {
             out += "\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n";
@@ -314,16 +315,17 @@ fn reserved_names(package: &str) -> HashSet<String> {
 fn write_data(plan: &Plan, write: Sink) -> io::Result<usize> {
     let mut pieces = vec![];
     for &(at, bytes) in &plan.module.data {
-        for (start, piece) in non_zero(bytes) {
+        non_zero(bytes, |start, piece| {
             pieces.extend(piece.chunks(LITERAL).enumerate().map(|(i, chunk)| (at as usize + start + i * LITERAL, chunk)));
-        }
+        });
     }
     let mut files = 0;
-    let mut text = String::new();
+    let mut text = String::with_capacity(pieces.iter().map(|p| p.1.len()).sum::<usize>().min(DATA_FILE) * 4 / 3 + 4096);
     let mut size = 0;
     for (i, (at, bytes)) in pieces.iter().enumerate() {
         if text.is_empty() {
-            text = format!("{}priv fn data_{files}(mut m: [u8]) {{\n", header(plan));
+            text.push_str(&header(plan));
+            writeln!(text, "priv fn data_{files}(mut m: [u8]) {{").unwrap();
         }
         write!(text, "  unpack(mut m, {at}u64, {}u64, b\"", bytes.len()).unwrap();
         pack(bytes, &mut text);
@@ -332,7 +334,8 @@ fn write_data(plan: &Plan, write: Sink) -> io::Result<usize> {
         if size >= DATA_FILE || i + 1 == pieces.len() {
             text += "}\n";
             write(&format!("data_{files}.blood"), &text)?;
-            (text, size) = (String::new(), 0);
+            text.clear();
+            size = 0;
             files += 1;
         }
     }
@@ -340,8 +343,7 @@ fn write_data(plan: &Plan, write: Sink) -> io::Result<usize> {
 }
 
 /// Splits a segment at long runs of zeros, which fresh memory already contains.
-fn non_zero(bytes: &[u8]) -> Vec<(usize, &[u8])> {
-    let mut pieces = vec![];
+fn non_zero<'a>(bytes: &'a [u8], mut found: impl FnMut(usize, &'a [u8])) {
     let mut start = 0;
     while start < bytes.len() {
         start += bytes[start..].iter().take_while(|&&b| b == 0).count();
@@ -354,14 +356,13 @@ fn non_zero(bytes: &[u8]) -> Vec<(usize, &[u8])> {
             end += zeros.max(1);
         }
         if end > start {
-            pieces.push((start, &bytes[start..end]));
+            found(start, &bytes[start..end]);
         }
         start = end;
         if bytes[start..].iter().all(|&b| b == 0) {
             break;
         }
     }
-    pieces
 }
 
 /// The inverse of `unpack` in `runtime/memory.blood`.
@@ -380,7 +381,7 @@ fn pack(bytes: &[u8], out: &mut String) {
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
     out.push_str("@inline(always) ");
-    signature(out, &format!("f{func}"), "m", "", ty);
+    signature(out, ("f", Some(func)), "m", "", ty);
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
@@ -393,16 +394,24 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push_str("// Not translated: ");
     out.push_str(why);
     out.push('\n');
-    let mut name = String::from("f");
-    number(&mut name, func as u64);
-    signature(out, &name, "m", "", ty);
-    let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
-    write!(out, "\n  assert false{zero}\n}}\n").unwrap();
+    signature(out, ("f", Some(func)), "m", "", ty);
+    out.push_str("\n  assert false\n");
+    if let Some(ty) = ty.result {
+        out.push_str(ty.zero());
+        out.push('\n');
+    }
+    out.push_str("}\n");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn non_zero(bytes: &[u8]) -> Vec<(usize, &[u8])> {
+        let mut pieces = vec![];
+        super::non_zero(bytes, |at, piece| pieces.push((at, piece)));
+        pieces
+    }
 
     #[test]
     fn zero_runs_are_skipped_and_nothing_else() {

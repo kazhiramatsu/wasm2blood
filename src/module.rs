@@ -1,7 +1,7 @@
 //! The parts of a wasm module that code generation needs.
 
 use crate::{Error, ir::Ty, reader::Reader};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use wasmparser::{
     ConstExpr, DataKind, ElementItems, ElementKind, ExternalKind, FuncToValidate, FuncValidatorAllocations, FunctionBody, KnownCustom, Name, Operator, Parser,
     Payload, TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
@@ -38,12 +38,13 @@ pub struct Module<'a> {
     pub bodies: Vec<&'a [u8]>,
     to_validate: Vec<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>,
     pub memory: (u64, Option<u64>),
-    pub table: BTreeMap<u32, u32>,
+    /// The filled entries: index and function, by index.
+    pub table: Vec<(u32, u32)>,
     pub data: Vec<(u32, &'a [u8])>,
     pub exports: Vec<(String, u32)>,
     pub start: Option<u32>,
     /// From the name section, if the module has one.
-    pub names: HashMap<u32, String>,
+    pub names: HashMap<u32, &'a str>,
     pub has_names: bool,
     /// Functions whose address escapes: table entries and declared elements.
     pub referenced: Vec<u32>,
@@ -61,7 +62,7 @@ impl<'a> Module<'a> {
     /// A name for messages: the debug name, an export name, or the index.
     pub fn describe(&self, func: u32) -> String {
         let export = || self.exports.iter().find(|e| e.1 == func).map(|e| e.0.clone());
-        self.names.get(&func).cloned().or_else(export).map_or(format!("#{func}"), |name| format!("#{func} ({name})"))
+        self.names.get(&func).map(|name| name.to_string()).or_else(export).map_or(format!("#{func}"), |name| format!("#{func} ({name})"))
     }
 
     pub fn body(&self, func: u32) -> Option<Reader<'a>> {
@@ -157,13 +158,26 @@ impl<'a> Module<'a> {
                         let ElementItems::Functions(funcs) = element.items else {
                             return Err(Error::new("element segments with expressions are not supported"));
                         };
-                        let funcs = funcs.into_iter().collect::<Result<Vec<u32>, _>>()?;
-                        m.referenced.extend(&funcs);
+                        let first = m.referenced.len();
+                        m.referenced.reserve(funcs.count() as usize);
+                        for func in funcs {
+                            m.referenced.push(func?);
+                        }
                         if let ElementKind::Active { offset_expr, .. } = element.kind {
                             let at = m.constant(&offset_expr)? as u32;
-                            m.table.extend(funcs.iter().enumerate().map(|(i, &f)| (at + i as u32, f)));
+                            m.table.extend(m.referenced[first..].iter().enumerate().map(|(i, &f)| (at.wrapping_add(i as u32), f)));
                         }
                     }
+                    // Later segments overwrite earlier ones.
+                    m.table.reverse();
+                    m.table.sort_by_key(|e| e.0);
+                    m.table.dedup_by_key(|e| e.0);
+                }
+                // Each body takes at least two bytes, so a damaged count cannot ask for much.
+                Payload::CodeSectionStart { count, .. } => {
+                    let count = (count as usize).min(wasm.len() / 2);
+                    m.bodies.reserve_exact(count);
+                    m.to_validate.reserve_exact(count);
                 }
                 Payload::CodeSectionEntry(body) => m.bodies.push(body.as_bytes()),
                 Payload::DataSection(section) => {
@@ -185,7 +199,7 @@ impl<'a> Module<'a> {
                         // A damaged name section is not an error: names are only hints.
                         for name in names.into_iter().flatten() {
                             if let Name::Function(funcs) = name {
-                                m.names.extend(funcs.into_iter().flatten().map(|n| (n.index, n.name.to_string())));
+                                m.names.extend(funcs.into_iter().flatten().map(|n| (n.index, n.name)));
                             }
                         }
                     }
