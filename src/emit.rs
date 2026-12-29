@@ -44,6 +44,10 @@ struct Emit<'e, 'f, 'm> {
     cost: u32,
     max_cost: u32,
     uses_flag: bool,
+    /// The function reads or writes memory itself, so it holds its own view of it (`m`).
+    uses_memory: bool,
+    /// What calls pass on: `m`, or the parameter itself if this function has no use for memory.
+    memory: &'static str,
 }
 
 macro_rules! put {
@@ -53,7 +57,7 @@ macro_rules! put {
 /// Appends one function, or leaves `out` as it was and says why it cannot be expressed.
 pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f>, buffers: &mut Buffers, out: &mut String) -> Result<(), Unsupported> {
     let start = out.len();
-    let mut e = Emit { ir, module, out, buffers, indent: 0, cost: 0, max_cost: 0, uses_flag: false };
+    let mut e = Emit { ir, module, out, buffers, indent: 0, cost: 0, max_cost: 0, uses_flag: false, uses_memory: false, memory: "w" };
     e.function(func, function);
     if e.max_cost > MAX_COST {
         out.truncate(start);
@@ -62,11 +66,13 @@ pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<
     Ok(())
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`
-pub fn signature(out: &mut String, name: &str, extra: &str, ty: &FuncType) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
+pub fn signature(out: &mut String, name: &str, memory: &str, extra: &str, ty: &FuncType) {
     out.push_str("priv fn ");
     out.push_str(name);
-    out.push_str("(mut m: [u8], mut g: G");
+    out.push_str("(mut ");
+    out.push_str(memory);
+    out.push_str(": [u8], mut g: G");
     out.push_str(extra);
     for (i, param) in ty.params.iter().enumerate() {
         out.push_str(", p");
@@ -103,9 +109,28 @@ impl<'f> Emit<'_, 'f, '_> {
         self.buffers.slots.clear();
         self.scan_list(function.body);
 
-        self.out.push_str("@overflow(wrap)\n");
-        signature(self.out, &format!("f{func}"), "", self.module.func_type(func));
+        // `w` is passed as a pointer to an address and a length, and the compiler reloads and rechecks both after
+        // every store and call. A local copy stays in registers, as long as its own address is never passed on.
+        // So calls go through `f`, which is inlined and hands `x` a fresh copy. Making that copy at each call
+        // instead takes Blood's borrow checker time quadratic in the number of calls.
+        let ty = self.module.func_type(func);
+        self.out.push_str("@inline(always) ");
+        signature(self.out, &format!("f{func}"), "m", "", ty);
+        put!(self, " x");
+        number(self.out, func as u64);
+        put!(self, "(mut m[0..LEN], mut g");
+        for i in 0..ty.params.len() {
+            put!(self, ", p");
+            number(self.out, i as u64);
+        }
+        put!(self, ") }\n@overflow(wrap)\n");
+        signature(self.out, &format!("x{func}"), "w", "", ty);
         self.indent = 1;
+        if self.uses_memory {
+            self.memory = "m";
+            self.line();
+            put!(self, "let m: [u8] = own(mut w)");
+        }
         for (i, ty) in function.locals.iter().enumerate() {
             if self.buffers.locals[i] {
                 self.line();
@@ -163,7 +188,9 @@ impl<'f> Emit<'_, 'f, '_> {
     }
 
     fn scan(&mut self, id: Id<'f>) {
-        match self.ir.get(id) {
+        let node = self.ir.get(id);
+        self.uses_memory |= matches!(node, Node::Load(..) | Node::Store(..) | Node::MemCopy(..) | Node::MemFill(..));
+        match node {
             Node::Local(local) => self.buffers.locals[local as usize] = true,
             Node::SetLocal(local, a) => {
                 self.buffers.locals[local as usize] = true;
@@ -335,13 +362,13 @@ impl<'f> Emit<'_, 'f, '_> {
             Node::Call(func, args) => {
                 put!(self, "f");
                 number(self.out, func as u64);
-                put!(self, "(mut m, mut g");
+                put!(self, "(mut ", self.memory, ", mut g");
                 self.args(args);
             }
             Node::CallIndirect(ty, index, args) => {
                 put!(self, "ci");
                 number(self.out, ty as u64);
-                put!(self, "(mut m, mut g, ");
+                put!(self, "(mut ", self.memory, ", mut g, ");
                 self.value(index);
                 self.args(args);
             }
@@ -454,7 +481,8 @@ impl<'f> Emit<'_, 'f, '_> {
             Node::MemCopy(to, from, len) => {
                 // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
                 let short = matches!(self.ir.get(len), Node::I32(16));
-                put!(self, if short { "copy16(mut m, " } else { "copy(mut m, " });
+                put!(self, if short { "copy16" } else { "copy" });
+                put!(self, "(mut m, ");
                 self.infix(to, ", ", from);
                 if !short {
                     put!(self, ", ");
@@ -463,7 +491,8 @@ impl<'f> Emit<'_, 'f, '_> {
                 put!(self, ")");
             }
             Node::MemFill(to, byte, len) => {
-                put!(self, "fill(mut m, ");
+                put!(self, "fill");
+                put!(self, "(mut m, ");
                 self.infix(to, ", ", byte);
                 put!(self, ", ");
                 self.suffix(len, ")");

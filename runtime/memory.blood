@@ -1,121 +1,128 @@
-// Linear memory. RESERVED covers every 32-bit address plus a 64 KiB offset, and pages are only backed by
+// Linear memory. LEN covers every 32-bit address plus a 64 KiB offset, and pages are only backed by
 // physical memory once touched. Comparing the length against the constant lets the compiler prove most
 // accesses in bounds, which removes about two thirds of the checks.
-priv const RESERVED: u64 = 4295032832u64
+priv const LEN: u64 = 4295032832u64
+
+/// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
+@inline(always)
+priv fn own(mut w: [u8]) -> [u8] from { w } {
+  if w.len() != LEN { assert false }
+  w
+}
 
 @inline(always) @overflow(wrap)
 priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u64_le(m, address.to_u32().to_u64() + offset).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ldf32(m: [u8], address: i32, offset: u64) -> f32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.f32.from_bits(std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset))
 }
 @inline(always) @overflow(wrap)
 priv fn ldf64(m: [u8], address: i32, offset: u64) -> f64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.f64.from_bits(std.bytes.load_u64_le(m, address.to_u32().to_u64() + offset))
 }
 @inline(always) @overflow(wrap)
 priv fn ld8s(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset].to_i8().to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset].to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16s(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i16().to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u(m: [u8], address: i32, offset: u64) -> i32 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset].to_i8().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset].to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i16().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u16_le(m, address.to_u32().to_u64() + offset).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld32s64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i32().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld32u64(m: [u8], address: i32, offset: u64) -> i64 {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.load_u32_le(m, address.to_u32().to_u64() + offset).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn st32(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u32())
 }
 @inline(always) @overflow(wrap)
 priv fn st64(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u64_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u64())
 }
 @inline(always) @overflow(wrap)
 priv fn stf32(mut m: [u8], address: i32, offset: u64, value: f32) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_bits())
 }
 @inline(always) @overflow(wrap)
 priv fn stf64(mut m: [u8], address: i32, offset: u64, value: f64) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u64_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_bits())
 }
 @inline(always) @overflow(wrap)
 priv fn st8(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset] = value.to_u8()
 }
 @inline(always) @overflow(wrap)
 priv fn st16(mut m: [u8], address: i32, offset: u64, value: i32) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u16_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u16())
 }
 @inline(always) @overflow(wrap)
 priv fn st8w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   m[address.to_u32().to_u64() + offset] = value.to_u8()
 }
 @inline(always) @overflow(wrap)
 priv fn st16w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u16_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u16())
 }
 @inline(always) @overflow(wrap)
 priv fn st32w(mut m: [u8], address: i32, offset: u64, value: i64) {
-  if m.len() != RESERVED { assert false }
+  if m.len() != LEN { assert false }
   std.bytes.store_u32_le_slice(mut m, address.to_u32().to_u64() + offset, value.to_u32())
 }
 
@@ -126,9 +133,14 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
   old
 }
 
+// Like every function that is not inlined, these get a fresh copy of the caller's view: see `own`.
+@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(mut m[0..LEN], d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(mut m[0..LEN], d, v, n) }
+
 // Word-sized steps: std.slice.copy_within moves one element at a time.
 @inline(never) @overflow(wrap)
-priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) {
+priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+  let m: [u8] = own(mut w)
   let a: u64 = d.to_u32().to_u64()
   let b: u64 = s.to_u32().to_u64()
   let c: u64 = n.to_u32().to_u64()
@@ -165,7 +177,8 @@ priv fn copy16(mut m: [u8], d: i32, s: i32) {
   std.bytes.store_u64_le_slice(mut m, a, x)
   std.bytes.store_u64_le_slice(mut m, a + 8u64, y)
 }
-priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) {
+priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {
+  let m: [u8] = own(mut w)
   let a: u64 = d.to_u32().to_u64()
   std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
 }

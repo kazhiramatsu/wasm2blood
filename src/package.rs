@@ -71,7 +71,7 @@ fn library(plan: &Plan, data_files: usize) -> String {
     out += " }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n";
 
     out += "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance {\n";
-    out += "  let mem: Vec<u8> = std.Vec.zeroed_u8(RESERVED)\n";
+    out += "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n";
     write!(out, "  let g: G = G {{ pages: {}i32, max_pages: {max}i32", initial + extra_pages).unwrap();
     fields.iter().zip(values).for_each(|(f, v)| write!(out, ", {f}: {}i32", v as i32).unwrap());
     for (i, global) in module.globals.iter().enumerate() {
@@ -148,7 +148,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         if ty.unsupported {
             continue;
         }
-        signature(out, &format!("ci{canonical}"), ", index: i32", ty);
+        signature(out, &format!("ci{canonical}"), "m", ", index: i32", ty);
         out.push_str("\n  match index {\n");
         for (index, &func) in module.table.iter().filter(|e| module.funcs[*e.1 as usize] == canonical) {
             writeln!(out, "    {index}i32 => f{func}(mut m, mut g{})", arguments(ty)).unwrap();
@@ -161,7 +161,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
     for i in (0..module.imports.len()).filter(|&i| plan.live[i]) {
         let ty = module.func_type(i as u32);
         out.push_str("@inline(always) ");
-        signature(out, &format!("f{i}"), "", ty);
+        signature(out, &format!("f{i}"), "m", "", ty);
         writeln!(out, " {}(mut m, mut g{}) }}", names[i], arguments(ty)).unwrap();
     }
 }
@@ -181,7 +181,7 @@ fn imports(plan: &Plan) -> String {
         }
         let ty = plan.module.func_type(i as u32);
         out.push('\n');
-        signature(&mut out, name, "", ty);
+        signature(&mut out, name, "m", "", ty);
         let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
         if is_notice(plan.module, i) {
             out += "\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n";
@@ -303,7 +303,7 @@ fn identifier(name: &str) -> String {
 /// Names that exports must not take: the public API and every runtime function.
 fn reserved_names(package: &str) -> HashSet<String> {
     let runtime = [MEMORY, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
-    runtime.chain(["new", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
+    runtime.chain(["LEN", "G", "Instance", "new", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
 }
 
 // ---- data ----
@@ -377,7 +377,7 @@ fn pack(bytes: &[u8], out: &mut String) {
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
     out.push_str("@inline(always) ");
-    signature(out, &format!("f{func}"), "", ty);
+    signature(out, &format!("f{func}"), "m", "", ty);
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
@@ -392,7 +392,7 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push('\n');
     let mut name = String::from("f");
     number(&mut name, func as u64);
-    signature(out, &name, "", ty);
+    signature(out, &name, "m", "", ty);
     let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
     write!(out, "\n  assert false{zero}\n}}\n").unwrap();
 }
