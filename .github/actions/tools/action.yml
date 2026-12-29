@@ -22,6 +22,10 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
+    - name: No core dumps # Reading the reserved 4 GiB would hold up every crash that the tests expect for 10 s.
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo sysctl -w kernel.core_pattern=core
     - name: Pinned tools
       shell: bash
       run: |
