@@ -147,7 +147,21 @@ impl<'f> Arena<'f> {
     pub fn pop_last(&mut self, list: List<'f>) {
         self.lists[list.0 as usize] -= 1;
     }
+
+    /// Integer comparisons are flipped instead of wrapped, `!!x` collapses.
+    pub fn negate(&mut self, cond: Id<'f>) -> Id<'f> {
+        let node = match self.get(cond) {
+            Node::Unary(0x45, inner) => return inner,
+            Node::Binary(op @ 0x46..=0x4f, a, b) => Node::Binary(0x46 + INVERSE[(op - 0x46) as usize], a, b),
+            Node::Binary(op @ 0x51..=0x5a, a, b) => Node::Binary(0x51 + INVERSE[(op - 0x51) as usize], a, b),
+            _ => Node::Unary(0x45, cond),
+        };
+        self.node(node)
+    }
 }
+
+/// eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u -> the index of the opposite comparison.
+const INVERSE: [u8; 10] = [1, 0, 8, 9, 6, 7, 4, 5, 2, 3];
 
 /// Owns the arena's memory between functions.
 #[derive(Default)]

@@ -8,6 +8,7 @@ pub mod malloc;
 pub mod module;
 mod package;
 mod reader;
+mod structure;
 mod translate;
 
 pub use package::GENERATED;

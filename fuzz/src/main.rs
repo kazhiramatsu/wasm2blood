@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             threads: 1,
             allow_unsupported: false,
             state_machines: false,
+            restructure: false,
             strict: true,
         };
         if translate(&wasm, &options, &mut |_, _| Ok(())).is_err() {

@@ -18,14 +18,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tools
       - name: The converter as it is
-        run: cargo harness fuzz --seed 1 --count 144 --mode normal
+        run: |
+          cargo harness fuzz --seed 1 --count 288 --mode normal
+          cargo harness fuzz --again --mode restructured
       - name: With one mistake each
         run: |
           missed=0
           for patch in fuzz/mutants/*.patch; do
             name=$(basename "$patch" .patch)
+            case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
             git apply "$patch"
-            cargo harness fuzz --again --mode normal > mutant.log 2>&1 || true
+            cargo harness fuzz --again --mode "$mode" > mutant.log 2>&1 || true
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.
             if grep -q '^FAILED .* gave ' mutant.log; then

@@ -120,7 +120,7 @@ fn library(plan: &Plan, data_files: usize) -> String {
             }
         }
         if ident != *export {
-            write!(out, "\n/// Export `{}`.", export.escape_debug()).unwrap();
+            write!(out, "\n/// Export `{}`.", export.escape_default()).unwrap();
         }
         write!(out, "\npub fn {ident}(mut i: Instance").unwrap();
         ty.params.iter().enumerate().for_each(|(i, t)| write!(out, ", p{i}: {}", t.name()).unwrap());

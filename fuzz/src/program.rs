@@ -41,7 +41,8 @@ pub fn generate(random: &mut Random) -> Vec<u8> {
         // Only earlier functions are called, so there is no recursion.
         let callable = signatures[..FIRST as usize + index].to_vec();
         let budget = 100 + random.below(900);
-        let mut body = Body { out: vec![], random, signatures: callable, locals, labels: vec![], result: signature.result, budget };
+        let branchy = random.below(3) == 0;
+        let mut body = Body { out: vec![], random, signatures: callable, locals, labels: vec![], result: signature.result, budget, branchy };
         body.function(signature.params.len());
         bodies.push(body.out);
     }
@@ -183,6 +184,8 @@ struct Body<'a> {
     result: u8,
     /// Bytes after which only the simplest values and no statements follow, as building takes most of the time.
     budget: usize,
+    /// Short values, so that more statements fit in, and most of them nest others.
+    branchy: bool,
 }
 
 impl Body<'_> {
@@ -264,7 +267,8 @@ impl Body<'_> {
     }
 
     fn statement(&mut self, depth: usize) {
-        match self.random.below(if depth == 0 { 9 } else { 18 }) {
+        let nests = depth > 0 && self.branchy && self.random.below(2) == 0;
+        match if nests { 9 + self.random.below(8) } else { self.random.below(if depth == 0 { 9 } else { 18 }) } {
             0..=3 => {
                 // Loop counters may change too: fuel ends every loop.
                 let ty = pick(self.random, &TYPES);
@@ -492,6 +496,7 @@ impl Body<'_> {
     }
 
     fn value(&mut self, ty: u8, depth: usize) {
+        let depth = if self.branchy { depth.min(1) } else { depth };
         if depth == 0 || self.out.len() >= self.budget || self.random.below(8) == 0 {
             match self.any_local(ty) {
                 Some(local) if self.random.below(3) > 0 => self.local(0x20, local),

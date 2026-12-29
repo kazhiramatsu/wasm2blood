@@ -32,13 +32,15 @@ use wast::{
 pub struct Mode {
     pub name: &'static str,
     strict: bool,
+    restructure: bool,
     state_machines: bool,
 }
 
-pub const MODES: [Mode; 3] = [
-    Mode { name: "strict", strict: true, state_machines: false },
-    Mode { name: "normal", strict: false, state_machines: false },
-    Mode { name: "state_machines", strict: true, state_machines: true },
+pub const MODES: [Mode; 4] = [
+    Mode { name: "strict", strict: true, restructure: false, state_machines: false },
+    Mode { name: "normal", strict: false, restructure: false, state_machines: false },
+    Mode { name: "restructured", strict: true, restructure: true, state_machines: false },
+    Mode { name: "state_machines", strict: true, restructure: true, state_machines: true },
 ];
 
 /// Where the numbers of the last run are.
@@ -323,6 +325,7 @@ fn options(mode: &Mode) -> Options {
         family: None,
         threads: 1,
         allow_unsupported: true,
+        restructure: mode.restructure,
         state_machines: mode.state_machines,
         strict: mode.strict,
     }

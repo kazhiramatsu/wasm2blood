@@ -68,7 +68,21 @@ const TIME: f64 = 0.10;
 const COUNT: f64 = 0.02;
 const MEMORY: f64 = 0.06;
 
-pub const KPIS: [Kpi; 36] = [
+/// Whether a KPI sums up all workloads, so that adding one changes it.
+fn covers_workloads(id: &str) -> bool {
+    ["run.", "goasm.", "wavm.", "native."].iter().any(|p| id.starts_with(p)) && ![".convert.", ".whole."].iter().any(|p| id.contains(p))
+}
+
+pub const KPIS: [Kpi; 37] = [
+    Kpi {
+        id: "workloads",
+        title: "Workloads",
+        kind: Kind::Record,
+        limit: Limit::AtLeast(8.0),
+        noise: 0.0,
+        how: "Number of workloads that the run-time KPIs cover. When it changes, those are not compared with the previous commit",
+        value: |_| Some(WORKLOADS.len() as f64),
+    },
     Kpi {
         id: "correct",
         title: "Wrong results",
@@ -325,7 +339,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Goal,
         limit: Limit::AtMost(64.0),
         noise: 0.1,
-        how: "Growth of the RSS per instance when 32 zstd instances are added",
+        how: "Growth of the RSS per instance from 1024 to 3072 zstd instances",
         value: |r| get(r, "instance.kb"),
     },
     Kpi {
@@ -361,7 +375,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)",
+        how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)",
         value: |r| spec::MODES.iter().map(|m| get(r, &format!("spec.{}.failed", m.name))).sum(),
     },
     Kpi {
@@ -382,7 +396,7 @@ pub const KPIS: [Kpi; 36] = [
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "Calls the functions of 240 random modules from wasm-smith and counts differences from wasmtime in results, traps and the whole memory. Total for the same three modes as the spec tests. The modules change with every commit",
+        how: "Calls the functions of 240 random modules, a third of them from wasm-smith, and counts differences from wasmtime in results, traps and the whole memory. Total for the same four modes as the spec tests. The modules change with every commit",
         value: |r| spec::MODES.iter().map(|m| get(r, &format!("fuzz.{}.failed", m.name))).sum(),
     },
     Kpi {
@@ -444,6 +458,7 @@ pub struct Verdict {
 pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict {
     let mut failures = vec![];
     let mut out = String::from("| Kind | KPI | Limit | Before | Now | Verdict |\n|---|---|---|---|---|---|\n");
+    let same_workloads = before("workloads") == Some(WORKLOADS.len() as f64);
     for kpi in &KPIS {
         let limit = match kpi.limit {
             Limit::Below(l) => format!("below {}", number(l)),
@@ -456,7 +471,8 @@ pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict
             Kind::Record => "record",
         };
         let (value, before) = (kpi.value(results), before(kpi.id));
-        let worse = value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));
+        let comparable = same_workloads || !covers_workloads(kpi.id);
+        let worse = comparable && value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));
         let state = match value {
             None if kpi.kind == Kind::Must => "❌ could not be measured",
             None => "— not measured",

@@ -112,11 +112,11 @@ fn heap(programs: &Programs, results: &mut Results) -> Result<()> {
             results.insert(format!("heap.{workload}.{reps}.pages"), pages);
         }
     }
-    // Enough of them to rise well above what any process needs.
-    let one = process::measure(programs.blood().args(["instances", "1"]))?;
-    let many = process::measure(programs.blood().args(["instances", "1025"]))?;
-    results.insert("instance.kb".into(), (many.peak_bytes - one.peak_bytes) / 1024.0 / 1e3);
-    results.insert("instance.us".into(), parse(&many)?.0 / 1025.0 / 1e3);
+    // Both numbers are high enough to rise above what the process itself needs at its start, which varies.
+    let some = process::measure(programs.blood().args(["instances", "1024"]))?;
+    let many = process::measure(programs.blood().args(["instances", "3072"]))?;
+    results.insert("instance.kb".into(), (many.peak_bytes - some.peak_bytes) / 2048.0 / 1e3);
+    results.insert("instance.us".into(), parse(&many)?.0 / 3072.0 / 1e3);
     Ok(())
 }
 
@@ -181,6 +181,7 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
             threads: 1,
             allow_unsupported: true,
             state_machines: false,
+            restructure: false,
             strict: false,
         };
         let mut code = 0;

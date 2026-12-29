@@ -1,0 +1,11 @@
+--- a/src/structure.rs
++++ b/src/structure.rs
+@@ -539,7 +539,7 @@ impl<'f> Writer<'_, 'f> {
+ 
+     /// Takes the statements from `start` on.
+     fn take(&mut self, start: usize) -> Done<'f> {
+-        let leaves = self.statements[start..].last().is_some_and(|s| s.1);
++        let leaves = self.statements[start..].last().is_some();
+         let list = self.ir.list(self.statements[start..].iter().map(|s| s.0));
+         self.statements.truncate(start);
+         Done { list, leaves }

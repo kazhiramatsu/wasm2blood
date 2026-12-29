@@ -242,17 +242,6 @@ impl<'f> Lower<'f, '_, '_> {
         self.stmt_of_height(Node::If(cond, yes, no), a.max(b) + 1);
     }
 
-    /// Integer comparisons are flipped instead of wrapped, `!!x` collapses.
-    fn negate(&mut self, cond: Id<'f>) -> Id<'f> {
-        let node = match self.ir.get(cond) {
-            Node::Unary(0x45, inner) => return inner,
-            Node::Binary(op @ 0x46..=0x4f, a, b) => Node::Binary(0x46 + INVERSE[(op - 0x46) as usize], a, b),
-            Node::Binary(op @ 0x51..=0x5a, a, b) => Node::Binary(0x51 + INVERSE[(op - 0x51) as usize], a, b),
-            _ => Node::Unary(0x45, cond),
-        };
-        self.ir.node(node)
-    }
-
     // ---- control flow ----
 
     fn enter(&mut self, kind: Kind, result: Option<Ty>, cond: Option<Id<'f>>) {
@@ -333,7 +322,7 @@ impl<'f> Lower<'f, '_, '_> {
             let height = self.stmts.pop().unwrap().height;
             match node {
                 Node::BrIf(_, cond) => {
-                    let cond = self.negate(cond);
+                    let cond = self.ir.negate(cond);
                     let nothing = (self.ir.empty(), 0);
                     self.if_stmt(cond, rest, nothing);
                 }
@@ -734,6 +723,3 @@ impl<'f> Lower<'f, '_, '_> {
         Ok(self.take_stmts(0).0)
     }
 }
-
-/// eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u -> the index of the opposite comparison.
-const INVERSE: [u8; 10] = [1, 0, 8, 9, 6, 7, 4, 5, 2, 3];

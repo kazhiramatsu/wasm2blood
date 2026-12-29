@@ -85,8 +85,12 @@ impl<'a> Module<'a> {
         let mut memories = 0;
         let mut tables = 0;
         let mut table_size = 0;
-        let mut validator = Validator::new_with_features(WasmFeatures::all());
-        for payload in Parser::new(0).parse_all(wasm) {
+        // With 64-bit memories enabled, the limits of 32-bit ones could be written in more bytes than wasm allows.
+        let features = WasmFeatures::all().difference(WasmFeatures::MEMORY64);
+        let mut validator = Validator::new_with_features(features);
+        let mut parser = Parser::new(0);
+        parser.set_features(features);
+        for payload in parser.parse_all(wasm) {
             let payload = payload?;
             if let ValidPayload::Func(func, body) = validator.payload(&payload)? {
                 m.to_validate.push((func, body));

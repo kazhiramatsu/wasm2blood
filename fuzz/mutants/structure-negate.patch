@@ -1,0 +1,10 @@
+--- a/src/structure.rs
++++ b/src/structure.rs
+@@ -584,7 +584,6 @@ impl<'f> Writer<'_, 'f> {
+                     // A plain jump goes first, so that the other side need not nest.
+                     (Some(Some(label)), _) => self.jump_if(cond, label, block, no, follow),
+                     (_, Some(Some(label))) => {
+-                        let cond = self.ir.negate(cond);
+                         self.jump_if(cond, label, block, yes, follow);
+                     }
+                     _ => self.branch(cond, false, block, yes, no, follow),

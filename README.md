@@ -90,7 +90,8 @@ In every mode, the damage stays inside the linear memory of that instance. Blood
 
 1. **Reading** (`module.rs`, `calls.rs`): validates the module with `wasmparser` and drops unused functions.
 2. **Building the IR** (`lower.rs`, `ir.rs`): builds each function in a bump arena of 16-byte nodes with 32-bit ids. Ids carry a lifetime, so taking one out of its function is a compile error.
-3. **Writing** (`emit.rs`, `package.rs`): translates functions in parallel and writes them as they are done. The result does not depend on the number of threads. Blood 0.0.26 accepts at most 93 nested `if`s, so a function that nests deeper becomes a state machine: numbered sections that a `match` moves between.
+3. **Writing** (`emit.rs`, `package.rs`): translates functions in parallel and writes them as they are done. The result does not depend on the number of threads.
+4. **Rebuilding deep nesting** (`structure.rs`): in Wasm, every case of a `switch` ends a block of its own, so a large `switch` nests hundreds of blocks deep, but Blood 0.0.26 accepts at most 93 nested `if`s. Functions that nest deeper are rebuilt from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases then stand next to each other in the arms of a `match`, and what they share follows behind them. The largest function of SQLite goes from over 190 levels to 42. If even that nests too deeply, the function becomes a state machine: numbered sections that a `match` moves between.
 
 Linear memory reserves 4 GiB + 16 MiB of virtual memory and is passed as a slice argument. Any 32-bit address plus a constant offset of up to 8 MiB is within its length, so the Blood compiler can drop almost all bounds checks. Only pages that are touched take physical memory.
 

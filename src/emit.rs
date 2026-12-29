@@ -8,6 +8,7 @@ use crate::{
     ir::{Arena, Id, Label, List, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
+    structure::restructure,
     translate::Options,
 };
 
@@ -57,6 +58,8 @@ struct Emit<'e, 'f, 'm> {
     indent: usize,
     cost: u32,
     max_cost: u32,
+    /// The cost beyond which the text will not be used.
+    give_up: u32,
     uses_flag: bool,
     /// The function reads or writes memory itself, so it holds its own view of it (`m`).
     uses_memory: bool,
@@ -75,13 +78,14 @@ macro_rules! put {
     ($self:ident, $($part:expr),+) => {{ $( $self.out.push_str($part); )+ }};
 }
 
-/// Appends one function. A function that nests deeper than Blood allows becomes a state machine; `flat` asks for
-/// that in any case.
-pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, options: &Options, buffers: &mut Buffers, out: &mut String) {
+/// Appends one function. If it nests deeper than Blood allows, it is written again with its nesting rebuilt from the
+/// control flow, and as a state machine if even that is too deep.
+pub fn emit<'f>(ir: &mut Arena<'f>, module: &Module, func: u32, function: &Function<'f, '_>, options: &Options, buffers: &mut Buffers, out: &mut String) {
     let start = out.len();
     // For testing, states are cut as small as they can be.
     let piece = if options.state_machines { WHILE_COST + MATCH_COST } else { MAX_COST };
-    for flat in [options.state_machines, true] {
+    let mut body = function.body;
+    let mut write = |ir: &Arena<'f>, body, flat| {
         out.truncate(start);
         let mut e = Emit {
             ir,
@@ -91,6 +95,7 @@ pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<
             indent: 0,
             cost: 0,
             max_cost: 0,
+            give_up: if flat { u32::MAX } else { MAX_COST },
             uses_flag: false,
             uses_memory: false,
             memory: "w",
@@ -99,11 +104,20 @@ pub fn emit<'f>(ir: &Arena<'f>, module: &Module, func: u32, function: &Function<
             states: 0,
             ended: false,
         };
-        e.function(func, function, flat);
-        if e.max_cost <= MAX_COST {
-            break;
+        e.function(func, function, body, flat);
+        e.max_cost <= MAX_COST
+    };
+    let as_is = !options.state_machines && !options.restructure;
+    if as_is && write(ir, body, false) {
+        return;
+    }
+    if let Some(better) = restructure(ir, body) {
+        body = better;
+        if !options.state_machines && write(ir, body, false) {
+            return;
         }
     }
+    write(ir, body, true);
 }
 
 /// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter.
@@ -146,11 +160,11 @@ pub fn number(out: &mut String, mut value: u64) {
 }
 
 impl<'f> Emit<'_, 'f, '_> {
-    fn function(&mut self, func: u32, function: &Function<'f, '_>, flat: bool) {
+    fn function(&mut self, func: u32, function: &Function<'f, '_>, body: List<'f>, flat: bool) {
         self.buffers.locals.clear();
         self.buffers.locals.resize(function.locals.len(), false);
         self.buffers.slots.clear();
-        self.scan_list(function.body);
+        self.scan_list(body);
 
         // `w` is passed as a pointer to an address and a length, and the compiler reloads and rechecks both after
         // every store and call. A local copy stays in registers, as long as its own address is never passed on.
@@ -213,10 +227,10 @@ impl<'f> Emit<'_, 'f, '_> {
         self.buffers.variables = variables;
         let after_lets = self.out.len();
         if flat {
-            self.state_machine(function.body, function.result.is_some());
+            self.state_machine(body, function.result.is_some());
         }
-        let count = if flat { 0 } else { self.ir.items(function.body).len() };
-        for (i, id) in self.ir.items(function.body).take(count).enumerate() {
+        let count = if flat { 0 } else { self.ir.items(body).len() };
+        for (i, id) in self.ir.items(body).take(count).enumerate() {
             match self.ir.get(id) {
                 Node::Return(value) if i + 1 == count => {
                     self.line();
@@ -226,7 +240,7 @@ impl<'f> Emit<'_, 'f, '_> {
             }
         }
         if let Some(ty) = function.result
-            && (flat || !matches!(self.ir.last(function.body), Some(Node::Return(_))))
+            && (flat || !matches!(self.ir.last(body), Some(Node::Return(_))))
         {
             self.line();
             put!(self, "assert false");
@@ -540,8 +554,13 @@ impl<'f> Emit<'_, 'f, '_> {
     // ---- statements ----
 
     fn stmts(&mut self, list: List<'f>) {
-        let ir = self.ir;
-        ir.items(list).for_each(|id| self.stmt(id));
+        for id in self.ir.items(list) {
+            // Too deep already, so all this will be written again in another way.
+            if self.max_cost > self.give_up {
+                return;
+            }
+            self.stmt(id);
+        }
     }
 
     fn stmt(&mut self, id: Id<'f>) {
@@ -614,7 +633,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.jump(label);
                 put!(self, " }");
             }
-            Node::BrTable(index, arms) => self.br_table(index, arms),
+            Node::BrTable(index, arms) => self.br_table(index, arms, |e, id, _| e.stmt(id)),
             Node::Return(value) => {
                 put!(self, "return ");
                 self.value(value);
@@ -784,15 +803,26 @@ impl<'f> Emit<'_, 'f, '_> {
                 }
                 self.switch_state(after, after);
             }
+            Node::BrTable(index, arms) => {
+                let after = self.new_state();
+                let ir = self.ir;
+                let targets = || ir.items(arms).filter(|&id| !matches!(ir.get(id), Node::I32(_)));
+                // One state for each arm.
+                let first = self.states;
+                self.states += targets().count() as u32;
+                self.line();
+                self.br_table(index, arms, |e, _, arm| {
+                    e.line();
+                    e.go(first + arm);
+                });
+                self.ended = true;
+                for (state, arm) in (first..).zip(targets()) {
+                    self.switch_state(after, state);
+                    self.flat_stmt(arm);
+                }
+                self.switch_state(after, after);
+            }
             _ => unreachable!("only nested statements can fail to fit"),
-        }
-    }
-
-    fn jumps_stay_inside(&self, id: Id<'f>) -> bool {
-        match self.ir.get(id) {
-            Node::BrTable(_, list) | Node::Seq(list) => self.ir.items(list).all(|id| self.jumps_stay_inside(id)),
-            Node::Br(label) => self.buffers.inner.contains(&label),
-            _ => true,
         }
     }
 
@@ -802,8 +832,8 @@ impl<'f> Emit<'_, 'f, '_> {
         let (more, label, lists) = match ir.get(id) {
             Node::Seq(list) => (0, None, [Some(list), None]),
             Node::If(_, yes, no) => (IF_COST, None, [Some(yes), Some(no)]),
-            // Its arms only jump, so it never needs to be cut.
-            Node::BrTable(..) => return self.buffers.inner.is_empty() || self.jumps_stay_inside(id),
+            // Where all arms just jump, the depth of the `match` itself does not matter.
+            Node::BrTable(_, arms) => return ir.items(arms).all(|id| self.fits(id, cost + MATCH_COST)),
             Node::Block(label, body) | Node::Loop(label, body) => (WHILE_COST, Some(label), [Some(body), None]),
             // `continue` reaches the state machine only if no loop is in between.
             Node::Br(label) | Node::BrIf(label, _) => return self.buffers.inner.is_empty() || self.buffers.inner.contains(&label),
@@ -821,7 +851,7 @@ impl<'f> Emit<'_, 'f, '_> {
         fits
     }
 
-    fn br_table(&mut self, index: Id<'f>, arms: List<'f>) {
+    fn br_table(&mut self, index: Id<'f>, arms: List<'f>, mut arm: impl FnMut(&mut Self, Id<'f>, u32)) {
         put!(self, "match ");
         self.suffix(index, " {");
         self.nested(MATCH_COST, |e| {
@@ -829,6 +859,7 @@ impl<'f> Emit<'_, 'f, '_> {
             let count = ir.items(arms).len();
             let mut cases = std::mem::take(&mut e.buffers.cases);
             cases.clear();
+            let mut number_of_arm = 0;
             for (i, id) in ir.items(arms).enumerate() {
                 if let Node::I32(case) = ir.get(id) {
                     cases.push(case);
@@ -842,14 +873,15 @@ impl<'f> Emit<'_, 'f, '_> {
                         put!(e, "i32");
                     }
                     put!(e, " => {");
-                    e.nested(0, |e| e.stmt(id));
+                    e.nested(0, |e| arm(e, id, number_of_arm));
                 }
                 if i + 1 == count {
                     e.line();
                     put!(e, "_ => {");
-                    e.nested(0, |e| e.stmt(id));
+                    e.nested(0, |e| arm(e, id, number_of_arm));
                 }
                 cases.clear();
+                number_of_arm += 1;
             }
             e.buffers.cases = cases;
         });

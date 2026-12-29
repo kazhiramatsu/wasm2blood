@@ -164,6 +164,12 @@ fn zstd_strict() {
     zstd("zstd_strict", &["--strict"]);
 }
 
+/// Built from the control flow alone, which real code only needs when it nests very deeply.
+#[test]
+fn zstd_restructured() {
+    zstd("zstd_restructured", &["--restructure"]);
+}
+
 /// Every statement that can be cut into states is, which real code only needs when it nests very deeply.
 #[test]
 fn zstd_as_state_machines() {
