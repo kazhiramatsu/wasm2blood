@@ -10,6 +10,7 @@ use crate::{
     module::Module,
     package,
     reader::Unsupported,
+    wasi::{self, Asks},
 };
 use std::{
     ops::Range,
@@ -72,6 +73,8 @@ pub(crate) struct Plan<'a> {
     pub outlined: Vec<bool>,
     /// The same for dispatchers, by canonical type; see [`Calls::break_table_circles`].
     pub outlined_tables: Vec<bool>,
+    /// Functions that need the service for WASI.
+    pub asks: Asks,
 }
 
 /// Wasm bytes of live functions that go into one file, which is also the unit of work. Small enough to balance threads
@@ -90,7 +93,8 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     let (live, indirect) = calls.live(&module);
     let outlined = calls.break_circles(&module, &live);
     let outlined_tables = calls.break_table_circles(&module, &live);
-    let plan = Plan { module: &module, options, allocator, family, live, indirect, outlined, outlined_tables };
+    let asks = Asks::find(&module, &calls, &live);
+    let plan = Plan { module: &module, options, allocator, family, live, indirect, outlined, outlined_tables, asks };
 
     let mut bytes = 0;
     let mut write = |name: &str, text: &str| {
@@ -109,7 +113,7 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     Ok(Report {
         functions: defined.clone().filter(|&f| live[f]).count(),
         dead: defined.filter(|&f| !live[f]).count(),
-        imports: (0..module.imported() as usize).filter(|&f| live[f] && !package::is_notice(&module, f)).count(),
+        imports: (0..module.imported() as usize).filter(|&f| live[f] && !package::is_notice(&module, f) && wasi::call(&module, f).is_none()).count(),
         unsupported,
         allocator,
         allocator_note,
@@ -213,7 +217,7 @@ fn translate_file(plan: &Plan, funcs: Range<u32>, size: usize, scratch: &mut Scr
         let Scratch { ir, lower: buffers, emit, .. } = scratch;
         let result = ir.scope(|ir| {
             let function = lower(ir, buffers, plan.module, func)?;
-            emit::emit(ir, plan.module, func, &function, plan.outlined[func as usize], plan.options, emit, &mut out);
+            emit::emit(ir, plan, func, &function, emit, &mut out);
             Ok(())
         });
         if let Err(why) = result {

@@ -10,6 +10,7 @@ mod package;
 mod reader;
 mod structure;
 mod translate;
+mod wasi;
 
 pub use package::GENERATED;
 pub use translate::{Allocator, Options, Report, translate};

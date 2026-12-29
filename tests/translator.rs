@@ -167,6 +167,42 @@ fn different_imports_never_share_a_host_function() {
     assert_eq!(calls, ["a_b_c", "a_b_c_1", "a_b_c", "a_b_c_3"]);
 }
 
+#[test]
+fn only_what_comes_to_wasi_needs_the_service() {
+    let wasm = wat::parse_str(
+        r#"(module
+            (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+            (import "wasi_snapshot_preview1" "path_open" (func $open (param i32) (result i32)))
+            (import "wasi_snapshot_preview1" "random_get" (func $other_type (param i64) (result i32)))
+            (type $f (func (result i32))) (type $g (func (param i32) (result i32))) (type $h (func (param i64) (result i32)))
+            (memory 1) (table 3 funcref) (elem (i32.const 0) $print $id $long)
+            (func $print (type $f) (call $write (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 0)))
+            (func $id (type $g) (local.get 0))
+            (func $long (type $h) (i32.const 1))
+            (func (export "direct") (result i32) (call $print))
+            (func (export "through_the_table") (result i32) (call_indirect (type $f) (i32.const 0)))
+            (func (export "other_types") (result i32) (i32.add (call_indirect (type $g) (i32.const 1) (i32.const 1)) (call_indirect (type $h) (i64.const 1) (i32.const 2))))
+            (func (export "no_files") (result i32) (i32.add (call $open (i32.const 1)) (call $close (i32.const 1))))
+            (func (export "own") (result i32) (call $other_type (i64.const 1)))
+            (func (export "_initialize") (drop (call $print))))"#,
+    )
+    .unwrap();
+    let (report, files) = run(&wasm, &options()).unwrap();
+    let asking: Vec<&str> = files["lib.blood"]
+        .lines()
+        .filter(|l| l.contains(" needs { Wasi } {"))
+        .filter_map(|l| l.strip_prefix("pub fn ")?.split_once('('))
+        .map(|p| p.0)
+        .collect();
+    assert_eq!(asking, ["new", "direct", "through_the_table"], "{}", files["lib.blood"]);
+    // What WASI does not have like that is left to the host.
+    assert_eq!((report.imports, files["imports.blood"].matches("priv fn ").count()), (1, 1));
+    assert!(files["wasi.blood"].contains("import_wasi_snapshot_preview1_path_open(mut m: [u8], mut g: G, p0: i32) -> i32 { 8i32 }"));
+    // Nor is there anything about WASI without such imports.
+    assert!(!run(&fixture("zstd"), &options()).unwrap().1.contains_key("wasi.blood"));
+}
+
 // ---- malloc ----
 
 /// `$inner` stands for the state an allocator keeps; `extra` is the rest of the program.

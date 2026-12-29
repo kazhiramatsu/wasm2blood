@@ -55,7 +55,7 @@ priv fn run_NAME(reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.
 priv fn word(i: sqlite.Instance, p: i32) -> i32 { std.bytes.load_u32_le(sqlite.bytes(i, p, 4i32), 0u64).to_i32() }
 
 /// Runs a script on a fresh database in memory. The answer is a hash of every value of every row.
-priv fn run_sqlite(reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn run_sqlite(reps: u64) needs { sqlite.Wasi, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
   let sql: Vec<u8> = std.sys.Fs.read("data/queries.sql")?
   let i: sqlite.Instance = sqlite.new()
   sqlite.emscripten_stack_init(mut i)
@@ -101,7 +101,7 @@ priv fn run_sqlite(reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sy
 }
 
 // CJSON NAME RELEASE
-priv fn run_NAME(file: str, times: u64, all: bool, reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn run_NAME(file: str, times: u64, all: bool, reps: u64) needs { NAME.Wasi, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
   let src: Vec<u8> = std.sys.Fs.read(file)?
   let i: NAME.Instance = NAME.new()
   let s: i32 = NAME.buf_(mut i, src.len().to_i32())
@@ -146,15 +146,15 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   let reps: u64 = std.num.parse_u64(std.sys.Env.arg(1u64).unwrap_or("1"))?
   // DISPATCH
   if name == "zstd" { run_zstd(reps)? }
-  if name == "sqlite" { run_sqlite(reps)? }
+  if name == "sqlite" { provide { sqlite.Wasi.Nothing } { run_sqlite(reps)? } }
   if name == "zstd.strict" { run_zstd_strict(reps)? }
-  if name == "json" { run_cjson("data/large.json", 1u64, true, reps)? }
-  if name == "json_small" { run_cjson("data/small.json", 20000u64, false, reps)? }
-  if name == "json.fast" { run_cjson_fast("data/large.json", 1u64, true, reps)? }
-  if name == "json_small.fast" { run_cjson_fast("data/small.json", 20000u64, false, reps)? }
-  if name == "json.own" { run_cjson_own("data/large.json", 1u64, true, reps)? }
-  if name == "json_small.own" { run_cjson_own("data/small.json", 20000u64, false, reps)? }
-  if name == "json.strict" { run_cjson_strict("data/large.json", 1u64, true, reps)? }
+  if name == "json" { provide { cjson.Wasi.Nothing } { run_cjson("data/large.json", 1u64, true, reps)? } }
+  if name == "json_small" { provide { cjson.Wasi.Nothing } { run_cjson("data/small.json", 20000u64, false, reps)? } }
+  if name == "json.fast" { provide { cjson_fast.Wasi.Nothing } { run_cjson_fast("data/large.json", 1u64, true, reps)? } }
+  if name == "json_small.fast" { provide { cjson_fast.Wasi.Nothing } { run_cjson_fast("data/small.json", 20000u64, false, reps)? } }
+  if name == "json.own" { provide { cjson_own.Wasi.Nothing } { run_cjson_own("data/large.json", 1u64, true, reps)? } }
+  if name == "json_small.own" { provide { cjson_own.Wasi.Nothing } { run_cjson_own("data/small.json", 20000u64, false, reps)? } }
+  if name == "json.strict" { provide { cjson_strict.Wasi.Nothing } { run_cjson_strict("data/large.json", 1u64, true, reps)? } }
   if name == "random" || name == "pinned" || name == "sizes" { run_heap(name)? }
   if name == "random.own" { run_heap_own("random")? }
   if name == "pinned.own" { run_heap_own("pinned")? }
