@@ -5,7 +5,7 @@
 //! value or when control flow merges. Slots are shared by height, so a function needs few variables.
 
 use crate::{
-    ir::{Arena, Id, Label, List, Node, Op, Ty, recycle, split},
+    ir::{Arena, Id, Label, List, MIN_BYTE_CASES, Node, Op, Ty, recycle, split},
     module::Module,
     reader::{Reader, Unsupported, unsupported},
 };
@@ -418,6 +418,31 @@ impl<'f> Lower<'f, '_, '_> {
         if ty.unsupported || !ty.params.is_empty() { Err("multi-value block") } else { Ok(ty.result) }
     }
 
+    /// Interpreters often read the byte that they branch on into a local first. If the index is one, or a constant more
+    /// or less, and a statement just before gave it a byte, this makes that visible in the index.
+    fn byte_index(&mut self, index: Id<'f>) -> Id<'f> {
+        let (local, by) = match self.ir.get(index) {
+            Node::Binary(op @ (0x6a | 0x6b), local, by) if matches!(self.ir.get(by), Node::I32(_)) => (local, Some((op, by))),
+            _ => (index, None),
+        };
+        let Node::Local(number) = self.ir.get(local) else { return index };
+        for stmt in self.stmts[self.frames[self.frames.len() - 1].first_stmt..].iter().rev() {
+            match self.ir.get(stmt.id) {
+                Node::SetLocal(other, value) if other == number => {
+                    if self.ir.byte(value).is_none() {
+                        return index;
+                    }
+                    let mask = self.ir.node(Node::I32(255));
+                    let byte = self.ir.node(Node::Binary(0x71, local, mask));
+                    return by.map_or(byte, |(op, by)| self.ir.node(Node::Binary(op, byte, by)));
+                }
+                Node::SetLocal(..) | Node::SetSlot(..) | Node::SetGlobal(..) | Node::Store(..) | Node::Eval(_) | Node::BrIf(..) => {}
+                _ => return index,
+            }
+        }
+        index
+    }
+
     fn br_table(&mut self, reader: &mut Reader) -> Result<(), Unsupported> {
         let count = reader.u32()?;
         let mut cases = take(&mut self.cases);
@@ -426,8 +451,11 @@ impl<'f> Lower<'f, '_, '_> {
             cases.push((reader.u32()?, case));
         }
         let default = reader.u32()?;
-        let index = self.pop()?.id;
+        let mut index = self.pop()?.id;
         self.spill_memory();
+        if cases.len() >= MIN_BYTE_CASES {
+            index = self.byte_index(index);
+        }
         cases.retain(|case| case.0 != default);
         cases.sort_unstable();
         let mut arms = take(&mut self.arms);
