@@ -97,7 +97,8 @@ fn library(plan: &Plan, data_files: usize) -> String {
     out += "  Instance { mem: mem, g: g }\n}\n\n";
 
     out += "/// Copies bytes into linear memory.\npub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {\n  let from: u64 = at.to_u32().to_u64()\n  let _n: u64 = std.slice.copy_from(mut i.mem[from..from + bytes.len()], bytes)\n}\n\n";
-    out += "/// Copies bytes out of linear memory.\npub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {\n  let from: u64 = at.to_u32().to_u64()\n  i.mem[from..from + len.to_u32().to_u64()].to_vec()\n}\n\n";
+    out += "/// Looks at bytes in linear memory without copying them.\npub fn bytes(i: Instance, at: i32, len: i32) -> [u8] from { i } {\n  let from: u64 = at.to_u32().to_u64()\n  i.mem[from..from + len.to_u32().to_u64()]\n}\n\n";
+    out += "/// Copies bytes out of linear memory.\npub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {\n  bytes(i, at, len).to_vec()\n}\n\n";
     out += "/// Current size of linear memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { i.g.pages }\n";
 
     let mut taken = reserved_names(name);
@@ -307,7 +308,7 @@ fn identifier(name: &str) -> String {
 /// Names that exports must not take: the public API and every runtime function.
 fn reserved_names(package: &str) -> HashSet<String> {
     let runtime = [MEMORY, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
-    runtime.chain(["LEN", "G", "Instance", "new", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
+    runtime.chain(["LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package]).map(String::from).collect()
 }
 
 // ---- data ----
