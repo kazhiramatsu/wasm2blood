@@ -20,29 +20,29 @@
 <text x="294.7" y="151.0" font-size="12" fill="#efefef" text-anchor="end">0.65</text>
 <path d="M96.0 165.0h120.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-120.9z" fill="#338ced"><title>blake3 実行時間: 0.83</title></path>
 <text x="294.7" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.83</text>
-<path d="M96.0 191.0h94.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-94.8z" fill="#338ced"><title>zstd 実行時間: 0.66</title></path>
-<text x="294.7" y="203.0" font-size="12" fill="#efefef" text-anchor="end">0.66</text>
-<path d="M96.0 217.0h112.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-112.0z" fill="#338ced"><title>json 実行時間: 0.77</title></path>
+<path d="M96.0 191.0h96.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-96.4z" fill="#338ced"><title>zstd 実行時間: 0.67</title></path>
+<text x="294.7" y="203.0" font-size="12" fill="#efefef" text-anchor="end">0.67</text>
+<path d="M96.0 217.0h112.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-112.2z" fill="#338ced"><title>json 実行時間: 0.77</title></path>
 <text x="294.7" y="229.0" font-size="12" fill="#efefef" text-anchor="end">0.77</text>
 <path d="M96.0 243.0h98.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-98.7z" fill="#338ced"><title>json_small 実行時間: 0.68</title></path>
 <text x="294.7" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.68</text>
 <text x="318.7" y="70.0" font-size="12" fill="#9c9c9c" text-anchor="start">ピークメモリ</text>
 <line x1="318.7" y1="84.0" x2="318.7" y2="266.0" stroke="#333333" stroke-width="1"/>
 <line x1="469.3" y1="78.0" x2="469.3" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M318.7 87.0h83.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-83.3z" fill="#338ced"><title>sha256 ピークメモリ: 0.58</title></path>
+<path d="M318.7 87.0h83.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-83.1z" fill="#338ced"><title>sha256 ピークメモリ: 0.58</title></path>
 <text x="517.3" y="99.0" font-size="12" fill="#efefef" text-anchor="end">0.58</text>
-<path d="M318.7 113.0h79.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-79.5z" fill="#338ced"><title>md5 ピークメモリ: 0.55</title></path>
-<text x="517.3" y="125.0" font-size="12" fill="#efefef" text-anchor="end">0.55</text>
+<path d="M318.7 113.0h80.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-80.6z" fill="#338ced"><title>md5 ピークメモリ: 0.56</title></path>
+<text x="517.3" y="125.0" font-size="12" fill="#efefef" text-anchor="end">0.56</text>
 <path d="M318.7 139.0h83.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-83.2z" fill="#338ced"><title>crc32 ピークメモリ: 0.58</title></path>
 <text x="517.3" y="151.0" font-size="12" fill="#efefef" text-anchor="end">0.58</text>
-<path d="M318.7 165.0h79.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-79.7z" fill="#338ced"><title>blake3 ピークメモリ: 0.56</title></path>
-<text x="517.3" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.56</text>
-<path d="M318.7 191.0h139.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-139.3z" fill="#338ced"><title>zstd ピークメモリ: 0.95</title></path>
+<path d="M318.7 165.0h77.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-77.3z" fill="#338ced"><title>blake3 ピークメモリ: 0.54</title></path>
+<text x="517.3" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.54</text>
+<path d="M318.7 191.0h139.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-139.4z" fill="#338ced"><title>zstd ピークメモリ: 0.95</title></path>
 <text x="517.3" y="203.0" font-size="12" fill="#efefef" text-anchor="end">0.95</text>
-<path d="M318.7 217.0h122.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-122.9z" fill="#338ced"><title>json ピークメモリ: 0.84</title></path>
+<path d="M318.7 217.0h122.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-122.8z" fill="#338ced"><title>json ピークメモリ: 0.84</title></path>
 <text x="517.3" y="229.0" font-size="12" fill="#efefef" text-anchor="end">0.84</text>
-<path d="M318.7 243.0h88.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-88.0z" fill="#338ced"><title>json_small ピークメモリ: 0.61</title></path>
-<text x="517.3" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.61</text>
+<path d="M318.7 243.0h83.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-83.5z" fill="#338ced"><title>json_small ピークメモリ: 0.58</title></path>
+<text x="517.3" y="255.0" font-size="12" fill="#efefef" text-anchor="end">0.58</text>
 <text x="541.3" y="70.0" font-size="12" fill="#9c9c9c" text-anchor="start">命令数</text>
 <line x1="541.3" y1="84.0" x2="541.3" y2="266.0" stroke="#333333" stroke-width="1"/>
 <line x1="692.0" y1="78.0" x2="692.0" y2="266.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
@@ -50,7 +50,7 @@
 <text x="740.0" y="99.0" font-size="12" fill="#efefef" text-anchor="end">0.70</text>
 <path d="M541.3 113.0h140.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-140.9z" fill="#338ced"><title>md5 命令数: 0.96</title></path>
 <text x="740.0" y="125.0" font-size="12" fill="#efefef" text-anchor="end">0.96</text>
-<path d="M541.3 139.0h71.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71.2z" fill="#338ced"><title>crc32 命令数: 0.50</title></path>
+<path d="M541.3 139.0h71.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-71.3z" fill="#338ced"><title>crc32 命令数: 0.50</title></path>
 <text x="740.0" y="151.0" font-size="12" fill="#efefef" text-anchor="end">0.50</text>
 <path d="M541.3 165.0h120.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-120.9z" fill="#338ced"><title>blake3 命令数: 0.83</title></path>
 <text x="740.0" y="177.0" font-size="12" fill="#efefef" text-anchor="end">0.83</text>
