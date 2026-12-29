@@ -3,10 +3,15 @@
 use crate::{
     Result, allocations, fail,
     process::{self, Usage},
-    programs::Programs,
+    programs::{GO_MODES, Programs},
     tools::{Tools, output},
 };
-use std::{collections::BTreeMap, fs, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub type Results = BTreeMap<String, f64>;
 
@@ -34,7 +39,8 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         let (key, value) = line.split_once('\t').ok_or("converter-facts: unexpected output")?;
         results.insert(key.into(), value.parse()?);
     }
-    converter(tools, rounds, &mut results)?;
+    let go_cache = go_cache(tools, &programs)?;
+    converter(tools, &go_cache, rounds, &mut results)?;
     for round in 0..rounds {
         eprintln!("round {} of {rounds}", round + 1);
         let mut checks = BTreeMap::new();
@@ -48,7 +54,7 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         }
     }
     heap(&programs, &mut results)?;
-    whole_build(tools, &programs, &mut results)?;
+    whole_build(tools, &programs, &go_cache, &mut results)?;
     Ok(results)
 }
 
@@ -105,12 +111,28 @@ fn heap(programs: &Programs, results: &mut Results) -> Result<()> {
     Ok(())
 }
 
-fn module(tools: &Tools, name: &str) -> std::path::PathBuf {
+fn module(tools: &Tools, name: &str) -> PathBuf {
     let fixture = tools.fixture(&format!("{name}.wasm"));
     if fixture.exists() { fixture } else { tools.sample(name) }
 }
 
-fn converter(tools: &Tools, rounds: u32, results: &mut Results) -> Result<()> {
+/// Go's standard library ships as source; compile it first so that only the generated code is timed. Without `-pure`,
+/// wasm2go compiles for both architectures on Linux, wherever it runs.
+fn go_cache(tools: &Tools, programs: &Programs) -> Result<PathBuf> {
+    let dir = programs.dir.join("whole");
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    let cache = dir.join("go-cache");
+    fs::create_dir_all(&cache)?;
+    output(tools.go().env("GOCACHE", &cache).args(["build", "std"]))?;
+    for arch in ["amd64", "arm64"] {
+        output(tools.go().env("GOCACHE", &cache).env("GOOS", "linux").env("GOARCH", arch).args(["build", "std"]))?;
+    }
+    Ok(cache)
+}
+
+fn converter(tools: &Tools, go_cache: &Path, rounds: u32, results: &mut Results) -> Result<()> {
     let out = tools.root.join("target/harness/converted");
     fs::create_dir_all(&out)?;
     for name in CONVERTED.into_iter().chain(["esbuild"]) {
@@ -119,10 +141,14 @@ fn converter(tools: &Tools, rounds: u32, results: &mut Results) -> Result<()> {
             let mut commands = vec![("blood", Command::new(tools.wasm2blood()))];
             commands[0].1.arg(&wasm).arg("-o").arg(out.join(name)).arg("--allow-unsupported");
             // wasm2go v0.9.1 rejects this esbuild, and it is slow enough to need only one run.
-            if name != "esbuild" && (round == 0 || name != "sqlite") {
-                let mut go = Command::new(tools.wasm2go());
-                go.args(["-pure", "-pkg", name, "-import", &format!("bench/{name}"), "-i"]).arg(&wasm).arg("-o").arg(out.join(format!("{name}.go")));
-                commands.push(("go", go));
+            for (mode, args) in GO_MODES {
+                if name != "esbuild" && (round == 0 || (mode == "go" && name != "sqlite")) {
+                    let package = out.join(mode).join(name);
+                    fs::create_dir_all(&package)?;
+                    let mut go = tools.wasm2go_command(args, name, &wasm, &package);
+                    go.env("GOCACHE", go_cache);
+                    commands.push((mode, go));
+                }
             }
             for (tool, mut command) in commands {
                 let usage = process::measure(&mut command)?;
@@ -164,15 +190,11 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
 
 /// From the wasm file to a finished program, with empty caches: what a user waits for the first time.
 /// Converting alone would flatter wasm2blood, which leaves optimizing to the Blood compiler.
-fn whole_build(tools: &Tools, programs: &Programs, results: &mut Results) -> Result<()> {
+fn whole_build(tools: &Tools, programs: &Programs, go_cache: &Path, results: &mut Results) -> Result<()> {
     let name = "zstd";
     let dir = programs.dir.join("whole");
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
-    let (blood, go) = (dir.join("blood"), dir.join("go"));
+    let blood = dir.join("blood");
     fs::create_dir_all(blood.join("app"))?;
-    fs::create_dir_all(go.join(name))?;
     fs::create_dir_all(dir.join("home"))?;
     fs::write(blood.join("workspace.blood"), format!("Workspace {{\n    members: [\"{name}\", \"app\"]\n}}\n"))?;
     let package = format!(
@@ -184,14 +206,6 @@ fn whole_build(tools: &Tools, programs: &Programs, results: &mut Results) -> Res
         blood.join("app/main.blood"),
         format!("namespace app\n\npub fn main() needs {{ std.sys.Stdio }} fails {{ std.sys.IoError }} {{\n  {body}\n}}\n"),
     )?;
-    fs::write(go.join("go.mod"), "module bench\n\ngo 1.26\n")?;
-    let host = "type host struct{}\n\nfunc (host) Emscripten_notify_memory_growth(*zstd.Module, int32) {}\n";
-    fs::write(
-        go.join("main.go"),
-        format!(
-            "package main\n\nimport \"bench/zstd\"\n\n{host}\nfunc main() {{\n\tm := zstd.New(host{{}})\n\ta := m.Malloc(100)\n\tprintln(m.ZSTDDecompress(a, 50, a, 50))\n}}\n"
-        ),
-    )?;
 
     let wasm = module(tools, name);
     let mut convert = Command::new(tools.wasm2blood());
@@ -200,14 +214,22 @@ fn whole_build(tools: &Tools, programs: &Programs, results: &mut Results) -> Res
     build.env("HOME", dir.join("home")).current_dir(blood.join("app")).args(["build", "app.main", "-o", "app"]);
     steps("blood", name, [convert, build], results)?;
 
-    // Go's standard library ships as source; compile it first so that only the generated code is timed.
-    let cache = dir.join("go-cache");
-    process::measure(tools.go().env("GOCACHE", &cache).args(["build", "std"]))?;
-    let mut convert = Command::new(tools.wasm2go());
-    convert.args(["-pure", "-pkg", name, "-import", "bench/zstd", "-i"]).arg(&wasm).arg("-o").arg(go.join(name).join("m.go"));
-    let mut build = tools.go();
-    build.env("GOCACHE", &cache).current_dir(&go).args(["build", "-o", "app", "."]);
-    steps("go", name, [convert, build], results)
+    let host = "type host struct{}\n\nfunc (host) Emscripten_notify_memory_growth(*zstd.Module, int32) {}\n";
+    let main = format!(
+        "package main\n\nimport \"bench/zstd\"\n\n{host}\nfunc main() {{\n\tm := zstd.New(host{{}})\n\ta := m.Malloc(100)\n\tprintln(m.ZSTDDecompress(a, 50, a, 50))\n}}\n"
+    );
+    for (mode, args) in GO_MODES {
+        let go = dir.join(mode);
+        fs::create_dir_all(go.join(name))?;
+        fs::write(go.join("go.mod"), "module bench\n\ngo 1.26\n")?;
+        fs::write(go.join("main.go"), &main)?;
+        let mut convert = tools.wasm2go_command(args, name, &wasm, &go.join(name));
+        convert.env("GOCACHE", go_cache);
+        let mut build = tools.go();
+        build.env("GOCACHE", go_cache).current_dir(&go).args(["build", "-o", "app", "."]);
+        steps(mode, name, [convert, build], results)?;
+    }
+    Ok(())
 }
 
 fn steps(engine: &str, name: &str, commands: [Command; 2], results: &mut Results) -> Result<()> {

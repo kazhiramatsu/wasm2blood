@@ -146,7 +146,7 @@ fn render(out: &Path) -> Result<()> {
     let rows = history::read(&out.join("history.tsv"))?;
     let results = read_results(&out.join("results.tsv"))?;
     for theme in &chart::THEMES {
-        for (file, base) in [("comparison", "go"), ("wavm", "wavm")] {
+        for (file, base) in [("comparison", "go"), ("goasm", "goasm"), ("wavm", "wavm")] {
             if let Some(chart) = chart::comparison(theme, &results, base) {
                 fs::write(out.join(format!("{file}-{}.svg", theme.name)), chart)?;
             }

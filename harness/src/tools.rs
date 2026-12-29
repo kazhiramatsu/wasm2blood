@@ -72,7 +72,17 @@ impl Tools {
 
     /// Go, with everything it downloads or caches kept in `.tools`.
     pub fn go(&self) -> Command {
-        let mut command = Command::new("go");
+        self.with_go(Command::new("go"))
+    }
+
+    /// Converts one module into `package/m.go`, and assembly next to it unless `-pure` is among the arguments.
+    pub fn wasm2go_command(&self, args: &[&str], name: &str, wasm: &Path, package: &Path) -> Command {
+        let mut command = self.with_go(Command::new(self.wasm2go()));
+        command.args(args).args(["-pkg", name, "-import", &format!("bench/{name}"), "-i"]).arg(wasm).arg("-o").arg(package.join("m.go"));
+        command
+    }
+
+    fn with_go(&self, mut command: Command) -> Command {
         command
             .env("GOPATH", self.dir.join("go"))
             .env("GOCACHE", self.dir.join("go-cache"))

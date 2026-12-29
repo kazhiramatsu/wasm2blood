@@ -43,6 +43,8 @@ pub fn ratio(results: &Results, group: &str, (tool, base): (&str, &str), name: &
 }
 
 const GO: (&str, &str) = ("blood", "go");
+/// wasm2go without `-pure`.
+const GOASM: (&str, &str) = ("blood", "goasm");
 const WAVM: (&str, &str) = ("blood", "wavm");
 const NATIVE: (&str, &str) = ("blood", "native");
 
@@ -65,7 +67,7 @@ const TIME: f64 = 0.10;
 const COUNT: f64 = 0.02;
 const MEMORY: f64 = 0.06;
 
-pub const KPIS: [Kpi; 26] = [
+pub const KPIS: [Kpi; 34] = [
     Kpi {
         id: "correct",
         title: "結果の不一致",
@@ -173,6 +175,78 @@ pub const KPIS: [Kpi; 26] = [
         noise: COUNT,
         how: "命令数の比の幾何平均",
         value: |r| mean(r, "run", GO, &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "goasm.time.worst",
+        title: "実行時間 対wasm2go標準（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: TIME,
+        how: "`-pure`を付けないwasm2goとの比。変換中にGoコンパイラの出力をアセンブリとして書き出すモード",
+        value: |r| worst(r, "run", GOASM, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "goasm.memory.worst",
+        title: "実行時ピークメモリ 対wasm2go標準（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: MEMORY,
+        how: "最大RSSの比のうち最も悪い値",
+        value: |r| worst(r, "run", GOASM, &WORKLOADS, "peak_mb"),
+    },
+    Kpi {
+        id: "goasm.convert.time.worst",
+        title: "変換時間 対wasm2go標準（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: 0.5,
+        how: "zstd、cJSON、SQLiteの変換時間の比。wasm2goが呼ぶGoコンパイラの時間を含む。最も悪い値",
+        value: |r| worst(r, "convert", GOASM, &CONVERTED, "ms"),
+    },
+    Kpi {
+        id: "goasm.convert.memory.worst",
+        title: "変換ピークメモリ 対wasm2go標準（最悪）",
+        kind: Kind::Must,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "同じ変換の最大RSSの比。最も悪い値",
+        value: |r| worst(r, "convert", GOASM, &CONVERTED, "peak_mb"),
+    },
+    Kpi {
+        id: "goasm.whole.time",
+        title: "変換＋ビルド時間 対wasm2go標準",
+        kind: Kind::Record,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "`whole.time`と同じ手順を標準モードで行った場合との比",
+        value: |r| ratio(r, "whole", GOASM, "zstd", "ms"),
+    },
+    Kpi {
+        id: "goasm.whole.memory",
+        title: "変換＋ビルドのピークメモリ 対wasm2go標準",
+        kind: Kind::Record,
+        limit: Limit::Below(1.0),
+        noise: 0.2,
+        how: "上の手順の最大RSSの比",
+        value: |r| ratio(r, "whole", GOASM, "zstd", "peak_mb"),
+    },
+    Kpi {
+        id: "goasm.time.mean",
+        title: "実行時間 対wasm2go標準（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.80),
+        noise: TIME,
+        how: "7ワークロードの時間比の幾何平均",
+        value: |r| mean(r, "run", GOASM, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "goasm.count.mean",
+        title: "命令数 対wasm2go標準（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.80),
+        noise: COUNT,
+        how: "命令数の比の幾何平均",
+        value: |r| mean(r, "run", GOASM, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "wavm.time.mean",
@@ -385,29 +459,30 @@ pub fn definitions() -> String {
 
 /// Raw numbers side by side, for reading a KPI's cause.
 pub fn details(results: &Results) -> String {
-    let mut out = String::from("| 処理 | 時間 ms（blood / go / 比） | ピークMB（blood / go / 比） | 百万命令（blood / go / 比） |\n|---|---|---|---|\n");
-    let rows = WORKLOADS.iter().map(|w| ("run", *w)).chain(CONVERTED.iter().map(|w| ("convert", *w))).chain([("whole", "zstd")]);
-    for (group, name) in rows {
-        write!(
-            out,
-            "| {}{name} |",
-            match group {
-                "run" => "実行 ",
-                "convert" => "変換 ",
-                _ => "変換＋ビルド ",
+    let mut out = String::new();
+    for (tool, title) in [("go", "wasm2go -pure"), ("goasm", "wasm2go標準")] {
+        writeln!(out, "**{title}との比較**（blood / wasm2go / 比）\n\n| 処理 | 時間 ms | ピークMB | 百万命令 |\n|---|---|---|---|").unwrap();
+        let rows = WORKLOADS.iter().map(|w| ("run", *w)).chain(CONVERTED.iter().map(|w| ("convert", *w))).chain([("whole", "zstd")]);
+        for (group, name) in rows {
+            let step = match group {
+                "run" => "実行",
+                "convert" => "変換",
+                _ => "変換＋ビルド",
+            };
+            write!(out, "| {step} {name} |").unwrap();
+            for what in ["ms", "peak_mb", "minstr"] {
+                let side = |tool: &str| get(results, &format!("{group}.{tool}.{name}.{what}"));
+                match side("blood").zip(side(tool)) {
+                    Some((a, b)) => write!(out, " {a:.1} / {b:.1} / **{:.2}** |", a / b).unwrap(),
+                    None => out += " — |",
+                }
             }
-        )
-        .unwrap();
-        for what in ["ms", "peak_mb", "minstr"] {
-            let side = |tool: &str| get(results, &format!("{group}.{tool}.{name}.{what}"));
-            match side("blood").zip(side("go")) {
-                Some((a, b)) => write!(out, " {a:.1} / {b:.1} / **{:.2}** |", a / b).unwrap(),
-                None => out += " — |",
-            }
+            out.push('\n');
         }
         out.push('\n');
     }
-    out += "\n| 実行 | 時間 ms（blood / WAVM / ネイティブ） | 百万命令（blood / WAVM / ネイティブ） | ピークMB（blood / WAVM / ネイティブ） |\n|---|---|---|---|\n";
+    out +=
+        "| 実行 | 時間 ms（blood / WAVM / ネイティブ） | 百万命令（blood / WAVM / ネイティブ） | ピークMB（blood / WAVM / ネイティブ） |\n|---|---|---|---|\n";
     for name in WORKLOADS {
         write!(out, "| {name} |").unwrap();
         for what in ["ms", "minstr", "peak_mb"] {

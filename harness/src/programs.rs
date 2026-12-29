@@ -29,6 +29,10 @@ const PACKAGES: [(&str, &str, &[&str]); 10] = [
     ("heap_stress_own", "heap_stress", &["--keep-malloc"]),
 ];
 
+/// wasm2go's two kinds of output: engine name, converter arguments. By default it runs the Go compiler while
+/// converting and ships what that produced as assembly; `-pure` leaves Go source.
+pub const GO_MODES: [(&str, &[&str]); 2] = [("go", &["-pure"]), ("goasm", &[])];
+
 const MODULES: [&str; 6] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson"];
 
 impl Programs {
@@ -53,13 +57,9 @@ impl Programs {
         self.command("blood/app/bench")
     }
 
-    pub fn go(&self) -> Command {
-        self.command("go/bench")
-    }
-
     /// How to run one workload on every engine there is.
     pub fn engines(&self, tools: &Tools, workload: &str) -> Vec<(&'static str, Command)> {
-        let mut engines = vec![("blood", self.blood()), ("go", self.go())];
+        let mut engines = vec![("blood", self.blood()), ("go", self.command("go/bench")), ("goasm", self.command("goasm/bench"))];
         if tools.wavm().is_some() {
             engines.push(("wavm", self.command("wavm-bench")));
         }
@@ -97,19 +97,18 @@ impl Programs {
     }
 
     fn build_go(&self, tools: &Tools) -> Result<()> {
-        let dir = self.dir.join("go");
-        for name in MODULES {
-            let package = dir.join(name);
-            fs::create_dir_all(&package)?;
-            run(Command::new(tools.wasm2go())
-                .args(["-pure", "-pkg", name, "-import", &format!("bench/{name}"), "-i"])
-                .arg(tools.fixture(&format!("{name}.wasm")))
-                .arg("-o")
-                .arg(package.join("m.go")))?;
+        for (mode, args) in GO_MODES {
+            let dir = self.dir.join(mode);
+            for name in MODULES {
+                let package = dir.join(name);
+                fs::create_dir_all(&package)?;
+                run(&mut tools.wasm2go_command(args, name, &tools.fixture(&format!("{name}.wasm")), &package))?;
+            }
+            fs::write(dir.join("go.mod"), "module bench\n\ngo 1.26\n")?;
+            fs::write(dir.join("main.go"), include_str!("../programs/bench.go"))?;
+            run(tools.go().current_dir(&dir).args(["build", "-o", "bench", "."]))?;
         }
-        fs::write(dir.join("go.mod"), "module bench\n\ngo 1.26\n")?;
-        fs::write(dir.join("main.go"), include_str!("../programs/bench.go"))?;
-        run(tools.go().current_dir(&dir).args(["build", "-o", "bench", "."]))
+        Ok(())
     }
 
     fn build_wavm(&self, tools: &Tools) -> Result<()> {
