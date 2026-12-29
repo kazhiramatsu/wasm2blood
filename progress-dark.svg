@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 304" width="780" height="304" role="img" aria-label="Progress by commit (wasm2go -pure = 1.00, lower is better)" font-family="system-ui, sans-serif">
 <rect width="100%" height="100%" fill="#191919"/>
 <text x="16.0" y="26.0" font-size="15" fill="#efefef" text-anchor="start" font-weight="600">Progress by commit (wasm2go -pure = 1.00, lower is better)</text>
-<text x="16.0" y="45.0" font-size="12" fill="#9c9c9c" text-anchor="start">From the first commit e949ce5 (2026-12-29) to the latest 7a2ff53 (2026-12-30), 15 measurements</text>
+<text x="16.0" y="45.0" font-size="12" fill="#9c9c9c" text-anchor="start">From the first commit e949ce5 (2026-12-29) to the latest d155745 (2026-12-30), 16 measurements</text>
 <text x="44.0" y="266.0" font-size="11" fill="#9c9c9c" text-anchor="end">0.00</text>
 <line x1="52.0" y1="262.0" x2="630.0" y2="262.0" stroke="#333333" stroke-width="1"/>
 <text x="44.0" y="227.2" font-size="11" fill="#9c9c9c" text-anchor="end">0.25</text>
@@ -17,30 +17,30 @@
 <text x="630.0" y="100.8" font-size="11" fill="#9c9c9c" text-anchor="end">wasm2go 1.00</text>
 <text x="66.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">e949ce5</text>
 <text x="66.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="144.6" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">010a8c5</text>
-<text x="144.6" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="223.1" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">b481b75</text>
-<text x="223.1" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="301.7" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">503bc5e</text>
-<text x="301.7" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="380.3" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">0a96e2a</text>
-<text x="380.3" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="458.9" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">cc6ad34</text>
-<text x="458.9" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="537.4" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">55c1687</text>
-<text x="537.4" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
-<text x="616.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">7a2ff53</text>
+<text x="139.3" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">010a8c5</text>
+<text x="139.3" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="212.7" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">b481b75</text>
+<text x="212.7" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="286.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">503bc5e</text>
+<text x="286.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="359.3" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">0a96e2a</text>
+<text x="359.3" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="432.7" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">cc6ad34</text>
+<text x="432.7" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="506.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">55c1687</text>
+<text x="506.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-29</text>
+<text x="616.0" y="280.0" font-size="11" fill="#9c9c9c" text-anchor="middle">d155745</text>
 <text x="616.0" y="294.0" font-size="11" fill="#9c9c9c" text-anchor="middle">12-30</text>
-<polyline points="66.0,138.7 105.3,144.2 144.6,135.5 183.9,145.8 223.1,146.1 262.4,152.0 301.7,152.4 341.0,152.4 380.3,152.0 419.6,152.4 458.9,152.4 498.1,152.8 537.4,152.6 576.7,152.7 616.0,151.0" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="151.0" r="4.5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Run time: 0.71</title></circle>
-<polyline points="66.0,156.1 105.3,156.3 144.6,158.4 183.9,159.4 223.1,164.3 262.4,165.0 301.7,165.2 341.0,162.0 380.3,163.8 419.6,162.6 458.9,160.6 498.1,160.7 537.4,161.7 576.7,157.2 616.0,167.8" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="167.8" r="4.5" fill="#e76624" stroke="#191919" stroke-width="2"><title>Peak memory: 0.61</title></circle>
-<polyline points="66.0,139.0 105.3,149.2 144.6,151.5 183.9,151.5 223.1,151.5 262.4,156.2 301.7,156.2 341.0,156.2 380.3,156.2 419.6,156.2 458.9,156.2 498.1,156.0 537.4,156.0 576.7,156.0 616.0,155.0" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="66.0,138.7 102.7,144.2 139.3,135.5 176.0,145.8 212.7,146.1 249.3,152.0 286.0,152.4 322.7,152.4 359.3,152.0 396.0,152.4 432.7,152.4 469.3,152.8 506.0,152.6 542.7,152.7 579.3,151.0 616.0,151.4" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="151.4" r="4.5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Run time: 0.71</title></circle>
+<polyline points="66.0,156.1 102.7,156.3 139.3,158.4 176.0,159.4 212.7,164.3 249.3,165.0 286.0,165.2 322.7,162.0 359.3,163.8 396.0,162.6 432.7,160.6 469.3,160.7 506.0,161.7 542.7,157.2 579.3,167.8 616.0,167.5" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="167.5" r="4.5" fill="#e76624" stroke="#191919" stroke-width="2"><title>Peak memory: 0.61</title></circle>
+<polyline points="66.0,139.0 102.7,149.2 139.3,151.5 176.0,151.5 212.7,151.5 249.3,156.2 286.0,156.2 322.7,156.2 359.3,156.2 396.0,156.2 432.7,156.2 469.3,156.0 506.0,156.0 542.7,156.0 579.3,155.0 616.0,155.0" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="616.0" cy="155.0" r="4.5" fill="#00a888" stroke="#191919" stroke-width="2"><title>Instructions: 0.69</title></circle>
-<line x1="623.0" y1="151.0" x2="644.0" y2="151.0" stroke="#338ced" stroke-width="1"/>
-<text x="648.0" y="155.0" font-size="12" fill="#efefef" text-anchor="start">Run time 0.71</text>
-<line x1="623.0" y1="155.0" x2="644.0" y2="169.0" stroke="#00a888" stroke-width="1"/>
-<text x="648.0" y="173.0" font-size="12" fill="#efefef" text-anchor="start">Instructions 0.69</text>
-<line x1="623.0" y1="167.8" x2="644.0" y2="187.0" stroke="#e76624" stroke-width="1"/>
-<text x="648.0" y="191.0" font-size="12" fill="#efefef" text-anchor="start">Peak memory 0.61</text>
+<line x1="623.0" y1="151.4" x2="644.0" y2="151.4" stroke="#338ced" stroke-width="1"/>
+<text x="648.0" y="155.4" font-size="12" fill="#efefef" text-anchor="start">Run time 0.71</text>
+<line x1="623.0" y1="155.0" x2="644.0" y2="169.4" stroke="#00a888" stroke-width="1"/>
+<text x="648.0" y="173.4" font-size="12" fill="#efefef" text-anchor="start">Instructions 0.69</text>
+<line x1="623.0" y1="167.5" x2="644.0" y2="187.4" stroke="#e76624" stroke-width="1"/>
+<text x="648.0" y="191.4" font-size="12" fill="#efefef" text-anchor="start">Peak memory 0.61</text>
 </svg>
