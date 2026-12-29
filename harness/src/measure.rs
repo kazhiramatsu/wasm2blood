@@ -39,7 +39,7 @@ pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
         eprintln!("round {} of {rounds}", round + 1);
         let mut checks = BTreeMap::new();
         for workload in WORKLOADS {
-            for (engine, command) in [("blood", programs.blood()), ("go", programs.go())] {
+            for (engine, command) in programs.engines(tools, workload) {
                 run(engine, command, workload, &mut checks, &mut results)?;
             }
         }

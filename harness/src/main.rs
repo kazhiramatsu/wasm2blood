@@ -48,6 +48,13 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(args: Vec<String>) -> Result<ExitCode> {
+    // One of the measured programs, so nothing else may happen before it.
+    if let [workload, reps] = &args[..]
+        && workload == "zstd"
+    {
+        programs::native_zstd(reps.parse()?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let tools = Tools::new();
     cache::trim(&tools)?;
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
@@ -139,7 +146,11 @@ fn render(out: &Path) -> Result<()> {
     let rows = history::read(&out.join("history.tsv"))?;
     let results = read_results(&out.join("results.tsv"))?;
     for theme in &chart::THEMES {
-        fs::write(out.join(format!("comparison-{}.svg", theme.name)), chart::comparison(theme, &results))?;
+        for (file, base) in [("comparison", "go"), ("wavm", "wavm")] {
+            if let Some(chart) = chart::comparison(theme, &results, base) {
+                fs::write(out.join(format!("{file}-{}.svg", theme.name)), chart)?;
+            }
+        }
         fs::write(out.join(format!("progress-{}.svg", theme.name)), chart::progress(theme, &rows))?;
     }
     Ok(())

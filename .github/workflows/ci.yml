@@ -15,6 +15,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  WAVM_COMMIT: 4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09 # nightly/2026-04-05
 
 jobs:
   check:
@@ -30,8 +31,45 @@ jobs:
       - uses: ./.github/actions/tools
       - run: cargo harness check
 
+  # WAVM publishes no build for Linux on ARM. Built once, in a job that may not write anything here.
+  wavm:
+    name: WAVM, to compare with
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: .tools/wavm
+          key: wavm-${{ env.WAVM_COMMIT }}-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LLVM: https://github.com/WAVM/WAVM-LLVM/releases/download/21.x-3a9b2f9/llvm-21-linux-arm64-RelWithDebInfo.tar.xz
+          LLVM_SHA: 128a44e6a93a7c3e9ce7f857635f5114a0c7cfdb9e82f29533e55a1bc4cbd09c
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld cmake ninja-build
+          mkdir -p "$RUNNER_TEMP/llvm" "$RUNNER_TEMP/src"
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/llvm.tar.xz" "$LLVM"
+          echo "$LLVM_SHA  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c
+          tar xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm"
+          git -C "$RUNNER_TEMP/src" init -q
+          git -C "$RUNNER_TEMP/src" fetch -q --depth 1 https://github.com/WAVM/WAVM.git "$WAVM_COMMIT"
+          git -C "$RUNNER_TEMP/src" checkout -q FETCH_HEAD
+          config=$(find "$RUNNER_TEMP/llvm" -type d -path '*lib/cmake/llvm' | head -1)
+          cmake -S "$RUNNER_TEMP/src" -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR="$config" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.tools/wavm"
+          cmake --build "$RUNNER_TEMP/build"
+          cmake --install "$RUNNER_TEMP/build" --strip
+          .tools/wavm/bin/wavm version
+          du -sh .tools/wavm
+
   kpi:
     name: KPI
+    needs: wavm
+    if: ${{ !cancelled() }} # Without WAVM, only the comparison with it is missing.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -41,6 +79,10 @@ jobs:
         with:
           fetch-depth: 0 # The history is kept in commit order.
       - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-${{ env.WAVM_COMMIT }}-llvm21-${{ runner.os }}-${{ runner.arch }}
       - name: Allow reading the CPU's instruction counter
         run: sudo sysctl -w kernel.perf_event_paranoid=2
 

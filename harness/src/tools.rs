@@ -11,6 +11,9 @@ use std::{
 
 const BLOOD: &str = "0.0.26";
 const WASM2GO: &str = "v0.9.1";
+/// Compared with for speed only. Linux on ARM has no download: CI builds this version from source instead.
+const WAVM: &str = "https://github.com/WAVM/WAVM/releases/download/nightly%2F2026-04-05/wavm-nightly-2026-04-05-macos-arm64.tar.gz";
+const WAVM_SHA: &str = "282a2ced65ffcce9a7e15bf7c1f4160fa7e49d439ab6c4efd5fafda2c37d2c86";
 
 /// Sample modules for the converter: name, npm tarball, its SHA-256, path inside.
 const SAMPLES: [(&str, &str, &str, &str); 2] = [
@@ -45,6 +48,11 @@ impl Tools {
 
     pub fn wasm2go(&self) -> PathBuf {
         self.dir.join("bin/wasm2go")
+    }
+
+    /// WAVM's install directory, where there is one.
+    pub fn wavm(&self) -> Option<PathBuf> {
+        Some(self.dir.join("wavm")).filter(|d| d.join("bin/wavm").exists())
     }
 
     pub fn fixture(&self, name: &str) -> PathBuf {
@@ -127,6 +135,12 @@ impl Tools {
         if !self.wasm2go().exists() {
             println!("building wasm2go {WASM2GO}");
             run(self.go().args(["install", &format!("github.com/goccy/wasm2go/cmd/wasm2go@{WASM2GO}")]))?;
+        }
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.wavm().is_none() {
+            let archive = self.download(WAVM, WAVM_SHA)?;
+            fs::create_dir_all(self.dir.join("wavm"))?;
+            run(Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(self.dir.join("wavm")))?;
+            fs::remove_file(archive)?;
         }
         println!("ready: {}", self.dir.display());
         Ok(())

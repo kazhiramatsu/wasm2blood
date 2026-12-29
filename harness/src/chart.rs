@@ -2,7 +2,7 @@
 
 use crate::{
     history::Row,
-    kpi::against_go,
+    kpi::ratio,
     measure::{Results, WORKLOADS},
 };
 use std::fmt::Write;
@@ -53,45 +53,66 @@ impl Svg {
 
 const REFERENCE: &str = "stroke-width=\"1.5\" stroke-dasharray=\"6 4\"";
 
-/// Every workload in the latest commit, relative to wasm2go.
-pub fn comparison(theme: &Theme, results: &Results) -> String {
+/// Every workload in the latest commit, relative to another engine.
+pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String> {
+    let value = |tool: &str, workload: &str, what: &str| ratio(results, "run", (tool, base), workload, what);
+    // WAVM keeps a whole compiler in memory, so its peak says nothing about the code.
+    let native = base != "go";
     let panels: Vec<(&str, &str)> = [("実行時間", "ms"), ("ピークメモリ", "peak_mb"), ("命令数", "minstr")]
         .into_iter()
-        .filter(|p| against_go(results, "run", WORKLOADS[0], p.1).is_some())
+        .filter(|p| value("blood", WORKLOADS[0], p.1).is_some() && !(native && p.1 == "peak_mb"))
         .collect();
+    if panels.is_empty() {
+        return None;
+    }
+    let name = if native { "WAVM" } else { "wasm2go" };
     let (top, row, left) = (84.0, 26.0, 96.0);
     let height = top + row * WORKLOADS.len() as f64 + 20.0;
-    let mut svg =
-        Svg::new(theme, height, "wasm2goとの比較（wasm2go = 1.00、短いほど良い）", "同じWASMを同じ入力で実行したときの比。破線より左ならwasm2goに勝っている");
+    let title = format!("{name}との比較（{name} = 1.00、短いほど良い）");
+    let subtitle = if native {
+        "WAVMは実行専用にコンパイル済み。縦の印は、同じCのソースを直接ビルドしたもの（ネイティブ）"
+    } else {
+        "同じWASMを同じ入力で実行したときの比。破線より左ならwasm2goに勝っている"
+    };
+    let mut svg = Svg::new(theme, height, &title, subtitle);
     let width = (WIDTH - left - 16.0) / panels.len() as f64;
-    let most = panels.iter().flat_map(|p| WORKLOADS.iter().filter_map(|w| against_go(results, "run", w, p.1))).fold(1.0, f64::max);
+    let most = panels
+        .iter()
+        .flat_map(|p| WORKLOADS.iter().map(|w| (*w, p.1)))
+        .flat_map(|(w, what)| [value("blood", w, what), value("native", w, what).filter(|_| native)])
+        .flatten()
+        .fold(1.0, f64::max);
     for (i, workload) in WORKLOADS.iter().enumerate() {
         svg.text(left - 10.0, top + row * i as f64 + 15.0, 12, theme.ink, "end", workload);
     }
     for (p, (title, what)) in panels.iter().enumerate() {
         let x = left + width * p as f64;
-        let scale = (width - 56.0) / most;
+        let scale = (width - 72.0) / most;
         let end = top + row * WORKLOADS.len() as f64;
         svg.text(x, top - 14.0, 12, theme.quiet, "start", title);
         svg.line((x, top), (x, end), theme.grid, "stroke-width=\"1\"");
-        for (i, value) in WORKLOADS.iter().enumerate().filter_map(|(i, w)| Some((i, against_go(results, "run", w, what)?))) {
-            let (y, w) = (top + row * i as f64 + 3.0, (value * scale).max(4.0));
+        svg.line((x + scale, top - 6.0), (x + scale, end), theme.quiet, REFERENCE);
+        for (i, workload) in WORKLOADS.iter().enumerate() {
+            let Some(blood) = value("blood", workload, what) else { continue };
+            let (y, w) = (top + row * i as f64 + 3.0, (blood * scale).max(4.0));
             writeln!(
                 svg.0,
-                "<path d=\"M{x:.1} {y:.1}h{:.1}a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h{:.1}z\" fill=\"{}\"><title>{} {title}: {value:.2}</title></path>",
+                "<path d=\"M{x:.1} {y:.1}h{:.1}a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h{:.1}z\" fill=\"{}\"><title>{workload} {title}: {blood:.2}</title></path>",
                 w - 4.0,
                 4.0 - w,
-                theme.series[0],
-                WORKLOADS[i]
+                theme.series[0]
             )
             .unwrap();
-            // A label that would touch the reference line moves behind it.
-            let tip = if w < scale && w + 38.0 > scale { scale } else { w };
-            svg.text(x + tip + 6.0, y + 12.0, 12, theme.ink, "start", &format!("{value:.2}"));
+            svg.text(x + width - 24.0, y + 12.0, 12, theme.ink, "end", &format!("{blood:.2}"));
+            let native = if native { value("native", workload, what) } else { None };
+            if let Some(native) = native {
+                let at = x + native * scale;
+                svg.line((at, y - 2.0), (at, y + 18.0), theme.surface, "stroke-width=\"6\"");
+                svg.line((at, y - 2.0), (at, y + 18.0), theme.ink, "stroke-width=\"2.5\"");
+            }
         }
-        svg.line((x + scale, top - 6.0), (x + scale, end), theme.quiet, REFERENCE);
     }
-    svg.finish()
+    Some(svg.finish())
 }
 
 /// The KPI averages from the first commit to the latest one.

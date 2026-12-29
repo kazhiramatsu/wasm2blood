@@ -1,10 +1,15 @@
-//! Builds the two benchmark programs: the same workloads through wasm2blood and through wasm2go.
+//! Builds the benchmark programs: the same workloads through wasm2blood, through wasm2go, on WAVM and in plain C.
 
 use crate::{
     Result,
     tools::{Tools, run},
 };
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 pub struct Programs {
     pub dir: PathBuf,
@@ -24,7 +29,7 @@ const PACKAGES: [(&str, &str, &[&str]); 10] = [
     ("heap_stress_own", "heap_stress", &["--keep-malloc"]),
 ];
 
-const GO_PACKAGES: [&str; 6] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson"];
+const MODULES: [&str; 6] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson"];
 
 impl Programs {
     pub fn new(tools: &Tools) -> Self {
@@ -37,8 +42,10 @@ impl Programs {
         programs.write_data(tools)?;
         std::thread::scope(|scope| -> Result<()> {
             let go = scope.spawn(|| programs.build_go(tools).map_err(|e| e.to_string()));
+            let others = scope.spawn(|| programs.build_wavm(tools).and_then(|_| programs.build_native(tools)).map_err(|e| e.to_string()));
             programs.build_blood(tools)?;
-            Ok(go.join().unwrap()?)
+            go.join().unwrap()?;
+            Ok(others.join().unwrap()?)
         })
     }
 
@@ -48,6 +55,22 @@ impl Programs {
 
     pub fn go(&self) -> Command {
         self.command("go/bench")
+    }
+
+    /// How to run one workload on every engine there is.
+    pub fn engines(&self, tools: &Tools, workload: &str) -> Vec<(&'static str, Command)> {
+        let mut engines = vec![("blood", self.blood()), ("go", self.go())];
+        if tools.wavm().is_some() {
+            engines.push(("wavm", self.command("wavm-bench")));
+        }
+        let native = match workload {
+            // The original library, as built into this harness.
+            "zstd" => self.command(std::env::current_exe().unwrap().to_str().unwrap()),
+            "json" | "json_small" => self.command("native/json"),
+            hash => self.command(&format!("native/{hash}")),
+        };
+        engines.push(("native", native));
+        engines
     }
 
     fn command(&self, path: &str) -> Command {
@@ -75,7 +98,7 @@ impl Programs {
 
     fn build_go(&self, tools: &Tools) -> Result<()> {
         let dir = self.dir.join("go");
-        for name in GO_PACKAGES {
+        for name in MODULES {
             let package = dir.join(name);
             fs::create_dir_all(&package)?;
             run(Command::new(tools.wasm2go())
@@ -87,6 +110,50 @@ impl Programs {
         fs::write(dir.join("go.mod"), "module bench\n\ngo 1.26\n")?;
         fs::write(dir.join("main.go"), include_str!("../programs/bench.go"))?;
         run(tools.go().current_dir(&dir).args(["build", "-o", "bench", "."]))
+    }
+
+    fn build_wavm(&self, tools: &Tools) -> Result<()> {
+        let Some(wavm) = tools.wavm() else { return Ok(()) };
+        fs::create_dir_all(self.dir.join("wavm"))?;
+        for name in MODULES {
+            run(Command::new(wavm.join("bin/wavm"))
+                .arg("compile")
+                .arg(tools.fixture(&format!("{name}.wasm")))
+                .arg(self.dir.join(format!("wavm/{name}.wasm"))))?;
+        }
+        run(Command::new("clang++")
+            .args(["-std=c++17", "-O2", "-DWAVM_API=", "-DWAVM_PLATFORM_WINDOWS=0", "-DWAVM_PLATFORM_POSIX=1"])
+            .arg("-I")
+            .arg(wavm.join("include"))
+            .arg("-I")
+            .arg(wavm.join("include/WAVM/Inline/xxhash"))
+            .arg(tools.root.join("harness/programs/wavm.cpp"))
+            .arg("-L")
+            .arg(wavm.join("lib"))
+            .arg("-lWAVM")
+            .arg(format!("-Wl,-rpath,{}", wavm.join("lib").display()))
+            .arg("-o")
+            .arg(self.dir.join("wavm-bench")))
+    }
+
+    fn build_native(&self, tools: &Tools) -> Result<()> {
+        let dir = self.dir.join("native");
+        fs::create_dir_all(&dir)?;
+        let source = tools.root.join("harness/programs/native.c");
+        let clang = |out: &str| {
+            let mut command = Command::new("clang");
+            command.args(["-O3", "-w", "-I"]).arg(tools.fixture("src")).arg(&source).arg("-o").arg(dir.join(out));
+            command
+        };
+        for (name, init, last, size) in [("sha256", "256", "", 32), ("md5", "", "", 16), ("crc32", "-306674912", "", 4), ("blake3", "0", "32", 32)] {
+            // Like the WebAssembly version, without the compiler's own memcpy: the source brings one.
+            run(clang(name).arg("-fno-builtin").arg(format!("-DHASH=\"hash-wasm/{name}.c\"")).args([
+                format!("-DINIT={init}"),
+                format!("-DFINAL={last}"),
+                format!("-DSIZE={size}"),
+            ]))?;
+        }
+        run(clang("json").arg(tools.fixture("src/cJSON.c")).arg(tools.fixture("src/cjson_app.c")))
     }
 
     fn write_data(&self, tools: &Tools) -> Result<()> {
@@ -202,4 +269,19 @@ fn text(random: &mut Random, code: &[u8], size: usize) -> Vec<u8> {
     }
     out.truncate(size);
     out
+}
+
+/// The zstd workload on the original C library. Takes the same arguments as the other programs.
+pub fn native_zstd(reps: u32) -> Result<()> {
+    let src = fs::read("data/text.zst")?;
+    let mut out = vec![0; 32 << 20];
+    let (mut best, mut size) = (Duration::MAX, 0);
+    for _ in 0..reps {
+        let start = Instant::now();
+        size = zstd::bulk::decompress_to_buffer(&src, &mut out)?;
+        best = best.min(start.elapsed());
+    }
+    let check = out[..size].iter().fold(14695981039346656037u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(1099511628211));
+    println!("{} {check} 0", best.as_nanos());
+    Ok(())
 }

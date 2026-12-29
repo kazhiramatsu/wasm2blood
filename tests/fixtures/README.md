@@ -15,4 +15,6 @@ clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o cjson
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o heap_stress.wasm src/heap_stress.c
 ```
 
+`src/hash-wasm/`は`hash_*.wasm`の元になったCのソース（4.13.0、無変更）です。ネイティブ版の速さを測るために使います。
+
 期待値は、変換結果とは別の実装で求めました。ハッシュはPythonの`hashlib`、`zlib`とNode.js（V8）、zstdは`zstd`コマンド、cJSONは同じソースのネイティブ版です。

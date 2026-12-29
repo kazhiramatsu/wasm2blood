@@ -37,17 +37,21 @@ fn get(results: &Results, key: &str) -> Option<f64> {
     results.get(key).copied()
 }
 
-/// wasm2blood divided by wasm2go, so below 1 is better.
-pub fn against_go(results: &Results, group: &str, name: &str, what: &str) -> Option<f64> {
-    Some(get(results, &format!("{group}.blood.{name}.{what}"))? / get(results, &format!("{group}.go.{name}.{what}"))?)
+/// One tool divided by another, so below 1 is better.
+pub fn ratio(results: &Results, group: &str, (tool, base): (&str, &str), name: &str, what: &str) -> Option<f64> {
+    Some(get(results, &format!("{group}.{tool}.{name}.{what}"))? / get(results, &format!("{group}.{base}.{name}.{what}"))?)
 }
 
-fn worst(results: &Results, group: &str, names: &[&str], what: &str) -> Option<f64> {
-    names.iter().map(|n| against_go(results, group, n, what)).try_fold(0f64, |a, b| Some(a.max(b?)))
+const GO: (&str, &str) = ("blood", "go");
+const WAVM: (&str, &str) = ("blood", "wavm");
+const NATIVE: (&str, &str) = ("blood", "native");
+
+fn worst(results: &Results, group: &str, pair: (&str, &str), names: &[&str], what: &str) -> Option<f64> {
+    names.iter().map(|n| ratio(results, group, pair, n, what)).try_fold(0f64, |a, b| Some(a.max(b?)))
 }
 
-fn mean(results: &Results, group: &str, names: &[&str], what: &str) -> Option<f64> {
-    let sum = names.iter().map(|n| against_go(results, group, n, what)).try_fold(0f64, |a, b| Some(a + b?.ln()))?;
+pub fn mean(results: &Results, group: &str, pair: (&str, &str), names: &[&str], what: &str) -> Option<f64> {
+    let sum = names.iter().map(|n| ratio(results, group, pair, n, what)).try_fold(0f64, |a, b| Some(a + b?.ln()))?;
     Some((sum / names.len() as f64).exp())
 }
 
@@ -61,7 +65,7 @@ const TIME: f64 = 0.10;
 const COUNT: f64 = 0.02;
 const MEMORY: f64 = 0.06;
 
-pub const KPIS: [Kpi; 22] = [
+pub const KPIS: [Kpi; 26] = [
     Kpi {
         id: "correct",
         title: "結果の不一致",
@@ -78,7 +82,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: TIME,
         how: "7ワークロードの時間比のうち最も悪い値",
-        value: |r| worst(r, "run", &WORKLOADS, "ms"),
+        value: |r| worst(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "run.memory.worst",
@@ -87,7 +91,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: MEMORY,
         how: "同じワークロードを走らせたプロセスの最大RSSの比。最も悪い値",
-        value: |r| worst(r, "run", &WORKLOADS, "peak_mb"),
+        value: |r| worst(r, "run", GO, &WORKLOADS, "peak_mb"),
     },
     Kpi {
         id: "convert.time.worst",
@@ -96,7 +100,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: 0.5,
         how: "zstd、cJSON、SQLiteの変換時間の比。最も悪い値",
-        value: |r| worst(r, "convert", &CONVERTED, "ms"),
+        value: |r| worst(r, "convert", GO, &CONVERTED, "ms"),
     },
     Kpi {
         id: "convert.memory.worst",
@@ -105,7 +109,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: 0.2,
         how: "同じ変換の最大RSSの比。最も悪い値",
-        value: |r| worst(r, "convert", &CONVERTED, "peak_mb"),
+        value: |r| worst(r, "convert", GO, &CONVERTED, "peak_mb"),
     },
     Kpi {
         id: "whole.time",
@@ -114,7 +118,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: 0.2,
         how: "zstdを使う小さなプログラムが、空のキャッシュから完成するまでの時間の比。Bloodは中身のないプログラムでもこの値の半分近くを使う",
-        value: |r| against_go(r, "whole", "zstd", "ms"),
+        value: |r| ratio(r, "whole", GO, "zstd", "ms"),
     },
     Kpi {
         id: "whole.memory",
@@ -123,7 +127,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::Below(1.0),
         noise: 0.2,
         how: "上の手順の最大RSSの比。中身のないBloodプログラムだけで約250MBを使うため、このプロジェクトでは1未満にできない",
-        value: |r| against_go(r, "whole", "zstd", "peak_mb"),
+        value: |r| ratio(r, "whole", GO, "zstd", "peak_mb"),
     },
     Kpi {
         id: "heap.leak",
@@ -141,7 +145,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::AtMost(0.80),
         noise: TIME,
         how: "7ワークロードの時間比の幾何平均",
-        value: |r| mean(r, "run", &WORKLOADS, "ms"),
+        value: |r| mean(r, "run", GO, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "run.memory.mean",
@@ -150,7 +154,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::AtMost(0.70),
         noise: MEMORY,
         how: "最大RSSの比の幾何平均",
-        value: |r| mean(r, "run", &WORKLOADS, "peak_mb"),
+        value: |r| mean(r, "run", GO, &WORKLOADS, "peak_mb"),
     },
     Kpi {
         id: "run.count.worst",
@@ -159,7 +163,7 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::AtMost(1.0),
         noise: COUNT,
         how: "同じWASM関数を同じ入力で呼び、CPUが実行した命令の数の比。最も悪い値",
-        value: |r| worst(r, "run", &WORKLOADS, "minstr"),
+        value: |r| worst(r, "run", GO, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "run.count.mean",
@@ -168,7 +172,43 @@ pub const KPIS: [Kpi; 22] = [
         limit: Limit::AtMost(0.80),
         noise: COUNT,
         how: "命令数の比の幾何平均",
-        value: |r| mean(r, "run", &WORKLOADS, "minstr"),
+        value: |r| mean(r, "run", GO, &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "wavm.time.mean",
+        title: "実行時間 対WAVM（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "WAVMで同じWASMを実行した時間との比の幾何平均。WAVMは事前にコンパイルし、実行だけを測る",
+        value: |r| mean(r, "run", WAVM, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wavm.time.worst",
+        title: "実行時間 対WAVM（最悪）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "7ワークロードの時間比のうち最も悪い値",
+        value: |r| worst(r, "run", WAVM, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wavm.count.mean",
+        title: "命令数 対WAVM（平均）",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: COUNT,
+        how: "同じ処理の命令数の比の幾何平均",
+        value: |r| mean(r, "run", WAVM, &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "native.time.mean",
+        title: "実行時間 対ネイティブ（平均）",
+        kind: Kind::Record,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "同じCのソースを`clang -O3`で直接ビルドしたものとの比。どこまで縮められるかの目安",
+        value: |r| mean(r, "run", NATIVE, &WORKLOADS, "ms"),
     },
     Kpi {
         id: "alloc.default",
@@ -283,6 +323,8 @@ impl Kpi {
     }
 
     fn worse(&self, value: f64, before: f64) -> bool {
+        // The history keeps four digits.
+        let value = (value * 1e4).round() / 1e4;
         match self.limit {
             Limit::AtLeast(_) => value < before * (1.0 - self.noise) - 1e-9,
             _ => value > before * (1.0 + self.noise) + 1e-9,
@@ -362,6 +404,15 @@ pub fn details(results: &Results) -> String {
                 Some((a, b)) => write!(out, " {a:.1} / {b:.1} / **{:.2}** |", a / b).unwrap(),
                 None => out += " — |",
             }
+        }
+        out.push('\n');
+    }
+    out += "\n| 実行 | 時間 ms（blood / WAVM / ネイティブ） | 百万命令（blood / WAVM / ネイティブ） | ピークMB（blood / WAVM / ネイティブ） |\n|---|---|---|---|\n";
+    for name in WORKLOADS {
+        write!(out, "| {name} |").unwrap();
+        for what in ["ms", "minstr", "peak_mb"] {
+            let side = |tool: &str| get(results, &format!("run.{tool}.{name}.{what}")).map_or("—".into(), |v| format!("{v:.1}"));
+            write!(out, " {} / {} / {} |", side("blood"), side("wavm"), side("native")).unwrap();
         }
         out.push('\n');
     }
