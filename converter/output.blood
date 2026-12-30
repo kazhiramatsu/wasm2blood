@@ -573,20 +573,27 @@ priv fn reserved_names(package: str) -> Set<u64> {
     for text in [MEMORY, STRICT, SEGMENTS, MEMORIES, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
-            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
+            if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
             first = false
         }
     }
     for text in [WASI, WASI_FILES, CALLBACKS] {
         let first = true
         for part in text.split_views("priv fn ") {
-            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
+            if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
             first = false
         }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
     let _ = names.insert(hash_of(package))
     names
+}
+
+/// Where the name at the start of `text` ends. Generic functions have a `<` after it.
+priv fn name_end(text: str) -> u64 {
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) != '(' && text.byte(end) != '<' { end += 1 }
+    end
 }
 
 /// Makes a name safe inside a comment.
