@@ -19,6 +19,8 @@ kinds = list(got); base, last = kinds[0], kinds[1]
 print('total', {k: round(sum(got[k][0].values()) / 1e6, 2) for k in kinds}, 'calls', {k: round(sum(got[k][1].values()) / 1e6, 2) for k in kinds})
 every = set().union(*(got[k][0] for k in kinds)); by = sorted(every, key=lambda f: -max(abs(got[k][0][f] - got[base][0][f]) for k in kinds))
 for f in by[:30]: print(f'  {f[-40:]:40}', '  '.join(f'{k} {got[k][0][f] / 1e6:8.2f} M {got[k][1][f] / 1e3:8.1f} k size {got[k][2][f]:5}' for k in kinds))
-print('fewer calls')
-for f in sorted(every, key=lambda f: got[last][1][f] - got[base][1][f])[:70]:
-    if got[last][1][f] < got[base][1][f]: print(f'  {f[-40:]:40}', '  '.join(f'{k} {got[k][0][f] / 1e6:8.2f} M {got[k][1][f] / 1e3:8.1f} k size {got[k][2][f]:5}' for k in kinds))
+for v in kinds:
+    if v == base: continue
+    print('==', v, 'against', base)
+    for f in sorted(every, key=lambda f: -abs(got[v][0][f] - got[base][0][f]))[:32]:
+        print(f'  {f[-40:]:40} {got[base][0][f] / 1e6:8.2f} -> {got[v][0][f] / 1e6:8.2f} M  {got[base][1][f] / 1e3:8.1f} -> {got[v][1][f] / 1e3:8.1f} k  size {got[base][2][f]:5} -> {got[v][2][f]:5}')

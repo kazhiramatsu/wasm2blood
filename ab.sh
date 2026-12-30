@@ -20,7 +20,7 @@ P
   names+=("$name=$dir/target/harness")
 done < ab.txt
 sudo apt-get install -y --no-install-recommends valgrind > /dev/null
-for work in json sqlite; do
+for work in zstd json sqlite; do
   args=()
   for n in "${names[@]}"; do
     d=$RUNNER_TEMP/cg.$work.${n%%=*}; mkdir -p "$d"; cd "${n#*=}"
