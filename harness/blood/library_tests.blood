@@ -649,6 +649,24 @@ test "each host hold keeps an object and its children alive until released" {
     }
 }
 
+test "a module can accept an anyref through a global alone" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("anyref_global")?
+        let _ = t.assemble("$dir/inbox", r#"(module
+            (global (export "slot") (mut anyref) (ref.null any)))"#)?
+        let body = r#"
+  let i = inbox.new()
+  let value = inbox.from_host(mut i, 17i64)
+  inbox.set_slot(mut i, value)
+  let _ = inbox.from_host(mut i, 99i64)
+  assert inbox.to_host(i, inbox.slot(i)) == 17i64
+"#
+        let lib = Library { module: "inbox", options: ["--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "an externref from the host can be the last reference to a module object" {
     provide { Machine } {
         let t = tools()
