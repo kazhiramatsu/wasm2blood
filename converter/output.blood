@@ -197,12 +197,17 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", priv d$i: i32") } }
     for i in 0..p.module.tables.len() { if p.module.kept[i] { out.push_str(", priv t$i: Vec<${p.module.tables[i].ty.name()}>") } }
     for i in 0..p.module.tables.len() { if p.module.kept[i] && p.module.tables[i].host { out.push_str(", priv most$i: i32") } }
-    for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
+    // A passive segment depending on imports needs its own copy even without a heap.
+    // For constants only the length can change when the segment is dropped.
+    for i in 0..p.module.elements.len() {
+        if !p.module.is_kept(i) { continue }
+        let s = p.module.elements[i]
+        out.push_str(if s.computed { ", priv l$i: Vec<${s.ty.name()}>" } else { ", priv e$i: i32" })
+    }
     for i in 1..p.module.memories.len() { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
     if p.module.heap {
         out.push_str(", priv m0: Vec<u8>, priv open: Vec<i32>, priv held: Vec<i32>")
         for (name, _) in HEAP_FIELDS { out.push_str(", priv $name: i32") }
-        for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", priv l$i: Vec<${p.module.elements[i].ty.name()}>") } }
     }
     if p.exceptions { out.push_str(", priv thrown: Exception") }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
@@ -231,7 +236,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let first = table.init.first_text(table.ty)
         out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), $first)" } else { ", t$i: std.Vec.filled(${table.size}u64, $first)" })
     }
-    for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
+    for i in 0..p.module.elements.len() {
+        if !p.module.is_kept(i) { continue }
+        let s = p.module.elements[i]
+        out.push_str(if s.computed { ", l$i: []" } else { ", e$i: ${s.items.len}i32" })
+    }
     for i in 1..p.module.memories.len() {
         let other = p.module.memories[i]
         out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
@@ -246,7 +255,6 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if p.module.heap {
         out.push_str(", m0: std.Vec.zeroed_u8(LEN), open: [], held: []")
         for (name, value) in HEAP_FIELDS { out.push_str(", $name: ${value}i32") }
-        for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", l$i: []") } }
     }
     out.push_str(" }\n")
     write_initializers(mut out, p.module, wasm, p.imports)

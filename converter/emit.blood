@@ -1519,9 +1519,11 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(")")
         }
         DATA_DROP | ELEM_DROP => {
-            e.put(if n.kind == DATA_DROP { "g.d" } else { "g.e" })
+            // Drop the references too, so they no longer keep their objects alive.
+            let computed = n.kind == ELEM_DROP && n.b != 0
+            e.put(if n.kind == DATA_DROP { "g.d" } else if computed { "g.l" } else { "g.e" })
             e.number(n.a)
-            e.put(" = 0i32")
+            e.put(if computed { " = []" } else { " = 0i32" })
         }
         MEM_FILL => {
             e.put(if e.strict { "fill_in(mut " } else { "fill(mut " })

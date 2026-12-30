@@ -1005,7 +1005,9 @@ priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Uns
         }
         13 => {
             // The others are gone from the start.
-            if m.is_kept(first.to_u64()) { w.stmt(Node { kind: ELEM_DROP, a: first }, 0) }
+            if m.is_kept(first.to_u64()) {
+                w.stmt(Node { kind: ELEM_DROP, a: first, b: if m.elements[first].computed { 1 } else { 0 } }, 0)
+            }
         }
         14 => {
             let from = r.u32()?

@@ -678,8 +678,9 @@ fn Emit.items(mut e: Emit, segment: u32, is_dropped: bool, is_computed: bool) {
     }
     e.put(if is_computed { ", g.l" } else { ", ITEMS_" })
     e.number(segment)
-    e.put(", g.e")
+    e.put(if is_computed { ", g.l" } else { ", g.e" })
     e.number(segment)
+    if is_computed { e.put(".len().to_i32()") }
 }
 
 /// The same for a segment that an array is made from, or copied from. `info` is as in [[NEW]].
