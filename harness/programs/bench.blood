@@ -136,7 +136,6 @@ priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 /// One of the programs in simd.c.
 priv fn run_simd(name: str, reps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
   let i: simd.Instance = simd.new()
-  simd._initialize(mut i)
   simd.prepare(mut i)
   let best: u64 = 99999999999u64
   for _r in 0u64..reps {
