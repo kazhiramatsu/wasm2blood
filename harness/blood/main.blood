@@ -19,7 +19,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
   speed [--rounds N]             time the converter with different numbers of threads
-  extensions [--rounds N]        time only the programs and loops that use SIMD, exceptions, tail calls or 64-bit memory
+  extensions [--rounds N]        time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or objects
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
   definitions                    print what each KPI means
 
