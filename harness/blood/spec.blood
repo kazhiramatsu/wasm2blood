@@ -29,8 +29,8 @@ const ENDLESS: str = "crash: does not end"
 const MEMORY_HASH: str = "$$memory"
 
 enum Expect {
-    /// Each result under a mask.
-    Bits(Vec<Pattern>)
+    /// Each result under a mask. Of some, several are right.
+    Bits(Vec<Vec<Pattern>>)
     /// To come back without a result.
     Nothing
     Trap
@@ -228,10 +228,11 @@ const KINDS: [(str, u8); 7] = [("i32", I32), ("i64", I64), ("f32", F32), ("f64",
 priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
     if expected.len() != results.len() { return .None }
     if results.is_empty() { return .Some(.Nothing) }
-    let all: Vec<Pattern> = []
+    let all: Vec<Vec<Pattern>> = []
     for n in 0..results.len() {
-        if !KINDS.any({ k => k.0 == expected[n].kind && k.1 == results[n] }) { return .None }
-        all.push(expected[n].pattern()?)
+        let ty = expected[n].ty()
+        if !KINDS.any({ k => k.0 == ty && k.1 == results[n] }) { return .None }
+        all.push(expected[n].patterns()?)
     }
     .Some(.Bits(all))
 }
@@ -353,7 +354,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             .Some(.Global(name)) => {
                 // The expected value tells the type.
                 let results: Vec<u8> = []
-                for c in step.expected { for (kind, ty) in KINDS { if c.kind == kind { results.push(ty) } } }
+                for c in step.expected { for (kind, ty) in KINDS { if c.ty() == kind { results.push(ty) } } }
                 let .Some(expect) = wanted(results, step.expected) else {
                     o.skip("reference types")
                     continue
@@ -685,11 +686,16 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             let (same, nans) = (got.is_some(), true)
             if got is .Some(all) {
                 for n in 0..patterns.len() {
-                    let (p, bits) = (patterns[n], all[n])
-                    let value = Bits { low: bits.low & p.mask.low, high: bits.high & p.mask.high }
-                    if value == p.want { continue }
+                    let bits = all[n]
+                    let (right, close) = (false, false)
+                    for p in patterns[n] {
+                        let value = Bits { low: bits.low & p.mask.low, high: bits.high & p.mask.high }
+                        if value == p.want { right = true }
+                        if if call.results[n] == V128 { only_nans(bits, p.want) } else { only_signaling(value.low, p.want.low) } { close = true }
+                    }
+                    if right { continue }
                     same = false
-                    if !(if call.results[n] == V128 { only_nans(bits, p.want) } else { only_signaling(value.low, p.want.low) }) { nans = false }
+                    if !close { nans = false }
                 }
                 if !strict && !same && nans {
                     o.skip(SIGNALING)
@@ -719,7 +725,7 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
     let want = match call.expect {
         .Bits(patterns) => {
             let all: Vec<Bits> = []
-            for p in patterns { all.push(p.want) }
+            for p in patterns { all.push(p[0].want) }
             listed(all, call)
         }
         .Nothing | .Anything => "no trap"

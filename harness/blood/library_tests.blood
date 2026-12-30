@@ -368,7 +368,7 @@ layer Objects: callbacks.Callbacks {
 test "only loops may be slower, each named once" {
     let names: Set<str> = Set.new()
     for (name, why) in SKIPPED {
-        assert LOOPS.to_vec().contains(name) && why.len() > 0
+        assert loops_for("blood").contains(name) && why.len() > 0
         names.insert(name.clone())
     }
     assert names.len() == SKIPPED.len()
@@ -377,7 +377,8 @@ test "only loops may be slower, each named once" {
 test "the loops for SIMD contain every instruction" {
     provide { Machine } {
         let t = tools()
-        let text = output(t.wasm_tools(["print", t.fixture("simd_ops.wasm")])?)?
+        let text = ""
+        for module in ["simd_ops", "relaxed_ops"] { text.push(output(t.wasm_tools(["print", t.fixture("$module.wasm")])?)?) }
         let found: Set<str> = Set.new()
         for line in text.lines() {
             let word = line.trim().split(" ")[0].clone()
@@ -385,6 +386,6 @@ test "the loops for SIMD contain every instruction" {
                 if word.starts_with(shape) { found.insert("$word") }
             }
         }
-        assert found.len() == 236
+        assert found.len() == 256
     }
 }
