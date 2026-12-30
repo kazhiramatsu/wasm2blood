@@ -65,6 +65,54 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-loop" => {
+            t.build_converter()?
+            let dir = t.scratch("loop_${rest[0]}")?
+            let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+            let lib = Library { module: "relaxed_ops", options }
+            let body = r#"
+  let i = relaxed_ops.new()
+  let p = relaxed_ops.output(mut i)
+  relaxed_ops.relaxed_to_int(mut i, 0i32)
+  let start = std.perf.now_ns()
+  relaxed_ops.relaxed_to_int(mut i, 20000i32)
+  let elapsed = std.perf.now_ns() - start
+  std.sys.Stdio.write_out("${elapsed} ${fnv(relaxed_ops.bytes(i, p, 8192i32))}\n")?
+"#
+            let _ = t.build_app(dir, lib, "", body, "")?
+            let code = read_text("$dir/relaxed_ops/code_0.blood")?
+            say("Promotion calls: ${count(code, "f64x2_promote_low_f32x4(")}")
+        }
+        "compare-loop" => {
+            t.build_usage()?
+            let expected = ""
+            for round in 0u64..11u64 {
+                for index in 0u64..2u64 {
+                    let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                    let u = t.measure(t.bench("tests/loop_$name/app/app"))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("$name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
+        "count-loop" => {
+            let expected = ""
+            for name in ["before", "after"] {
+                let app = t.programs("tests/loop_$name/app/app")
+                let report = t.programs("$name.callgrind")
+                let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone()]))?
+                let answer = out.trim().split(" ")[1].clone()
+                if expected.is_empty() { expected = answer.clone() }
+                assert expected == answer
+                for row in read_text(report)?.lines() {
+                    if row.starts_with("events: ") || row.starts_with("summary: ") { say("$name $row") }
+                }
+                say("$name answer $answer")
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?

@@ -1,0 +1,31 @@
+name: Count the instructions in both x64 loops
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Existing converter
+        run: |
+          git restore --source=HEAD~2 -- converter
+          ./harness.sh build-loop before
+      - name: New converter
+        run: |
+          git restore --source=HEAD -- converter
+          ./harness.sh build-loop after
+      - run: ./harness.sh compare-loop
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends valgrind
+      - run: ./harness.sh count-loop
