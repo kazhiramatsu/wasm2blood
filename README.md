@@ -128,7 +128,7 @@ GitHub Actions repeats all measurements on every push to `main`. The [`kpi` bran
   <img alt="Run time and instructions of each workload, relative to WAVM, with marks for native builds" src="../kpi/wavm-light.svg">
 </picture>
 
-wasm2blood is on par or faster in seven of the eight workloads. SQLite is the exception: it takes about 9% longer than with WAVM.
+wasm2blood is on par or faster in all eight workloads.
 
 The "native" marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official library as built by Rust's `zstd` crate. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
 
