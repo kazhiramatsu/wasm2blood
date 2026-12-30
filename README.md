@@ -92,6 +92,23 @@ Throwing is cheap, too. A parser in C++ took this long on a Neoverse N2, in mill
 
 For your own programs, [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) needs `-fwasm-exceptions` and `-lunwind`.
 
+### Tail calls
+
+Interpreters and state machines often have a function for each instruction or state, which hands over to the next one with a tail call. Blood has no such calls. wasm2blood makes loops of them instead, so the stack does not grow, however long they go on:
+
+- A function that hands over to itself starts again.
+- A function that only one place leads to is written in that place. A lexer becomes the loops that a person would write.
+- All others that hand over to each other in a circle are the arms of one `match`, which picks the next one by its number. For calls through a table, that is the index in the table.
+
+A tail call that does not lead back to where it came from is an ordinary call and a `return`.
+
+Two programs in C took this long on a Neoverse N2, in milliseconds. The native ones use clang's `musttail`:
+
+| | wasm2blood | Wasmer | Wasmtime | C, native |
+|---|---|---|---|---|
+| An interpreter with a function for each instruction | 26.8 | 30.0 | 90.9 | 22.8 |
+| A lexer with a function for each state | 28.9 | 32.8 | 37.7 | 28.4 |
+
 ### WASI
 
 A module cannot touch anything outside of its memory by itself. If it uses WASI, the package has a service named `Wasi`, and every function that may come to it says `needs { Wasi }`. Callers provide a layer:
@@ -240,7 +257,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but typed references and other exceptions |
 | Threads | own proposal | later | shared memory and atomic instructions |
-| Tail calls | Wasm 3.0 | later | |
+| Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | later | |
 | Several memories | Wasm 3.0 | later | |
 | Typed function references | Wasm 3.0 | later | |
@@ -253,12 +270,12 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD and exceptions from version 3.0 contain 52,386 assertions. With `--strict`, wasm2blood runs 51,071 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions and tail calls from version 3.0 contain 52,506 assertions. With `--strict`, wasm2blood runs 51,182 of them and passes them all. The others are out of scope because they
 
-- test the text format, while wasm2blood only reads binaries (1,097),
+- test the text format, while wasm2blood only reads binaries (1,108),
 - link several modules together that share a memory, a table or variables (183, see below),
 - call something invalid that is valid since version 3.0 (21),
-- use tail calls or typed references (8),
+- use typed references, or exceptions that carry other exceptions (6),
 - expect a stack overflow where Blood needs no stack (5, see below), or
 - fill a table with a reference that the module imports (1).
 
@@ -271,6 +288,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **The larger or smaller of two numbers**: for ARM, LLVM turns `if x > C { x } else { C }` into a single instruction, `fmaxnm`. For a constant `C`, that is wrong if `x` is a signaling NaN, and sometimes if `x` and `C` are zeros of different signs. The converter writes such comparisons in a way that prevents it. A small gap is left where only LLVM sees that `C` is constant, for example because it is what an inlined function returns. `--strict` closes it, except for the lanes of vectors.
 - **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
+- **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
 
@@ -279,7 +297,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 The source is in `converter/`.
 
 1. **Read** (`module.blood`, `validate.blood`, `calls.blood`): validate all functions in parallel, record which function calls which, drop functions that nothing uses, and choose small functions for Blood to inline.
-2. **Build the IR** (`lower.blood`, `ir.blood`): turn each function into 16-byte nodes with 32-bit ids. They live in a bump arena that is emptied after every function.
+2. **Build the IR** (`lower.blood`, `tails.blood`, `ir.blood`): turn each function into 16-byte nodes with 32-bit ids. They live in a bump arena that is emptied after every function.
 3. **Rebuild deep nesting** (`structure.blood`): see below.
 4. **Write** (`emit.blood`, `output.blood`): each output file is a job, and every thread takes the next one as soon as it is free. The output is the same for any number of threads.
 
@@ -317,7 +335,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh converter      # build the converter into target/converter
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
-./harness.sh extensions     # measure only what uses SIMD or exceptions
+./harness.sh extensions     # measure only what uses SIMD, exceptions or tail calls
 ./harness.sh definitions    # explain how each KPI is measured
 ./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```

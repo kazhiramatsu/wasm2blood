@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -179,7 +179,7 @@ fn Lower.loop_over(mut w: Lower, body: ListId) -> ListId {
+ /// Puts zeros where the body relies on them, as the last round has left something else there.
+ fn Lower.with_zeros(mut w: Lower, body: ListId) -> ListId {
+     let zeros = w.zeros.len().to_u32()
+-    if zeros == 0 { return body }
++    if zeros < 100 { return body }
+     let count = w.ir.count(body)
+     let all = w.ir.list(zeros + count)
+     for i in 0..zeros {

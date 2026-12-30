@@ -1,0 +1,11 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -444,7 +444,7 @@ priv fn Lower.member(mut w: Lower, m: Module, wasm: [u8], func: u32, starts: [u3
+ 
+ /// Traps if an indirect call wants a function of another type than `ty`.
+ priv fn Lower.checked(mut w: Lower, arm: NodeId, ty: u32) -> NodeId {
+-    if !w.group.has_tag() { return arm }
++    if w.group.ways.len() < 9 { return arm }
+     let way = w.variable(WAY)
+     let mask = w.number(~1u32)
+     let kind = w.ir.node(Node { kind: 0x71, a: way.raw, b: mask.raw })

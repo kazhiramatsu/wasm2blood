@@ -57,6 +57,8 @@ pub struct Plan {
     data_files: Vec<DataFile>
     /// What the functions for the imports are called.
     imports: Vec<str>
+    /// Functions that hand over to each other with tail calls.
+    groups: Groups
 }
 
 fn write_header(mut out: std.bytes.Bytes, name: str) {
@@ -714,4 +716,37 @@ fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
         out.push_str("\n")
     }
     out.push_str("}\n")
+}
+
+/// A member of a group is a call of the `t` of the group; see tails.blood.
+fn write_member(mut out: std.bytes.Bytes, p: Plan, g: Group, func: u32) {
+    let m = p.module
+    let t = m.func_type(func)
+    let asks = p.asks.func(func)
+    if p.through_f[func] { write_wrapper(mut out, m, func, t, asks) }
+    out.push_str("@inline(always) ")
+    write_signature(mut out, m, "x", .Some(func), "move w", "", "", t, asks)
+    out.push_str(" t")
+    out.push_u64(g.members[0].to_u64())
+    out.push_str("(move w, mut g")
+    let places = g.places(m.params(t))
+    let types = m.params(g.t)
+    for i in 0..g.t.params {
+        out.push_str(", ")
+        let from: Option<u32> = .None
+        for k in 0..places.len().to_u32() { if places[k] == i { from = .Some(k) } }
+        if i == NEXT {
+            out.push_u64((g.number(func) ?? 0).to_u64())
+            out.push_str("i32")
+        } else if i == WAY && g.has_tag() {
+            out.push_u64(g.tag(m.funcs[func] * 2).to_u64())
+            out.push_str("i32")
+        } else if from is .Some(k) {
+            out.push_str("p")
+            out.push_u64(k.to_u64())
+        } else {
+            out.push_str(types[i].zero())
+        }
+    }
+    out.push_str(if asks.throws { ")? }\n" } else { ") }\n" })
 }

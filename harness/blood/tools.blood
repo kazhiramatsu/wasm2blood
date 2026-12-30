@@ -7,9 +7,9 @@ const WASM2GO: str = "v0.9.1"
 
 /// The WebAssembly specification with its tests, at the tag wg-2.0.
 const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
-/// The same at the tag wg-3.0, for the folders of `RECENT`: what came later and is supported.
+/// The same at the tag wg-3.0, for the folders and files of `RECENT`: what came later and is supported.
 const SPEC3: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
-const RECENT: [str; 2] = ["relaxed-simd", "exceptions"]
+const RECENT: [str; 4] = ["relaxed-simd", "exceptions", "return_call.wast", "return_call_indirect.wast"]
 
 /// The runtimes that have a program of their own in `programs/`, next to WAVM.
 const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]
@@ -48,11 +48,11 @@ fn Tools.module(t: Tools, name: str) -> str needs { std.sys.Fs } {
     if exists(fixture) { fixture } else { t.sample(name) }
 }
 
-/// The folders with the official tests.
+/// The folders with the official tests, and single files.
 fn Tools.official(t: Tools) -> Vec<str> {
     let core = t.at(".tools/spec/$SPEC/test/core")
     let all: Vec<str> = [core.clone(), "$core/simd"]
-    for folder in RECENT { all.push(t.at(".tools/spec/$SPEC3/test/core/$folder")) }
+    for part in RECENT { all.push(t.at(".tools/spec/$SPEC3/test/core/$part")) }
     all
 }
 

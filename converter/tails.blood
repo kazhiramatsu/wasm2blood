@@ -1,0 +1,738 @@
+namespace wasm2blood
+
+// Tail calls: `return_call` and `return_call_indirect`.
+//
+// They must not let the stack grow, however many of them follow each other, but Blood does not promise that for the call at the end of
+// a function. The stack can only grow without end where functions hand over to each other in a circle. So all functions of such a
+// circle become one, `t`, a loop that runs one of them after the other: which one is next is in its first parameter. What they were
+// before are calls of `t`. Everywhere else, a tail call is a call and a `return`.
+//
+// A function that only one place outside of itself leads to is written there instead, with a loop of its own if it starts again, so that
+// nothing has to find out what is next: a state machine becomes the loops that a person would write. If there is only one other function
+// left in the circle, that is an ordinary one with a loop around everything, and there is no `t`.
+
+/// A tail call in `from`. For an `indirect` one, `to` is its kind; see [[Module.way]].
+@derive(Copy)
+pub struct Tail { from: u32, to: u32, indirect: bool }
+
+/// Functions that hand over to each other.
+pub struct Group {
+    /// In ascending order. `t` has the number of the first one.
+    members: Vec<u32> = []
+    /// Those that are written inside another one, also in ascending order.
+    nested: Vec<u32> = []
+    /// The parameters of `t`: which member to run, with several `ways` also the number of the way that led there, and for each type as many
+    /// as any member has of it.
+    t: FuncType = FuncType { at: 0, params: 0, results: 0, unsupported: false }
+    /// The first parameter for each type.
+    starts: [u32; 11] = [0u32; 11]
+    /// Kinds of indirect calls that lead from a member to a member.
+    ways: Vec<u32> = []
+    /// What stands for the members, by function. For all that can be called indirectly, it is what the call has: an index into the table, or
+    /// `shift` plus a reference. Others have numbers from `hidden` on, which is why larger indices are not taken as they are.
+    numbers: Vec<Entry> = []
+    shift: u32 = 0
+    hidden: u32 = 0
+    /// Whether there are numbers from `shift` on, so that an index must be checked first.
+    checks: bool = false
+}
+
+/// How a function is written.
+@derive(Copy)
+pub enum Writing {
+    Alone
+    /// With a loop around everything, as the only member of this group.
+    Loop { group: u32 }
+    /// As a part of the `t` of this group.
+    Member { group: u32 }
+    /// Only inside another function.
+    Nested
+}
+
+/// Both lists are empty if there are no circles.
+pub struct Groups { all: Vec<Group>, written: Vec<Writing> }
+
+@inline
+fn Groups.writing(g: Groups, func: u32) -> Writing { if func < g.written.len() { g.written[func] } else { .Alone } }
+
+/// Larger groups stay apart, as one function of that size would take the Blood compiler too long.
+const MAX_MEMBERS: u64 = 1000
+const MAX_GROUP: u64 = 256 << 10
+/// How many functions may be inside each other.
+const MAX_NESTED: u32 = 8
+
+/// The parameter of `t` for each parameter of a member of this type.
+fn Group.places(g: Group, params: [Ty]) -> Vec<u32> {
+    let next = g.starts
+    let places: Vec<u32> = []
+    for ty in params {
+        places.push(next[ty.index()])
+        next[ty.index()] += 1
+    }
+    places
+}
+
+/// A number that stands for this member.
+fn Group.number(g: Group, func: u32) -> Option<u32> {
+    let at = std.slice.partition_point<Entry>(g.numbers, { e => e.func < func })
+    if at < g.numbers.len() && g.numbers[at].func == func { .Some(g.numbers[at].index) } else { .None }
+}
+
+/// The second parameter of `t` for calls of this kind, and for those of the function type that a member has: twice the place of the type among
+/// those of the ways, and one more for references. Any other number for a type that no way has.
+fn Group.tag(g: Group, way: u32) -> u32 {
+    for i in 0..g.ways.len().to_u32() { if g.ways[i] >> 1 == way >> 1 { return i * 2 + (way & 1) } }
+    g.ways.len().to_u32() * 2
+}
+
+fn Group.has_tag(g: Group) -> bool { g.ways.len() > 1 }
+
+/// Finds the circles. A function that is in `cut`, not `live` or no part of a tail call is in none.
+fn find_groups(g: Calls, mut m: Module, live: Vec<bool>, cut: Vec<u32>) -> Groups {
+    let found = Groups { all: [], written: [] }
+    if g.tails.is_empty() { return found }
+    // As in `leading_to`, kinds of indirect calls are numbered behind the functions.
+    let count = m.funcs.len().to_u32()
+    let nodes = count.to_u64() + m.types.len() * 2
+    let edges: Vec<Caller> = []
+    let choices: Vec<Entry> = []
+    let seen: Vec<bool> = Vec.filled(m.types.len() * 2, false)
+    for t in g.tails {
+        if !live[t.from] || cut.contains(t.from) || m.func_type(t.from).unsupported { continue }
+        if !t.indirect {
+            edges.push(Caller { from: t.from, to: t.to })
+            continue
+        }
+        let way = m.way(t.to)
+        edges.push(Caller { from: t.from, to: count + way })
+        if seen[way] { continue }
+        seen[way] = true
+        m.choices(way, mut choices)
+        for e in choices { edges.push(Caller { from: count + way, to: e.func }) }
+    }
+    let circles = find_circles(edges, nodes)
+    if circles.is_empty() { return found }
+    found.written = Vec.filled(count.to_u64(), Writing.Alone)
+    let sites = Sites.new(g, m, circles)
+    for circle in circles {
+        let members: Vec<u32> = []
+        let ways: Vec<u32> = []
+        let size: u64 = 0
+        for node in circle {
+            if node < count {
+                members.push(node)
+                size += size_of(m, node).to_u64()
+            } else {
+                ways.push(node - count)
+            }
+        }
+        members.sort_unstable()
+        if members.len() > 1 && (members.len() > MAX_MEMBERS || size > MAX_GROUP) {
+            for func in members { if sites.has(func, func) { found.add_loop(func, []) } }
+            continue
+        }
+        let nested = sites.nested(members)
+        for func in nested { found.written[func] = .Nested }
+        members.retain { func => (try nested.binary_search(func)) is .Err(_) }
+        if members.len() == 1 && ways.is_empty() {
+            found.add_loop(members[0], move nested)
+        } else {
+            for func in members { found.written[func] = .Member { group: found.all.len().to_u32() } }
+            found.all.push(make_group(mut m, move members, move nested, move ways))
+        }
+    }
+    found
+}
+
+priv fn Groups.add_loop(mut g: Groups, func: u32, move nested: Vec<u32>) {
+    g.written[func] = .Loop { group: g.all.len().to_u32() }
+    g.all.push(Group { members: [func], nested })
+}
+
+/// All functions of the group.
+fn Group.functions(g: Group) -> Vec<u32> {
+    let all = g.members.clone()
+    all.append_copy(g.nested)
+    all
+}
+
+fn Group.is_nested(g: Group, func: u32) -> bool { (try g.nested.binary_search(func)) is .Ok(_) }
+
+priv fn make_group(mut m: Module, move members: Vec<u32>, move nested: Vec<u32>, move ways: Vec<u32>) -> Group {
+    ways.sort_unstable()
+    let g = Group { members, nested, ways }
+    g.number_members(m)
+    // The parameters.
+    let most: [u32; 11] = [0u32; 11]
+    for func in g.members {
+        let own: [u32; 11] = [0u32; 11]
+        for ty in m.params(m.func_type(func)) { own[ty.index()] += 1 }
+        for k in 0..11 { if own[k] > most[k] { most[k] = own[k] } }
+    }
+    let results = m.func_type(g.members[0]).results_span()
+    let at = m.values.len().to_u32()
+    m.values.push(.I32)
+    if g.has_tag() { m.values.push(.I32) }
+    for ty in KNOWN_TYPES {
+        g.starts[ty.index()] = m.values.len().to_u32() - at
+        for _ in 0..most[ty.index()] { m.values.push(ty) }
+    }
+    let params = m.values.len().to_u32() - at
+    for i in 0..results.len {
+        let ty = m.values[results.at + i]
+        m.values.push(ty)
+    }
+    g.t = FuncType { at, params, results: results.len, unsupported: false }
+    g
+}
+
+priv const KNOWN_TYPES: [Ty; 8] = [.I32, .I64, .F32, .F64, .V128, .FuncRef, .ExternRef, .ExnRef]
+
+priv fn Group.number_members(mut g: Group, m: Module) {
+    let choices: Vec<Entry> = []
+    let references = false
+    for way in g.ways {
+        if way & 1 != 0 {
+            references = true
+            continue
+        }
+        m.choices(way, mut choices)
+        for e in choices {
+            if e.index >= g.shift { g.shift = e.index + 1 }
+            if g.is_member(e.func) { g.numbers.push(e) }
+        }
+    }
+    for way in g.ways {
+        if way & 1 == 0 { continue }
+        m.choices(way, mut choices)
+        for e in choices { if g.is_member(e.func) { g.numbers.push(Entry { index: g.shift + e.index, func: e.func }) } }
+    }
+    g.hidden = g.shift + if references { m.funcs.len().to_u32() + 1 } else { 0u32 }
+    let next = g.hidden
+    g.checks = references
+    g.numbers.sort_by { a, b => a.func.cmp(b.func) }
+    let others: Vec<Entry> = []
+    for func in g.members {
+        if g.number(func) is .None {
+            others.push(Entry { index: next, func })
+            next += 1
+        }
+    }
+    if !others.is_empty() { g.checks = true }
+    g.numbers.append_copy(others)
+    g.numbers.sort_by { a, b => if a.func == b.func { a.index.cmp(b.index) } else { a.func.cmp(b.func) } }
+}
+
+priv fn Group.is_member(g: Group, func: u32) -> bool { (try g.members.binary_search(func)) is .Ok(_) }
+
+// ---- which functions are written inside others ----
+
+/// Direct tail calls between functions of the same circle, in the order of those that make them.
+priv struct Sites {
+    all: Vec<Caller>
+    /// Functions that something else may start, too.
+    known: Vec<bool>
+}
+
+priv fn Sites.new(g: Calls, m: Module, circles: Vec<Vec<u32>>) -> Sites {
+    let count = m.funcs.len()
+    let circle: Vec<u32> = Vec.filled(count, 0)
+    for i in 0..circles.len() { for node in circles[i] { if node.to_u64() < count { circle[node] = i.to_u32() + 1 } } }
+    let s = Sites { all: [], known: Vec.filled(count, false) }
+    let sites: Vec<u32> = Vec.filled(count, 0)
+    for t in g.tails {
+        if t.indirect || circle[t.from] == 0 || circle[t.from] != circle[t.to] { continue }
+        s.all.push(Caller { from: t.from, to: t.to })
+        sites[t.to] += 1
+    }
+    s.all.sort_by { a, b => a.from.cmp(b.from) }
+    for i in 0..count { if circle[i] != 0 && g.sites[i] != sites[i] { s.known[i] = true } }
+    for e in m.exports { s.known[e.func] = true }
+    if m.start is .Some(func) { s.known[func] = true }
+    for e in m.table { s.known[e.func] = true }
+    for func in m.targets { s.known[func] = true }
+    s
+}
+
+/// Where the calls of `func` are.
+priv fn Sites.of(s: Sites, func: u32) -> Span {
+    let at = std.slice.partition_point<Caller>(s.all, { c => c.from < func })
+    let end = at
+    while end < s.all.len() && s.all[end].from == func { end += 1 }
+    Span { at: at.to_u32(), len: (end - at).to_u32() }
+}
+
+priv fn Sites.has(s: Sites, from: u32, to: u32) -> bool {
+    let run = s.of(from)
+    for i in run.at..run.at + run.len { if s.all[i].to == to { return true } }
+    false
+}
+
+/// Which of the functions of a circle only one place leads to, apart from what is written inside of them.
+priv fn Sites.nested(s: Sites, members: Vec<u32>) -> Vec<u32> {
+    // Any way from the functions that others start finds that place first: what is inside can only be reached through it. `outer` is
+    // where the search came from, as a place in `members`, and `level` how many it went through.
+    let count = members.len()
+    let outer: Vec<Option<u32>> = Vec.filled(count, .None)
+    let level: Vec<u32> = Vec.filled(count, 0)
+    let seen: Vec<bool> = Vec.filled(count, false)
+    let queue: Vec<u32> = []
+    for i in 0..count {
+        if !s.known[members[i]] { continue }
+        seen[i] = true
+        queue.push(i.to_u32())
+    }
+    let inner: Vec<Caller> = []
+    let next = 0u64
+    while next < queue.len() {
+        let from = queue[next]
+        next += 1
+        let run = s.of(members[from])
+        for i in run.at..run.at + run.len {
+            let to = members.binary_search(s.all[i].to) catch { _ => continue }
+            inner.push(Caller { from, to: to.to_u32() })
+            if seen[to] { continue }
+            seen[to] = true
+            queue.push(to.to_u32())
+            if level[from] < MAX_NESTED {
+                outer[to] = .Some(from)
+                level[to] = level[from] + 1
+            }
+        }
+    }
+    // Each that turns out to have more places may take the only one away from others.
+    let places: Vec<u32> = []
+    while true {
+        places.clear()
+        for _ in 0..count { places.push(0) }
+        for c in inner { if outer[c.to] is .Some(_) && !is_inside(outer, c.from, c.to) { places[c.to] += 1 } }
+        let changed = false
+        for i in 0..count {
+            if outer[i] is .None || places[i] == 1 { continue }
+            outer[i] = .None
+            changed = true
+        }
+        if !changed { break }
+    }
+    let found: Vec<u32> = []
+    for i in 0..count { if outer[i] is .Some(_) { found.push(members[i]) } }
+    found
+}
+
+/// Whether `func` is written inside `other`, or is the same.
+priv fn is_inside(outer: Vec<Option<u32>>, func: u32, other: u32) -> bool {
+    let at = func
+    while at != other {
+        let .Some(next) = outer[at] else { return false }
+        at = next
+    }
+    true
+}
+
+// ---- circles ----
+
+/// All sets of nodes in which each leads to every other, also those of one node that leads to itself.
+priv fn find_circles(edges: Vec<Caller>, nodes: u64) -> Vec<Vec<u32>> {
+    let ends: Vec<u32> = Vec.filled(nodes + 1, 0)
+    for e in edges { ends[e.from + 1] += 1 }
+    for i in 1..nodes + 1 { ends[i] += ends[i - 1] }
+    let next = ends.clone()
+    let targets: Vec<u32> = Vec.filled(edges.len(), 0)
+    for e in edges {
+        targets[next[e.from]] = e.to
+        next[e.from] += 1
+    }
+
+    // Tarjan's algorithm, with the way to the current node in `path` instead of recursion. `order` counts the nodes as they are found, from 1.
+    // `back` is the earliest of those still in `open` that a node leads to.
+    let circles: Vec<Vec<u32>> = []
+    let order: Vec<u32> = Vec.filled(nodes, 0)
+    let back: Vec<u32> = Vec.filled(nodes, 0)
+    let is_open: Vec<bool> = Vec.filled(nodes, false)
+    let open: Vec<u32> = []
+    let path: Vec<Span> = []
+    let found: u32 = 0
+    for e in edges {
+        if order[e.from] != 0 { continue }
+        path.push(Span { at: e.from, len: 0 })
+        while !path.is_empty() {
+            let last = path.len() - 1
+            let (node, step) = (path[last].at, path[last].len)
+            if step == 0 {
+                found += 1
+                order[node] = found
+                back[node] = found
+                is_open[node] = true
+                open.push(node)
+            }
+            if ends[node] + step < ends[node + 1] {
+                let to = targets[ends[node] + step]
+                path[last].len = step + 1
+                if order[to] == 0 { path.push(Span { at: to, len: 0 }) } else if is_open[to] && order[to] < back[node] { back[node] = order[to] }
+                continue
+            }
+            path.truncate(last)
+            if last > 0 && back[node] < back[path[last - 1].at] { back[path[last - 1].at] = back[node] }
+            if back[node] != order[node] { continue }
+            let circle: Vec<u32> = []
+            while true {
+                let member = take_last(mut open)
+                is_open[member] = false
+                circle.push(member)
+                if member == node { break }
+            }
+            let to_itself = false
+            for i in ends[node]..ends[node + 1] { if targets[i] == node { to_itself = true } }
+            if circle.len() > 1 || to_itself { circles.push(move circle) }
+        }
+    }
+    circles
+}
+
+// ---- translation ----
+
+/// The variables of `t` that say which member is next, and which way led there.
+const NEXT: u32 = 0
+const WAY: u32 = 1
+
+/// The variable of a local.
+@inline
+fn Lower.local(w: Lower, index: u32) -> u32 { if w.variables.is_empty() { index } else { w.variables[index] } }
+
+/// Notes that an instruction reads a local that nothing may have been assigned to.
+fn Lower.read_unset(mut w: Lower, local: u32) {
+    if w.locals[local] is .F32 | .F64 { w.reads_zeros = true }
+    if w.again != 0 && !w.zeros.contains(local) { w.zeros.push(local) }
+}
+
+/// A function whose body is being written.
+pub struct Open {
+    func: u32
+    /// Of the loop around it, and whether anything jumps there.
+    label: u32
+    starts_again: bool = false
+    /// The variables of its parameters.
+    params: Vec<u32>
+}
+
+fn Lower.tail_call(mut w: Lower, m: Module, wasm: [u8], callee: u32) fails { Unsupported } {
+    let ty = m.funcs[callee]
+    let at = w.open.len()
+    while at > 0 {
+        at -= 1
+        if w.open[at].func != callee { continue }
+        let (label, places) = (w.open[at].label, w.open[at].params.clone())
+        w.hand_over(m, ty, places)
+        w.open[at].starts_again = true
+        w.stmt(Node { kind: BR, a: label }, 0)
+        return
+    }
+    if w.group.is_nested(callee) {
+        w.nested(m, wasm, callee)
+        return
+    }
+    if w.group.number(callee) is .Some(number) {
+        w.hand_over(m, ty, w.group.places(m.params(m.types[ty])))
+        w.set_number(NEXT, number)
+        if w.group.has_tag() { w.set_number(WAY, w.group.tag(ty * 2)) }
+    } else {
+        w.call(m, ty, callee, .None, true)?
+        w.return_()
+        return
+    }
+    w.jump_back()
+}
+
+fn Lower.indirect_tail_call(mut w: Lower, m: Module, ty: u32, table: u32) fails { Unsupported } {
+    let by = w.indirect(m, ty, table)
+    if !w.group.ways.contains(by.way) {
+        w.call(m, ty, 0, .Some(by), true)?
+        w.return_()
+        return
+    }
+    w.assign(NEXT, by.index)
+    let next = w.variable(NEXT)
+    if by.way & 1 != 0 {
+        if w.group.shift > 0 {
+            let shift = w.number(w.group.shift)
+            let shifted = w.ir.node(Node { kind: 0x6a, a: next.raw, b: shift.raw })
+            w.assign(NEXT, shifted)
+        }
+    } else if w.group.checks {
+        let end = w.number(w.group.shift)
+        let none = w.number(0xffff_ffff)
+        let fits = w.ir.node(Node { kind: 0x49, a: next.raw, b: end.raw })
+        let checked = w.ir.node(Node { kind: SELECT, a: fits.raw, b: next.raw, c: none.raw })
+        w.assign(NEXT, checked)
+    }
+    w.hand_over(m, ty, w.group.places(m.params(m.types[ty])))
+    if w.group.has_tag() { w.set_number(WAY, w.group.tag(by.way)) }
+    w.jump_back()
+}
+
+priv fn Lower.jump_back(mut w: Lower) { w.stmt(Node { kind: BR, a: w.again }, 0) }
+
+priv fn Lower.number(mut w: Lower, value: u32) -> NodeId { w.ir.node(Node { kind: I32, a: value }) }
+
+priv fn Lower.variable(mut w: Lower, index: u32) -> NodeId { w.ir.node(Node { kind: LOCAL, a: index }) }
+
+/// Only for the first variables of `t`, which nothing on the stack reads.
+priv fn Lower.assign(mut w: Lower, variable: u32, value: NodeId) { w.stmt(Node { kind: SET_LOCAL, a: variable, b: value.raw }, 0) }
+
+priv fn Lower.set_number(mut w: Lower, variable: u32, value: u32) {
+    let id = w.number(value)
+    w.assign(variable, id)
+}
+
+/// Puts the arguments where the next one finds its parameters.
+priv fn Lower.hand_over(mut w: Lower, m: Module, ty: u32, places: Vec<u32>) {
+    let t = m.types[ty]
+    let first = w.stack.len() - t.params.to_u64()
+    // Nothing takes what is below any more, so it only has to trap if it does.
+    w.spill_memory(first)
+    for i in 0..first { w.stack[i].forget() }
+    for i in 0..t.params {
+        let index = t.params - 1 - i
+        let place = places[index]
+        let value = w.ir.get(w.stack[w.stack.len() - 1].id)
+        if value.kind == LOCAL && value.a == place { let _ = w.pop() } else { w.set_local(place) }
+    }
+}
+
+/// Variables for the parameters and locals of a function inside another, which does not need its own any more: one of the same type for
+/// each, in the same order, so that what both have stays where it is.
+priv fn Lower.choose_variables(mut w: Lower, types: [Ty]) -> Vec<u32> {
+    // Those that a `t` begins with are not for this.
+    let first: u32 = if w.group.numbers.is_empty() { 0 } else if w.group.has_tag() { 2 } else { 1 }
+    let next: [u32; 11] = [first; 11]
+    let chosen: Vec<u32> = []
+    for ty in types {
+        let at = next[ty.index()]
+        while at.to_u64() < w.locals.len() && w.locals[at] != ty { at += 1 }
+        if at.to_u64() == w.locals.len() {
+            w.locals.push(ty)
+            w.unassigned.push(false)
+        }
+        chosen.push(at)
+        next[ty.index()] = at + 1
+    }
+    chosen
+}
+
+/// Writes a function right here, where the only call of it is. If it cannot be translated, it traps.
+priv fn Lower.nested(mut w: Lower, m: Module, wasm: [u8], func: u32) {
+    let t = m.func_type(func)
+    let types = m.params(t).to_vec()
+    types.append_copy(declared(m, wasm, func))
+    let variables = w.choose_variables(types)
+    w.hand_over(m, m.funcs[func], variables)
+    // What belongs to the function around it. Its statements stay, and those of this one come behind them.
+    let stack = std.mem.take(mut w.stack)
+    let frames = std.mem.take(mut w.frames)
+    let tries = std.mem.take(mut w.tries)
+    let clauses = std.mem.take(mut w.clauses)
+    let assigned = std.mem.take(mut w.assigned)
+    let zeros = std.mem.take(mut w.zeros)
+    let outer = std.mem.take(mut w.variables)
+    let depth = w.depth
+    let first = w.stmts.len()
+    let before = w.unassigned.clone()
+    let open = w.open.len()
+    w.depth += frames.len().to_u32()
+    w.variables = move variables
+    let body = w.body_of(m, wasm, func, t) catch {
+        Unsupported { why } => {
+            w.skipped.push(Skipped { func, why })
+            w.trap_instead(first, open)
+        }
+        // Validation has seen every function.
+        _ => w.trap_instead(first, open)
+    }
+    w.stack = move stack
+    w.frames = move frames
+    w.tries = move tries
+    w.clauses = move clauses
+    w.assigned = move assigned
+    w.zeros = move zeros
+    w.variables = move outer
+    w.depth = depth
+    w.unassigned = move before
+    while w.unassigned.len() < w.locals.len() { w.unassigned.push(false) }
+    w.stmt(Node { kind: SEQ, a: body.list.raw }, body.height)
+}
+
+/// Drops the statements from `first` on, and all functions being written but the first `open`.
+priv fn Lower.trap_instead(mut w: Lower, first: u64, open: u64) -> Body {
+    w.stmts.truncate(first)
+    w.open.truncate(open)
+    let trap = w.ir.node(Node { kind: TRAP })
+    Body { list: w.list_of([trap]), height: 0 }
+}
+
+/// The body of `func`, whose locals are in `variables`, with a loop around it if it starts again. It never just ends.
+fn Lower.body_of(mut w: Lower, m: Module, wasm: [u8], func: u32, t: FuncType) -> Body fails { Unsupported, Fault } {
+    let r = m.body(wasm, func)
+    let params = t.params.to_u64()
+    w.unassigned.clear()
+    for _ in 0..w.locals.len() { w.unassigned.push(false) }
+    for i in params..w.variables.len() { w.unassigned[w.variables[i]] = true }
+    for _ in 0..r.u32()? {
+        let _ = r.u32()?
+        let ty = r.value_type(m.types.len())?
+        if !ty.is_known() || ty == .Exn { fail Unsupported { why: .ValueType } }
+    }
+    let label = w.labels
+    w.labels += 1
+    w.open.push(Open { func, label, params: w.variables[0..params].to_vec() })
+    let first = w.stmts.len()
+    w.enter(.Function, Span { at: 0, len: 0 }, t.results_span(), .None)
+    w.run(m, mut r)?
+    let ends = w.stmts.len() == first || !leaves(w.ir.get(w.stmts[w.stmts.len() - 1].id).kind)
+    if ends { w.stmt(Node { kind: if t.results == 0 { RETURN_VOID } else { TRAP } }, 0) }
+    let body = w.take_stmts(first)
+    body.list = w.with_zeros(body.list)
+    let last = w.open.len() - 1
+    if w.open[last].starts_again {
+        body = Body { list: w.loop_over(label, body.list), height: body.height + 1 }
+    }
+    w.open.truncate(last)
+    body
+}
+
+priv fn leaves(kind: u32) -> bool { kind == BR || kind == RETURN || kind == RETURN_VOID || kind == FAIL || kind == TRAP }
+
+/// The body of the `t` of a group. A member that cannot be translated traps.
+fn Lower.hub(mut w: Lower, m: Module, wasm: [u8], group: Group, mut skipped: Vec<Skipped>) -> ListId {
+    w.reset()
+    w.group = group.clone()
+    w.start_loop()
+    for ty in m.params(group.t) { w.locals.push(ty) }
+    // Other locals have variables of their own, which the members share as well.
+    let most: [u32; 11] = [0u32; 11]
+    for func in group.members {
+        let own: [u32; 11] = [0u32; 11]
+        for ty in declared(m, wasm, func) { own[ty.index()] += 1 }
+        for k in 0..11 { if own[k] > most[k] { most[k] = own[k] } }
+    }
+    let starts: [u32; 11] = [0u32; 11]
+    for ty in KNOWN_TYPES {
+        starts[ty.index()] = w.locals.len().to_u32()
+        for _ in 0..most[ty.index()] { w.locals.push(ty) }
+    }
+
+    let arms: Vec<NodeId> = []
+    let at = 0u64
+    for func in group.members {
+        while at < group.numbers.len() && group.numbers[at].func == func {
+            arms.push(w.number(group.numbers[at].index))
+            at += 1
+        }
+        let arm = w.member(m, wasm, func, starts) catch {
+            Unsupported { why } => {
+                skipped.push(Skipped { func, why })
+                w.ir.node(Node { kind: TRAP })
+            }
+            // Validation has seen every function.
+            _ => { w.ir.node(Node { kind: TRAP }) }
+        }
+        arms.push(w.checked(arm, m.funcs[func]))
+    }
+    for s in w.skipped { skipped.push(s) }
+    let other = w.other(m)
+    arms.push(other)
+    let list = w.list_of(arms)
+    let next = w.variable(NEXT)
+    let table = w.ir.node(Node { kind: BR_TABLE, a: next.raw, b: list.raw })
+    let all = w.list_of([table])
+    w.loop_over(w.again, all)
+}
+
+priv fn Lower.list_of(mut w: Lower, nodes: Vec<NodeId>) -> ListId {
+    let list = w.ir.list(nodes.len().to_u32())
+    for i in 0..nodes.len().to_u32() { w.ir.set_item(list, i, nodes[i]) }
+    list
+}
+
+/// The types of the locals that a function declares, up to the first one that cannot be translated.
+priv fn declared(m: Module, wasm: [u8], func: u32) -> Vec<Ty> {
+    let all: Vec<Ty> = []
+    let r = m.body(wasm, func)
+    try {
+        for _ in 0..r.u32()? {
+            let count = r.u32()?
+            let ty = r.value_type(m.types.len())?
+            if !ty.is_known() || ty == .Exn { break }
+            for _ in 0..count { all.push(ty) }
+        }
+    } catch { _ => {} }
+    all
+}
+
+/// What one member does. It ends with a jump in any case.
+priv fn Lower.member(mut w: Lower, m: Module, wasm: [u8], func: u32, starts: [u32; 11]) -> NodeId fails { Unsupported, Fault } {
+    let t = m.func_type(func)
+    w.start_body()
+    w.variables = w.group.places(m.params(t))
+    let next = starts
+    for ty in declared(m, wasm, func) {
+        w.variables.push(next[ty.index()])
+        next[ty.index()] += 1
+    }
+    let body = w.body_of(m, wasm, func, t)?
+    if last_node(w.ir, body.list) is .Some(last) && last.kind == LOOP {
+        let after = w.ir.node(Node { kind: TRAP })
+        return w.ir.node(Node { kind: SEQ, a: w.list_of([w.ir.item(body.list, 0), after]).raw })
+    }
+    w.ir.node(Node { kind: SEQ, a: body.list.raw })
+}
+
+/// Traps if an indirect call wants a function of another type than `ty`.
+priv fn Lower.checked(mut w: Lower, arm: NodeId, ty: u32) -> NodeId {
+    if !w.group.has_tag() { return arm }
+    let way = w.variable(WAY)
+    let mask = w.number(~1u32)
+    let kind = w.ir.node(Node { kind: 0x71, a: way.raw, b: mask.raw })
+    let own = w.number(w.group.tag(ty * 2))
+    let differs = w.ir.node(Node { kind: 0x47, a: kind.raw, b: own.raw })
+    let trap = w.ir.node(Node { kind: TRAP })
+    let yes = w.list_of([trap])
+    let no = w.ir.list(0)
+    let check = w.ir.node(Node { kind: IF, a: differs.raw, b: yes.raw, c: no.raw })
+    let both = w.list_of([check, arm])
+    w.ir.node(Node { kind: SEQ, a: both.raw })
+}
+
+/// What happens for a number that is none of a member: the table may have other functions too.
+priv fn Lower.other(mut w: Lower, m: Module) -> NodeId {
+    if w.group.ways.is_empty() { return w.ir.node(Node { kind: TRAP }) }
+    if !w.group.has_tag() { return w.outside(m, w.group.ways[0]) }
+    let arms: Vec<NodeId> = []
+    for way in w.group.ways.clone() {
+        arms.push(w.number(w.group.tag(way)))
+        arms.push(w.outside(m, way))
+    }
+    arms.push(w.ir.node(Node { kind: TRAP }))
+    let way = w.variable(WAY)
+    let list = w.list_of(arms)
+    w.ir.node(Node { kind: BR_TABLE, a: way.raw, b: list.raw })
+}
+
+/// Makes an ordinary call with the arguments that wait in the variables.
+priv fn Lower.outside(mut w: Lower, m: Module, way: u32) -> NodeId {
+    let t = m.types[way >> 1]
+    let places = w.group.places(m.params(t))
+    let args: Vec<NodeId> = []
+    for place in places { args.push(w.variable(place)) }
+    let list = w.list_of(args)
+    let index = w.variable(NEXT)
+    if way & 1 != 0 && w.group.shift > 0 {
+        let shift = w.number(w.group.shift)
+        index = w.ir.node(Node { kind: 0x6b, a: index.raw, b: shift.raw })
+    }
+    let call = w.ir.node(Node { kind: CALL_INDIRECT, a: way, b: index.raw, c: list.raw })
+    if t.results > 0 { return w.ir.node(Node { kind: RETURN, a: call.raw }) }
+    let run = w.ir.node(Node { kind: EVAL, a: call.raw })
+    let back = w.ir.node(Node { kind: RETURN_VOID })
+    let both = w.list_of([run, back])
+    w.ir.node(Node { kind: SEQ, a: both.raw })
+}

@@ -77,6 +77,8 @@ pub struct Emit {
     exception_words: u32
     /// The next function needs an `f`.
     through_f: bool = false
+    /// It is the `t` of a group with this type; see tails.blood.
+    hub: Option<FuncType> = .None
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the first one that is no import.
@@ -212,20 +214,20 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.floats.reset()
     e.scan_all(ir, body)
     e.halves.clear()
-    if e.multiplies { e.halves = halved_locals(ir, body, locals, m.func_type(func).params) }
+    let t = match e.hub { .Some(t) => t, .None => m.func_type(func) }
+    if e.multiplies { e.halves = halved_locals(ir, body, locals, t.params) }
     e.born.clear()
     e.round = 1
     if e.takes_lanes { for _ in 0..locals.len() { e.born.push(0) } }
 
     // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`, it
     // would be the address of a copy on the stack.
-    let t = m.func_type(func)
-    e.func = func
+    e.func = if e.hub is .None { func } else { NO_FUNCTION }
     e.imported = m.imported()
     if e.through_f { write_wrapper(mut e.out, m, func, t, e.asks) }
     e.put(if e.outlined { "@inline(never) " } else if e.inlined { "@inline(always) " } else { "" })
     e.put("@overflow(wrap)\n")
-    write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
+    write_signature(mut e.out, m, if e.hub is .None { "x" } else { "t" }, .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {
         e.line()

@@ -16,7 +16,7 @@ const MAX_IF_DEPTH: u64 = 40
 /// What evaluating an expression depends on. Locals and slots are 64-bit Bloom sets: a false match only costs an extra
 /// spill.
 @derive(Copy)
-priv struct Deps {
+pub struct Deps {
     locals: u64 = 0
     slots: u64 = 0
     /// Reads memory or a global, or may trap: must not move across a side effect.
@@ -32,7 +32,14 @@ priv fn Deps.union(a: Deps, b: Deps) -> Deps {
 priv fn bit(index: u32) -> u64 { 1u64 << (index & 63) }
 
 @derive(Copy)
-priv struct Operand { id: NodeId, ty: Ty, deps: Deps, depth: u8, constant: bool }
+pub struct Operand { id: NodeId, ty: Ty, deps: Deps, depth: u8, constant: bool }
+
+/// Makes it a constant that nothing reads.
+@inline
+fn Operand.forget(mut o: Operand) {
+    o.deps = Deps {}
+    o.constant = true
+}
 
 @derive(Copy)
 priv struct Stmt {
@@ -43,7 +50,7 @@ priv struct Stmt {
 
 /// A finished run of statements and its height.
 @derive(Copy)
-priv struct Body { list: ListId, height: u32 }
+struct Body { list: ListId, height: u32 }
 
 @derive(Copy, Eq)
 priv enum FrameKind { Function, Block, Loop, Then, Else, Try }
@@ -76,6 +83,18 @@ pub struct Lower {
     locals: Vec<Ty> = []
     /// Some instruction may read a local with a floating-point number that nothing has been assigned to.
     reads_zeros: bool = false
+    /// The group that is translated, if any; see tails.blood. A jump to `again` runs its next member.
+    priv group: Group = Group {}
+    priv again: u32 = 0
+    /// The functions that are being written, each inside the one before it, and how many blocks there are around the last one.
+    open: Vec<Open> = []
+    priv depth: u32 = 0
+    /// Functions inside others that could not be translated.
+    skipped: Vec<Skipped> = []
+    /// Groups only: the variable for each local of the function.
+    priv variables: Vec<u32> = []
+    /// Locals that are read before anything is assigned to them. Only kept for a function that starts again, as then they are not zero.
+    priv zeros: Vec<u32> = []
     /// For each local whether it is one that is not surely assigned to yet, and those that are, in this order.
     priv unassigned: Vec<bool> = []
     priv assigned: Vec<u32> = []
@@ -92,22 +111,39 @@ pub struct Lower {
     priv structure: Structure = Structure {}
 }
 
-/// Returns the statements of `func`. They live in `ir` until the next call.
-fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fails { Unsupported, Fault } {
-    let t = m.func_type(func)
-    if t.unsupported { fail Unsupported { why: .Signature } }
-    let r = m.body(wasm, func)
+/// Forgets the last function.
+fn Lower.reset(mut w: Lower) {
     w.ir.reset()
     w.locals.clear()
+    w.labels = 0
+    w.reads_zeros = false
+    w.again = 0
+    w.depth = 0
+    w.open.clear()
+    w.skipped.clear()
+    if !w.group.members.is_empty() { w.group = Group {} }
+    w.variables.clear()
+    w.start_body()
+}
+
+/// Forgets what only matters inside a body.
+fn Lower.start_body(mut w: Lower) {
     w.stack.clear()
     w.stmts.clear()
     w.frames.clear()
     w.tries.clear()
     w.clauses.clear()
-    w.labels = 0
-    w.reads_zeros = false
     w.unassigned.clear()
     w.assigned.clear()
+    w.zeros.clear()
+}
+
+/// Returns the statements of `func`. They live in `ir` until the next call. In a `group`, it is the only member, and starts again.
+fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32, group: Option<Group>) -> ListId fails { Unsupported, Fault } {
+    let t = m.func_type(func)
+    if t.unsupported { fail Unsupported { why: .Signature } }
+    let r = m.body(wasm, func)
+    w.reset()
     for ty in m.params(t) {
         w.locals.push(ty)
         w.unassigned.push(false)
@@ -121,8 +157,55 @@ fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fail
             w.unassigned.push(ty == .F32 || ty == .F64)
         }
     }
+    if group is .Some(g) {
+        w.group = g.clone()
+        w.start_loop()
+        for i in 0..w.locals.len().to_u32() { w.variables.push(i) }
+        return w.body_of(m, wasm, func, t)?.list
+    }
     w.enter(.Function, Span { at: 0, len: 0 }, t.results_span(), .None)
     w.run(m, mut r)?
+    w.take_stmts(0).list
+}
+
+/// Takes the label of the loop around everything. Label 0 means "none" in `Emit`.
+fn Lower.start_loop(mut w: Lower) {
+    w.again = 1
+    w.labels = 2
+}
+
+fn Lower.loop_over(mut w: Lower, label: u32, body: ListId) -> ListId {
+    let all = w.ir.list(1)
+    let id = w.ir.node(Node { kind: LOOP, a: label, b: body.raw })
+    w.ir.set_item(all, 0, id)
+    all
+}
+
+/// Puts zeros where the body relies on them, as the last round has left something else there.
+fn Lower.with_zeros(mut w: Lower, body: ListId) -> ListId {
+    let zeros = w.zeros.len().to_u32()
+    if zeros == 0 { return body }
+    let count = w.ir.count(body)
+    let all = w.ir.list(zeros + count)
+    for i in 0..zeros {
+        let local = w.zeros[i]
+        let zero = w.zero(w.locals[local])
+        let id = w.ir.node(Node { kind: SET_LOCAL, a: local, b: zero.raw })
+        w.ir.set_item(all, i, id)
+    }
+    for i in 0..count { w.ir.set_item(all, zeros + i, w.ir.item(body, i)) }
+    all
+}
+
+priv fn Lower.zero(mut w: Lower, ty: Ty) -> NodeId {
+    match ty {
+        .V128 => {
+            let bits = w.quarters(Bits { low: 0, high: 0 })
+            w.ir.node(Node { kind: VECTOR + V128_CONST, a: bits.raw })
+        }
+        .ExnRef => w.ir.node(Node { kind: NO_EXCEPTION })
+        _ => w.ir.node(Node { kind: match ty.place() { 0 => I32, 1 => I64, 2 => F32, _ => F64 } })
+    }
 }
 
 // ---- operand stack ----
@@ -252,7 +335,7 @@ fn negate(mut ir: Arena, cond: NodeId) -> NodeId {
 
 // ---- control flow ----
 
-priv fn Lower.enter(mut w: Lower, kind: FrameKind, params: Span, results: Span, cond: Option<NodeId>) {
+fn Lower.enter(mut w: Lower, kind: FrameKind, params: Span, results: Span, cond: Option<NodeId>) {
     let base = w.stack.len().to_u32() - params.len
     w.frames.push(Frame { kind, label: w.labels, base, params, results, first_stmt: w.stmts.len().to_u32(), assigned: w.assigned.len(), cond })
     w.labels += 1
@@ -338,7 +421,7 @@ fn Lower.structure_jumps(mut w: Lower, mut frame: Frame) {
         } else {
             false
         }
-        if !exits || w.frames.len() + rest.to_u64() >= MAX_IF_DEPTH {
+        if !exits || w.depth.to_u64() + w.frames.len() + rest.to_u64() >= MAX_IF_DEPTH {
             if stmt.height > rest { rest = stmt.height }
             continue
         }
@@ -493,12 +576,18 @@ priv fn Lower.br_if(mut w: Lower, depth: u32) {
     w.if_stmt(cond, Body { list: yes, height: 0 }, no)
 }
 
-/// A call of `callee`, or through the table if there is an `index`.
 /// How an indirect call is made; see [[Module.way]].
 @derive(Copy)
-priv struct Indirect { way: u32, index: NodeId }
+pub struct Indirect { way: u32, index: NodeId }
 
-priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<Indirect>) fails { Unsupported } {
+fn Lower.indirect(mut w: Lower, m: Module, ty: u32, table: u32) -> Indirect {
+    let index = w.pop().id
+    if table == 0 && m.fixed { return Indirect { way: ty * 2, index } }
+    Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: index.raw, c: table }) }
+}
+
+/// A call of `callee`, or through a table. No handler here gets an exception of one that `is_last`, a tail call.
+fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<Indirect>, is_last: bool) fails { Unsupported } {
     let t = m.types[ty]
     if t.unsupported { fail Unsupported { why: .Signature } }
     let first = w.stack.len() - t.params.to_u64()
@@ -523,14 +612,14 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Opti
         }
         w.stmt(Node { kind: SET_SLOTS, a: slots.raw, b: call.raw }, 0)
     }
-    if !w.tries.is_empty() {
+    if !is_last && !w.tries.is_empty() {
         let throws = match indirect { .Some(by) => w.throws.way(by.way), .None => w.throws.func(callee) }
         if throws { w.catch_call() }
     }
     for ty in results { w.push_slot(w.stack.len().to_u32(), ty) }
 }
 
-priv fn Lower.set_local(mut w: Lower, local: u32) {
+fn Lower.set_local(mut w: Lower, local: u32) {
     let value = w.pop().id
     let mask = bit(local)
     for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }
@@ -582,13 +671,16 @@ priv enum Next {
     End
 }
 
-priv fn Lower.run(mut w: Lower, m: Module, mut r: Reader) -> ListId fails { Unsupported, Fault } {
+fn Lower.run(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
     while true {
         let next = w.instruction(m, mut r)?
         if next == .Instruction || next == .DeadCode && !w.leave_dead_code(m, mut r)? { continue }
-        return w.finish(next == .End)
+        if next == .End && w.frames[0].results.len > 0 {
+            let value = w.returned(w.frames[0].results.len)
+            w.stmt(Node { kind: RETURN, a: value.raw }, 0)
+        }
+        return
     }
-    w.finish(false)
 }
 
 @inline
@@ -613,13 +705,13 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
     } else {
         match op {
             0x20 => {
-                let local = r.u32()?
-                if w.unassigned[local] { w.reads_zeros = true }
+                let local = w.local(r.u32()?)
+                if w.unassigned[local] { w.read_unset(local) }
                 w.push(Node { kind: LOCAL, a: local }, w.locals[local], Deps { locals: bit(local) }, 0)
             }
-            0x21 => w.set_local(r.u32()?)
+            0x21 => w.set_local(w.local(r.u32()?))
             0x22 => {
-                let local = r.u32()?
+                let local = w.local(r.u32()?)
                 w.set_local(local)
                 w.push(Node { kind: LOCAL, a: local }, w.locals[local], Deps { locals: bit(local) }, 0)
             }
@@ -686,14 +778,22 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x10 => {
                 let callee = r.u32()?
-                w.call(m, m.funcs[callee], callee, .None)?
+                w.call(m, m.funcs[callee], callee, .None, false)?
             }
             0x11 => {
                 let ty = m.canonical[r.u32()?]
                 let table = r.u32()?
-                let by = Indirect { way: ty * 2, index: w.pop().id }
-                if table > 0 || !m.fixed { by = Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: by.index.raw, c: table }) } }
-                w.call(m, ty, 0, .Some(by))?
+                let by = w.indirect(m, ty, table)
+                w.call(m, ty, 0, .Some(by), false)?
+            }
+            0x12 => {
+                w.tail_call(m, r.bytes, r.u32()?)?
+                return .DeadCode
+            }
+            0x13 => {
+                let ty = m.canonical[r.u32()?]
+                w.indirect_tail_call(m, ty, r.u32()?)?
+                return .DeadCode
             }
             0x1a => {
                 // Only a dropped expression that may trap still has to run.
@@ -761,7 +861,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
     .Instruction
 }
 
-priv fn Lower.return_(mut w: Lower) {
+fn Lower.return_(mut w: Lower) {
     let count = w.frames[0].results.len
     let node = if count == 0 { Node { kind: RETURN_VOID } } else { Node { kind: RETURN, a: w.returned(count).raw } }
     w.stack.truncate(w.stack.len() - count.to_u64())
@@ -915,14 +1015,6 @@ priv fn Lower.quarters(mut w: Lower, bits: Bits) -> ListId {
     list
 }
 
-priv fn Lower.finish(mut w: Lower, falls: bool) -> ListId {
-    if falls && w.frames[0].results.len > 0 {
-        let value = w.returned(w.frames[0].results.len)
-        w.stmt(Node { kind: RETURN, a: value.raw }, 0)
-    }
-    w.take_stmts(0).list
-}
-
 // ---- reading what is not translated ----
 
 /// Alignment is only a hint, so just the offset is returned.
@@ -968,10 +1060,10 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             }
         }
         0x41 | 0x42 => { let _ = r.signed(64)? }
-        0x07 | 0x08 | 0x09 | 0x18 | 0x0c | 0x0d | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2 => { let _ = r.u32()? }
+        0x07 | 0x08 | 0x09 | 0x18 | 0x0c | 0x0d | 0x10 | 0x12 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2 => { let _ = r.u32()? }
         0xd0 => { if !r.heap_type(0xffff_ffff)?.is_known() { fail Unsupported { why: .ValueType } } }
         0x0e => { for _ in 0..r.u32()?.to_u64() + 1 { let _ = r.u32()? } }
-        0x11 => {
+        0x11 | 0x13 => {
             let _ = r.u32()?
             let _ = r.u32()?
         }
