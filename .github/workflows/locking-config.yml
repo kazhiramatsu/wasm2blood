@@ -1,0 +1,25 @@
+name: Exercise shared lock grouping in all forms of generated control flow
+on: [push]
+permissions:
+  contents: read
+jobs:
+  variants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - name: Shared x64 with the default control flow
+        run: |
+          git restore --source=HEAD~3 -- harness/blood/names.blood
+          ./harness.sh fuzz --mode shared --seed 1365 --count 512
+      - name: Restructuring and frequent collection
+        run: |
+          git restore --source=HEAD~2 -- harness/blood/names.blood
+          ./harness.sh fuzz --mode shared --again
+      - name: State machines with x64 SIMD
+        run: |
+          git restore --source=HEAD -- harness/blood/names.blood
+          ./harness.sh fuzz --mode shared --again
