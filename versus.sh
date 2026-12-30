@@ -6,7 +6,7 @@ python3 -I - harness/src/programs.rs <<'P'
 import sys
 p = sys.argv[1]; s = open(p).read()
 a = s.index("        std::thread::scope(|scope| -> Result<()> {"); b = s.index("    pub fn blood(&self)")
-s = s.replace('.arg("compile")', '.args(["compile", "--target-cpu", "neoverse-n1"])')
+s = s.replace('.arg("compile")', '.args(["compile", "--target-arch", "aarch64", "--target-os", "linux", "--target-cpu", "neoverse-n1"])')
 a = s.index("        std::thread::scope(|scope| -> Result<()> {"); b = s.index("    pub fn blood(&self)")
 open(p, "w").write(s[:a] + "        programs.build_wavm(tools)?;\n        programs.build_blood(tools)\n    }\n\n" + s[b:])
 P
