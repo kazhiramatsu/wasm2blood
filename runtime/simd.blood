@@ -201,6 +201,51 @@
   let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))
   x[0] == 0u64 && x[1] == 0u64
 }
+/// Turns every lane to the left by whole bytes: `x << n | x >> (bits - n)`.
+@inline(always) priv fn rotate_i16x8_8(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[1], x[0], x[3], x[2], x[5], x[4], x[7], x[6], x[9], x[8], x[11], x[10], x[13], x[12], x[15], x[14]])
+}
+@inline(always) priv fn rotate_i32x4_8(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[3], x[0], x[1], x[2], x[7], x[4], x[5], x[6], x[11], x[8], x[9], x[10], x[15], x[12], x[13], x[14]])
+}
+@inline(always) priv fn rotate_i32x4_16(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[2], x[3], x[0], x[1], x[6], x[7], x[4], x[5], x[10], x[11], x[8], x[9], x[14], x[15], x[12], x[13]])
+}
+@inline(always) priv fn rotate_i32x4_24(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[1], x[2], x[3], x[0], x[5], x[6], x[7], x[4], x[9], x[10], x[11], x[8], x[13], x[14], x[15], x[12]])
+}
+@inline(always) priv fn rotate_i64x2_8(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[7], x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[15], x[8], x[9], x[10], x[11], x[12], x[13], x[14]])
+}
+@inline(always) priv fn rotate_i64x2_16(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[6], x[7], x[0], x[1], x[2], x[3], x[4], x[5], x[14], x[15], x[8], x[9], x[10], x[11], x[12], x[13]])
+}
+@inline(always) priv fn rotate_i64x2_24(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[5], x[6], x[7], x[0], x[1], x[2], x[3], x[4], x[13], x[14], x[15], x[8], x[9], x[10], x[11], x[12]])
+}
+@inline(always) priv fn rotate_i64x2_32(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[4], x[5], x[6], x[7], x[0], x[1], x[2], x[3], x[12], x[13], x[14], x[15], x[8], x[9], x[10], x[11]])
+}
+@inline(always) priv fn rotate_i64x2_40(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[3], x[4], x[5], x[6], x[7], x[0], x[1], x[2], x[11], x[12], x[13], x[14], x[15], x[8], x[9], x[10]])
+}
+@inline(always) priv fn rotate_i64x2_48(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[2], x[3], x[4], x[5], x[6], x[7], x[0], x[1], x[10], x[11], x[12], x[13], x[14], x[15], x[8], x[9]])
+}
+@inline(always) priv fn rotate_i64x2_56(a: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  std.simd.u8x16.from_array([x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[0], x[9], x[10], x[11], x[12], x[13], x[14], x[15], x[8]])
+}
 /// For `x ^ (a != b)`. LLVM makes that `!(x ^ (a == b))`, where the result has to wait for `x` one step longer.
 @inline(always) priv fn not_equal(e: simd<u8, 16>) -> simd<u8, 16> { i8x16_eq(e, v128_const(0u64, 0u64)) }
 /// (a * b + 0x4000) >> 15, but at most 32767.

@@ -7,5 +7,5 @@
 -  x[0] == 0u64 && x[1] == 0u64
 +  x[0] == 0u64
  }
- /// For `x ^ (a != b)`. LLVM makes that `!(x ^ (a == b))`, where the result has to wait for `x` one step longer.
- @inline(always) priv fn not_equal(e: simd<u8, 16>) -> simd<u8, 16> { i8x16_eq(e, v128_const(0u64, 0u64)) }
+ /// Turns every lane to the left by whole bytes: `x << n | x >> (bits - n)`.
+ @inline(always) priv fn rotate_i16x8_8(a: simd<u8, 16>) -> simd<u8, 16> {

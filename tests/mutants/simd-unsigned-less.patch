@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -242,7 +242,7 @@
+@@ -287,7 +287,7 @@
  @inline(always) priv fn i16x8_eq(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { mask16(i16s(a) == i16s(b)) }
  @inline(always) priv fn i16x8_ne(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { mask16(i16s(a) != i16s(b)) }
  @inline(always) priv fn i16x8_lt_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { mask16(i16s(a) < i16s(b)) }

@@ -808,9 +808,29 @@ priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
 /// A call of a runtime function that does the work of two or three instructions.
 priv struct Combined { name: str, a: NodeId, b: Option<NodeId> }
 
+/// Two shifts that turn lanes by whole bytes. Moving the bytes is one short instruction instead of two or three.
+priv fn rotated(ir: Arena, n: Node) -> Option<Combined> {
+    let (x, y) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    let (left, right) = if x.kind < y.kind { (x, y) } else { (y, x) }
+    if left.kind < VECTOR || right.kind != left.kind + 2 { return .None }
+    let (bits, first) = match left.kind & 255 { SHL_I16X8 => (16u32, 0u32), SHL_I32X4 => (32u32, 1u32), SHL_I64X2 => (64u32, 4u32), _ => { return .None } }
+    let (value, same) = (ir.get(node_id(left.a)), ir.get(node_id(right.a)))
+    let (by, rest) = (ir.get(node_id(left.b)), ir.get(node_id(right.b)))
+    if value.kind != LOCAL || same.kind != LOCAL || value.a != same.a || by.kind != I32 || rest.kind != I32 { return .None }
+    if by.a == 0 || by.a >= bits || by.a % 8 != 0 || rest.a != bits - by.a { return .None }
+    .Some(Combined { name: ROTATIONS[first + by.a / 8 - 1], a: node_id(left.a), b: .None })
+}
+
+const ROTATIONS: [str; 11] = [
+    "rotate_i16x8_8("
+    "rotate_i32x4_8(", "rotate_i32x4_16(", "rotate_i32x4_24("
+    "rotate_i64x2_8(", "rotate_i64x2_16(", "rotate_i64x2_24(", "rotate_i64x2_32(", "rotate_i64x2_40(", "rotate_i64x2_48(", "rotate_i64x2_56("
+]
+
 /// Sums of products of bytes, for which ARM has an instruction.
 priv fn combined(ir: Arena, n: Node) -> Option<Combined> {
     let op = n.kind & 255
+    if op == V128_OR { return rotated(ir, n) }
     if op != DOT_I16X8 && op != PAIRWISE_I16X8_S && op != PAIRWISE_I16X8_U { return .None }
     let x = ir.get(node_id(n.a))
     if x.kind < VECTOR { return .None }

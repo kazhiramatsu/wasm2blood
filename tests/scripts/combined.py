@@ -104,6 +104,32 @@ for name, body, used in [
             answer = any(used(a, b)) if name == 'not_zero' else not any(used(a, b))
             test(name, [vector('i64x2', a), vector('i64x2', b)], f'(i32.const {int(answer)})')
 
+# Lanes turned to the left, by whole bytes and otherwise, and what is no rotation.
+def turned(name, body, shape, answer):
+    function(name, 'v128', body, '(param $a v128) (param $b v128)')
+    count = int(shape[-1]) if shape != 'i8x16' else 16
+    for _ in range(2):
+        a, b = ([pick.randrange(1 << 128 // count) for _ in range(count)] for _ in range(2))
+        test(name, [vector(shape, a), vector(shape, b)], vector(shape, [answer(x, y) for x, y in zip(a, b)]))
+
+
+for bits in (16, 32, 64):
+    shape = f'i{bits}x{128 // bits}'
+    def shift(how, v, by): return f'({shape}.{how} (local.get ${v}) (i32.const {by}))'
+    for by in [*range(8, bits, 8), 1, bits // 2 + 4]:
+        left, right = shift('shl', 'a', by), shift('shr_u', 'a', bits - by)
+        for order, body in (('', f'{left} {right}'), ('_turned', f'{right} {left}')):
+            turned(f'rotate_{shape}_{by}{order}', f'(v128.or {body})', shape, lambda x, y: x << by | x >> bits - by)
+    half = bits // 2
+    for name, right, answer in [
+        ('other', shift('shr_u', 'b', half), lambda x, y: x << half | y >> half),
+        ('signed', shift('shr_s', 'a', half), lambda x, y: x << half | signed(x, bits) >> half),
+        ('less', shift('shr_u', 'a', half - 1), lambda x, y: x << half | x >> half - 1),
+        ('far', shift('shr_u', 'a', half + bits), lambda x, y: x << half | x >> half),
+        ('same', shift('shl', 'a', half), lambda x, y: x << half),
+    ]:
+        turned(f'rotate_{shape}_{name}', f"(v128.or {shift('shl', 'a', half)} {right})", shape, answer)
+
 # `xor` with a comparison, on either side.
 for count in (16, 8, 4, 2):
     shape, bits = f'i{128 // count}x{count}', 128 // count
@@ -136,6 +162,22 @@ for p, s, t, n in [(0, 1, 3, 1), (0, 3, 1, 9), (900, -7, 2, 20), (21, 0, 0, 2)]:
             p, q = p + s, q + t
         t ^= 5
     test('walk', arguments, f'(i32.const {p * 1000 + q + memory[21]})')
+
+# A decoder: on by a constant and by what it has just read.
+function('advance', 'i32', """(local $p i32)
+    (loop
+      (local.set $p (i32.add (i32.add (local.get $k) (i32.add (local.get $p) (i32.const 3))) (i32.load8_u (local.get $p))))
+      (local.set $p (i32.add (i32.load8_u (local.get $p)) (i32.add (i32.add (local.get $p) (i32.const 5)) (local.get $k))))
+      (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (local.get $p)""", '(param $k i32) (param $n i32)')
+functions.append('  (data (i32.const 30000) "\\03\\80\\ff\\11\\07\\00\\2a\\63")')
+memory[30000:30008] = bytes([3, 128, 255, 17, 7, 0, 42, 99])
+for k, n in [(0, 1), (2, 9), (14994, 1), (14995, 1), (14997, 2)]:
+    p = 0
+    for _ in range(n):
+        p = k + p + 3 + memory[p]
+        p = memory[p] + p + 5 + k
+    test('advance', [f'(i32.const {k})', f'(i32.const {n})'], f'(i32.const {p})')
 
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
