@@ -14,10 +14,10 @@ const HOST_GLOBAL: u8 = 7
 
 /// `to` is the object type of a [[POINTER]].
 @derive(Copy)
-struct Field { ty: u8, to: u64, mutable: bool }
+struct Part { ty: u8, to: u64, mutable: bool }
 
 /// A type of structures, or of arrays, which have one field.
-struct ObjectShape { fields: Vec<Field>, is_array: bool, parent: Option<u64> }
+struct ObjectShape { fields: Vec<Part>, is_array: bool, parent: Option<u64> }
 
 /// Some types. Each may refer to itself and to those before it, and be a subtype of one of those.
 fn object_shapes(mut random: Random, types: u64) -> Vec<ObjectShape> {
@@ -30,11 +30,11 @@ fn object_shapes(mut random: Random, types: u64) -> Vec<ObjectShape> {
             let at = random.below(n)
             if all[at].is_array == is_array { parent = .Some(at) }
         }
-        let fields: Vec<Field> = if parent is .Some(p) { all[p].fields.clone() } else { [] }
+        let fields: Vec<Part> = if parent is .Some(p) { all[p].fields.clone() } else { [] }
         let more = if !is_array { random.below(4) } else if fields.is_empty() { 1u64 } else { 0u64 }
         for _ in 0..more {
             let ty = match random.below(10) { 0 | 1 | 2 => POINTER, 3 => ANYREF, 4 => EXTERNREF, 5 => I8, 6 => I16, _ => TYPES[random.below(types)] }
-            fields.push(Field { ty, to: if ty == POINTER { random.below(n + 1) } else { 0 }, mutable: is_array || random.below(4) > 0 })
+            fields.push(Part { ty, to: if ty == POINTER { random.below(n + 1) } else { 0 }, mutable: is_array || random.below(4) > 0 })
         }
         all.push(ObjectShape { fields, is_array, parent })
     }
@@ -279,7 +279,7 @@ priv fn Body.new_object(mut b: Body, k: u64, depth: u64) {
 }
 
 /// What a field may have.
-priv fn Body.field(mut b: Body, f: Field, depth: u64) {
+priv fn Body.field(mut b: Body, f: Part, depth: u64) {
     if f.ty == POINTER {
         b.object(f.to, depth)
     } else if f.ty == EXTERNREF {
