@@ -67,6 +67,15 @@ fn damaged_modules_are_errors() {
 }
 
 #[test]
+fn shared_globals_are_refused() {
+    let mut wasm = wat::parse_str("(module (global i32 (i32.const 5)))").unwrap();
+    assert!(run(&wasm, &options()).is_ok());
+    let flags = wasm.windows(3).position(|w| w == [0x7f, 0, 0x41]).unwrap() + 1;
+    wasm[flags] = 2;
+    assert_eq!(run(&wasm, &options()).err().unwrap().to_string(), "shared globals are not supported");
+}
+
+#[test]
 fn forward_jumps_become_ifs() {
     let code = code(
         r#"(module (func (export "f") (param i32) (result i32)

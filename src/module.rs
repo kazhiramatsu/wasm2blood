@@ -148,6 +148,9 @@ impl<'a> Module<'a> {
                 Payload::GlobalSection(section) => {
                     for global in section {
                         let global = global?;
+                        if global.ty.shared {
+                            return Err(Error::new("shared globals are not supported"));
+                        }
                         let ty = value_type(global.ty.content_type).ok_or_else(|| Error::new("global of an unsupported type"))?;
                         let init = m.constant(&global.init_expr)?;
                         m.globals.push(Global { ty, init });

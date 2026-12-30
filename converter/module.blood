@@ -275,7 +275,8 @@ fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let ty = r.value_type(m.types.len())?
         let mutable = r.byte()?
-        if mutable > 1 { fail Fault.Type }
+        if mutable > 3 { fail Fault.Type }
+        if mutable > 1 { fail Error { message: "shared globals are not supported" } }
         if !ty.is_number() { fail Error { message: "global of an unsupported type" } }
         let init = m.constant(mut r, ty)?
         m.globals.push(Global { ty, mutable: mutable == 1, init })
