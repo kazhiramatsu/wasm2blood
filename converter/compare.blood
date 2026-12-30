@@ -183,7 +183,18 @@ fn Emit.compare_lanes(mut e: Emit, ir: Arena, n: Node) -> bool {
     let (a, b) = (constant_lanes(ir, ir.get(node_id(n.a)), wide), constant_lanes(ir, ir.get(node_id(n.b)), wide))
     let left = a is .Some(_)
     let .Some(lanes) = (if left { a } else { b }) else { return false }
-    let .Some(limit) = neighbors(lanes, wide, looks_above(index, left), false) else { return false }
+    // A strict comparison beyond infinity is always false, just as with NaN.
+    // An inclusive one still accepts infinity itself. In that case keep the
+    // comparison and hide the constant so LLVM cannot fold any of the lanes.
+    let .Some(limit) = neighbors(lanes, wide, looks_above(index, left), index < 4) else {
+        e.put(VECTOR_NAMES[op])
+        e.put("(")
+        if !left { e.value(ir, node_id(n.a)); e.put(", ") }
+        e.put("v128_const(std.u64.black_box(${lanes.low}u64), std.u64.black_box(${lanes.high}u64))")
+        if left { e.put(", "); e.value(ir, node_id(n.b)) }
+        e.put(")")
+        return true
+    }
     e.put(VECTOR_NAMES[first + swapped(index)])
     e.put("(")
     if left { e.constant_vector(limit) } else { e.value(ir, node_id(n.a)) }
