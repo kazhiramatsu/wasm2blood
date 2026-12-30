@@ -1,0 +1,40 @@
+name: Measure independent full-vector zero tests while preserving both output hashes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Account for the cost of each SIMD loop on the same processor
+        run: |
+          for variant in before or word byte; do
+            case "$variant" in
+              before) rev=HEAD~4 ;;
+              or) rev=HEAD~3 ;;
+              word) rev=HEAD~2 ;;
+              byte) rev=HEAD ;;
+            esac
+            git restore --source="$rev" -- converter/runtime.blood runtime/simd.blood
+            ./harness.sh build-loop "$variant"
+            ./harness.sh build-masks "$variant"
+          done
+          ./harness.sh compare-loop mandelbrot
+          ./harness.sh compare-loop masks
+      - uses: actions/upload-artifact@v7
+        with:
+          name: code-${{ matrix.profile }}
+          path: target/harness/tests/loop_*/*.asm
