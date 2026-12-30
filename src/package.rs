@@ -165,6 +165,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         out.push_str("@inline(always) ");
         signature(out, ("ci", Some(canonical)), "m", ", index: i32", ty);
         writeln!(out, " xci{canonical}(mut m[0..LEN], mut g, index{}) }}", arguments(ty)).unwrap();
+        out.push_str(if plan.outlined_tables[canonical as usize] { "@inline(never) " } else { "" });
         signature(out, ("xci", Some(canonical)), "m", ", index: i32", ty);
         out.push_str("\n  match index {\n");
         let arguments = arguments(ty);

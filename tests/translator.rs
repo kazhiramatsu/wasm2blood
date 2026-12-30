@@ -225,3 +225,31 @@ fn a_sign_does_not_become_part_of_a_number() {
     let code = code(r#"(module (func (export "f") (result f64) (f64.neg (f64.convert_i64_u (i64.const 5)))))"#);
     assert!(code.contains("(-(5i64.to_u64().to_f64()))"), "{code}");
 }
+
+/// Blood does not inline small functions into other units if they call each other in a circle, not even wrappers.
+#[test]
+fn circles_of_small_functions_are_broken() {
+    let direct = code(
+        r#"(module
+          (func $a (export "a") (param i32) (if (local.get 0) (then (call $b (local.get 0)))))
+          (func $b (param i32) (call $a (i32.sub (local.get 0) (i32.const 1)))))"#,
+    );
+    assert_eq!(direct.matches("@inline(never)").count(), 1, "{direct}");
+
+    // `$c` may call itself through the table. `$d` is only called.
+    let wasm = wat::parse_str(
+        r#"(module
+          (type $one (func (param i32)))
+          (type $two (func (param i32 i32)))
+          (table 2 2 funcref)
+          (elem (i32.const 0) $c $d)
+          (func $c (export "c") (type $one)
+            (if (local.get 0) (then (call_indirect (type $one) (i32.const 1) (i32.const 0))))
+            (call_indirect (type $two) (local.get 0) (local.get 0) (i32.const 1)))
+          (func $d (type $two)))"#,
+    )
+    .unwrap();
+    let files = run(&wasm, &options()).unwrap().1;
+    let lib = &files["lib.blood"];
+    assert!(lib.contains("@inline(never) priv fn xci0(") && lib.contains("\npriv fn xci1("), "{lib}");
+}

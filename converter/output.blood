@@ -32,6 +32,8 @@ pub struct Plan {
     live: Live
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
+    /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
+    outlined_tables: Vec<bool>
     strict: bool
     state_machines: bool
     restructure: bool
@@ -197,6 +199,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(" xci$canonical(mut m[0..LEN], mut g, index")
         write_arguments(mut out, t)
         out.push_str(") }\n")
+        if canonical < p.outlined_tables.len() && p.outlined_tables[canonical] { out.push_str("@inline(never) ") }
         write_signature(mut out, p.module, "xci", .Some(canonical), "m", ", index: i32", t)
         out.push_str("\n  match index {\n")
         for e in p.module.table {

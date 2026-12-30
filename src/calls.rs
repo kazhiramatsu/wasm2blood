@@ -45,9 +45,10 @@ impl Calls {
         &self.callees[range.start as usize..range.end as usize]
     }
 
-    /// Forgets what a function calls directly.
+    /// Forgets what a function calls.
     pub fn cut(&mut self, func: u32) {
         self.direct[func as usize] = 0..0;
+        self.indirect[func as usize] = 0..0;
     }
 
     pub fn reachable(&self, roots: impl IntoIterator<Item = u32>) -> Vec<bool> {
@@ -83,6 +84,42 @@ impl Calls {
             }
         }
         types.sort_unstable();
+        (seen, types)
+    }
+}
+
+impl Calls {
+    /// Live functions, and canonical types of indirect calls, that may come to one of `targets`.
+    pub fn leading_to(&self, module: &Module, live: &[bool], targets: Vec<u32>) -> (Vec<bool>, Vec<bool>) {
+        // Types are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what the table has of it.
+        let count = module.funcs.len();
+        let edges = |f: &mut dyn FnMut(usize, u32)| {
+            for func in (0..count).filter(|&func| live[func]) {
+                self.callees(func as u32).iter().for_each(|&to| f(to as usize, func as u32));
+                let indirect = &self.indirect[func];
+                self.types[indirect.start as usize..indirect.end as usize].iter().for_each(|&ty| f(count + ty as usize, func as u32));
+            }
+            for &(_, func) in module.table.iter().filter(|e| live[e.1 as usize]) {
+                f(func as usize, count as u32 + module.funcs[func as usize]);
+            }
+        };
+        let mut ends = vec![0; count + module.types.len() + 1];
+        edges(&mut |to, _| ends[to + 1] += 1);
+        (1..ends.len()).for_each(|i| ends[i] += ends[i - 1]);
+        let mut callers = vec![0; ends[ends.len() - 1]];
+        let mut next = ends.clone();
+        edges(&mut |to, from| {
+            callers[next[to]] = from;
+            next[to] += 1;
+        });
+        let mut seen = vec![false; ends.len() - 1];
+        let mut queue = targets;
+        while let Some(at) = queue.pop() {
+            if !std::mem::replace(&mut seen[at as usize], true) {
+                queue.extend(&callers[ends[at as usize]..ends[at as usize + 1]]);
+            }
+        }
+        let types = seen.split_off(count);
         (seen, types)
     }
 }
@@ -129,6 +166,17 @@ impl Calls {
             }
         }
         chosen
+    }
+}
+
+impl Calls {
+    /// The canonical types whose dispatchers are to be kept out of line for the same reason: those from which small
+    /// functions alone lead to another call through the table, which might be one of the same type.
+    pub fn break_table_circles(&self, module: &Module, live: &[bool]) -> Vec<bool> {
+        let small: Vec<bool> =
+            (0..live.len()).map(|i| live[i] && i.checked_sub(module.imports.len()).is_some_and(|i| module.bodies[i].len() <= SMALL)).collect();
+        let targets = (0..small.len()).filter(|&i| small[i] && !self.indirect[i].is_empty()).map(|i| i as u32).collect();
+        self.leading_to(module, &small, targets).1
     }
 }
 

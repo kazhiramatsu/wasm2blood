@@ -92,6 +92,50 @@ fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
     Live { funcs: seen, indirect: types }
 }
 
+/// Live functions, and canonical types of indirect calls, that may come to one of `targets`. The calls of the functions in
+/// `cut` do not count.
+fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets: Vec<u32>) -> Reached {
+    if targets.is_empty() { return Reached { funcs: [], types: [] } }
+    // Types are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what the table has of it.
+    let count = m.funcs.len().to_u32()
+    let edges: Vec<Caller> = []
+    for func in m.imported()..count {
+        let start = g.start(func)
+        if !live[func] || start == 0 || cut.contains(func) { continue }
+        let direct = g.at(start)
+        for i in 0..direct { edges.push(Caller { to: g.at(start + 2 + i), from: func }) }
+        for i in 0..g.at(start + 1) { edges.push(Caller { to: count + g.at(start + 2 + direct + i), from: func }) }
+    }
+    for e in m.table { if live[e.func] { edges.push(Caller { to: e.func, from: count + m.funcs[e.func] }) } }
+
+    // The callers of each, in one list.
+    let nodes = m.funcs.len() + m.types.len()
+    let ends: Vec<u32> = Vec.filled(nodes + 1, 0)
+    for e in edges { ends[e.to + 1] += 1 }
+    for i in 1..nodes + 1 { ends[i] += ends[i - 1] }
+    let next = ends.clone()
+    let callers: Vec<u32> = Vec.filled(edges.len(), 0)
+    for e in edges {
+        callers[next[e.to]] = e.from
+        next[e.to] += 1
+    }
+    let seen: Vec<bool> = Vec.filled(nodes, false)
+    let queue = move targets
+    while !queue.is_empty() {
+        let at = take_last(mut queue)
+        if seen[at] { continue }
+        seen[at] = true
+        for i in ends[at]..ends[at + 1] { queue.push(callers[i]) }
+    }
+    Reached { funcs: seen[..count].to_vec(), types: seen[count..].to_vec() }
+}
+
+/// Functions, and canonical types of indirect calls. Both lists are empty if there are none.
+pub struct Reached { funcs: Vec<bool>, types: Vec<bool> }
+
+@derive(Copy)
+priv struct Caller { to: u32, from: u32 }
+
 /// Longer functions than this, in bytes, are none that Blood copies into another compilation unit.
 const SMALL: u32 = 1024
 
@@ -143,6 +187,19 @@ fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<boo
         }
     }
     chosen
+}
+
+/// The canonical types whose dispatchers are to be kept out of line for the same reason: those from which small functions
+/// alone lead to another call through the table, which might be one of the same type.
+fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bool> {
+    let small: Vec<bool> = Vec.filled(m.funcs.len(), false)
+    let targets: Vec<u32> = []
+    for func in m.imported()..m.funcs.len().to_u32() {
+        small[func] = is_small(m, live, cut, func)
+        let start = g.start(func)
+        if small[func] && start != 0 && g.at(start + 1) != 0 { targets.push(func) }
+    }
+    leading_to(g, m, small, cut, move targets).types
 }
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.

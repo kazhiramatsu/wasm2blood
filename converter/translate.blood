@@ -136,10 +136,11 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
+    let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, strict: options.strict
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
