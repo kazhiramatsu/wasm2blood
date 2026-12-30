@@ -6,10 +6,12 @@ python3 -I - harness/src/programs.rs <<'P'
 import sys
 p = sys.argv[1]; s = open(p).read()
 a = s.index("        std::thread::scope(|scope| -> Result<()> {"); b = s.index("    pub fn blood(&self)")
+s = s.replace('.arg("compile")', '.args(["compile", "--target-cpu", "neoverse-n1"])')
+a = s.index("        std::thread::scope(|scope| -> Result<()> {"); b = s.index("    pub fn blood(&self)")
 open(p, "w").write(s[:a] + "        programs.build_wavm(tools)?;\n        programs.build_blood(tools)\n    }\n\n" + s[b:])
 P
 export RUSTFLAGS=-Awarnings
-(cargo build --release && cargo harness converter && cargo harness build-programs) > build.log 2>&1 || { tail -30 build.log; exit 1; }
+(cargo build --release && cargo harness converter && cargo harness build-programs) > build.log 2>&1 || { tail -30 build.log; .tools/wavm/bin/wavm compile --help; exit 1; }
 wait
 cd target/harness; T=$RUNNER_TEMP
 objdump -d --no-show-raw-insn blood/app/bench > $T/blood.dis &
