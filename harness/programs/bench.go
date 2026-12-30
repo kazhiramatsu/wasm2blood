@@ -6,12 +6,16 @@ import (
 	"bench/hash_crc32"
 	"bench/hash_md5"
 	"bench/hash_sha256"
+	"bench/simd"
+	"bench/simd_ops"
 	"bench/sqlite"
 	"bench/zstd"
 	"encoding/binary"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -143,8 +147,33 @@ func sql(reps int) (int64, uint64) {
 	return best, h
 }
 
+// method finds what a module exports as `name`: mul_i64 is MulI64 in Go.
+func method[F any](m any, name string) F {
+	goName := ""
+	for _, word := range strings.Split(name, "_") {
+		goName += strings.ToUpper(word[:1]) + word[1:]
+	}
+	return reflect.ValueOf(m).MethodByName(goName).Interface().(F)
+}
+
+// loops runs those in simd_ops.c, each with its time and what it left.
+func loops(reps int, names []string) {
+	m := simd_ops.New()
+	p := m.Output()
+	for _, name := range names {
+		run := method[func(int32)](m, name)
+		run(0)
+		best := timed(reps, func() { run(1000) })
+		fmt.Println(name, best, fnv(m.Memory()[p:p+8192]))
+	}
+}
+
 func main() {
 	reps := must(strconv.Atoi(os.Args[2]))
+	if os.Args[1] == "loops" {
+		loops(reps, os.Args[3:])
+		return
+	}
 	var best int64
 	var check uint64
 	switch os.Args[1] {
@@ -175,6 +204,13 @@ func main() {
 		best, check = json("data/large.json", 1, true, reps)
 	case "json_small":
 		best, check = json("data/small.json", 20000, false, reps)
+	default:
+		m := simd.New()
+		m.Initialize()
+		m.Prepare()
+		best = timed(reps, method[func()](m, os.Args[1]))
+		p := m.Output()
+		check = fnv(m.Memory()[p : p+1<<18])
 	}
 	fmt.Println(best, check, 0)
 }

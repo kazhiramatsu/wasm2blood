@@ -60,6 +60,10 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
         for workload in WORKLOADS {
             for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
         }
+        for workload in SIMD {
+            for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
+        }
+        for engine in t.engines("sqlite")? { run_loops(engine, mut answers, mut r)? }
         for variant in VARIANTS {
             t.run_workload(Engine { name: "blood", program: t.bench("blood/app/bench") }, variant, mut answers, mut r)?
         }
@@ -94,6 +98,22 @@ priv fn Tools.run_workload(t: Tools, e: Engine, workload: str, mut answers: Map<
     r.least("$key.ms", result.ns / 1e6)
     r.least("$key.peak_mb", many.peak_mb)
     if many.minstr is .Some(m) && once.minstr is .Some(o) { r.least("$key.minstr", (m - o) / (REPEAT - 1).to_f64()) }
+}
+
+/// The same for the loops, which are quick and so share one process.
+priv fn run_loops(e: Engine, mut answers: Map<str, str>, mut r: Results) needs { Machine } fails { Failure } {
+    let lines = output(e.program.clone().with(["loops", "$REPEAT"]).with(LOOPS.to_vec()))?.lines()
+    if lines.len() != LOOPS.len() { fail Failure { message: "${e.name}: ${lines.len()} loops" } }
+    for line in lines {
+        let words = line.split(" ")
+        let name = words[0].clone()
+        let expected = answers.lookup(name) ?? words[2].clone()
+        answers.insert(name.clone(), expected.clone())
+        let wrong = expected != words[2]
+        r.add("mismatches", if wrong { 1.0 } else { 0.0 })
+        if wrong { warn("MISMATCH ${e.name} loop $name: ${words[2]}, expected $expected") }
+        r.least("loop.${e.name}.$name.ms", number(words[1])? / 1e6)
+    }
 }
 
 priv fn Tools.heaps(t: Tools, mut r: Results) needs { Machine } fails { Failure } {

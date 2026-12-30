@@ -18,13 +18,15 @@ priv fn packages() -> Vec<Package> {
         Package { name: "zstd_strict", module: "zstd", options: ["--strict"] }
         Package { name: "sqlite", module: "sqlite", options: [] }
         Package { name: "cjson_strict", module: "cjson", options: ["--strict"] }
+        Package { name: "simd", module: "simd", options: [] }
+        Package { name: "simd_ops", module: "simd_ops", options: [] }
         Package { name: "heap_stress", module: "heap_stress", options: [] }
         Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
     ]
 }
 
 /// The modules that every engine runs.
-const MODULES: [str; 7] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite"]
+const MODULES: [str; 9] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite", "simd", "simd_ops"]
 
 /// wasm2go's two kinds of output. By default it runs the Go compiler while converting and ships what that produced as
 /// assembly; `-pure` leaves Go source.
@@ -52,9 +54,15 @@ fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fa
     }
     // Of SQLite, only the module is at hand, not the source it was made from.
     if workload != "sqlite" {
-        all.push(Engine { name: "native", program: t.bench("native/${if workload == "json_small" { "json" } else { workload }}") })
+        all.push(Engine { name: "native", program: t.bench("native/${native_program(workload)}") })
     }
     all
+}
+
+/// The native program for a workload.
+priv fn native_program(workload: str) -> str {
+    for name in SIMD { if name == workload { return "simd" } }
+    if workload == "json_small" { "json" } else { workload.clone() }
 }
 
 fn Tools.build_programs(t: Tools) needs { Machine } fails { Failure } {
@@ -134,7 +142,13 @@ priv fn bench_source(template: str) -> str {
         kind = ""
         block = ""
     }
-    out.replace("  // DISPATCH\n", calls)
+    let (programs, dispatch, loops) = ("", "", "")
+    for name in SIMD {
+        programs.push("    if name == \"$name\" { simd.$name(mut i) }\n")
+        dispatch.push("  if name == \"$name\" { run_simd(name, reps)? }\n")
+    }
+    for name in LOOPS { loops.push("  if name == \"$name\" { simd_ops.$name(mut i, rounds) }\n") }
+    out.replace("  // DISPATCH\n", calls).replace("    // SIMD\n", programs).replace("  // PROGRAMS\n", dispatch).replace("  // LOOPS\n", loops)
 }
 
 priv fn Tools.build_go(t: Tools) needs { Machine } fails { Failure } {
@@ -192,6 +206,9 @@ fn Tools.build_native(t: Tools) needs { Machine } fails { Failure } {
         ]))?
     }
     run(program("clang", ["-O3", "-w", "-I", "$sources", "$source", "-o", "$dir/json", "$sources/cJSON.c", "$sources/cjson_app.c"]))?
+    // With the sums and products as they are written, so that the answers are the same.
+    run(program("clang", ["-O3", "-ffp-contract=off", "-DNDEBUG", "-c", "$sources/simd.c", "-o", "$dir/simd.o"]))?
+    run(program("clang++", ["-O3", "-DNDEBUG", "$dir/simd.o", "$sources/meshoptimizer/vertexcodec.cpp", "-o", "$dir/simd"]))?
     let zstd = "${t.fetched("zstd")?}/lib"
     let files: Vec<str> = []
     for part in ["common", "compress", "decompress"] {
