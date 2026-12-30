@@ -168,6 +168,8 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
 priv fn has_vector(m: Module) -> bool {
     for global in m.globals { if global.ty == .V128 { return true } }
     for tag in 0..m.tags.len().to_u32() { for ty in m.tag_values(tag).of(m.values) { if ty == .V128 { return true } } }
+    // Objects that begin with zeros need no instruction for vectors.
+    for field in m.fields { if field.ty == .V128 { return true } }
     false
 }
 
