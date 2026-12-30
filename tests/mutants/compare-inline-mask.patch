@@ -1,0 +1,10 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -181,6 +181,7 @@
+     if op < first + 2 || op >= first + 6 { return false }
+     let index = op - first
+     let (a, b) = (constant_lanes(ir, ir.get(node_id(n.a)), wide), constant_lanes(ir, ir.get(node_id(n.b)), wide))
++    if a.is_none() && b.is_none() { return false }
+     let left = a is .Some(_)
+     // A strict comparison beyond infinity is always false, just as with NaN.
+     // An inclusive one still accepts infinity itself and has no such rewrite.
