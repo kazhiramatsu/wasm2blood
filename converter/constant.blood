@@ -13,8 +13,8 @@ pub enum Init {
     Code(Span)
 }
 
-@derive(Copy)
-pub enum Item { Memory, Table(u32), Global(u32) }
+@derive(Copy, Eq)
+pub enum Item { Memory(u32), Table(u32), Global(u32) }
 
 /// An import that is no function. `item` holds its number among those of its kind.
 @derive(Copy)
@@ -135,29 +135,28 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
 // ---- output ----
 
 /// The function in `imports.blood` for an import that is none itself.
-priv fn Module.host_name(m: Module, names: Vec<str>, table: Option<u64>) -> str {
-    for i in 0..m.hosts.len() {
-        let found = match (m.hosts[i].item, table) {
-            (.Memory, .None) => true
-            (.Table(index), .Some(t)) => index.to_u64() == t
-            _ => false
-        }
-        if found { return names[m.imports.len() + i].clone() }
-    }
+priv fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
+    for i in 0..m.hosts.len() { if m.hosts[i].item == item { return names[m.imports.len() + i].clone() } }
     ""
 }
+
+/// The number of something in names. The first memory has none.
+fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 
 /// The start of `new`: everything that the values in `G` depend on.
 fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
     if m.hosts.is_empty() { return }
-    if m.host_memory {
-        out.push_str("  let (pages, most): (i32, i32) = ${m.host_name(names, .None)}()\n  assert pages >= ${m.pages}i32 && pages <= most && most <= ${m.max_pages ?? 65536}i32\n")
-        if m.data_end > m.pages << 16 { out.push_str("  assert pages.to_u32().to_u64() << 16u64 >= ${m.data_end}u64\n") }
+    for i in 0..m.memories.len() {
+        let memory = m.memories[i]
+        if !memory.host { continue }
+        let (pages, most) = ("pages${numbered(i)}", "most_pages${numbered(i)}")
+        out.push_str("  let ($pages, $most): (i32, i32) = ${m.host_name(names, .Memory(i.to_u32()))}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
+        if memory.data_end > memory.pages << 16 { out.push_str("  assert $pages.to_u32().to_u64() << 16u64 >= ${memory.data_end}u64\n") }
     }
     for i in 0..m.tables.len() {
         let table = m.tables[i]
         if !table.host { continue }
-        out.push_str("  let (n$i, most$i): (i32, i32) = ${m.host_name(names, .Some(i))}()\n  assert n$i >= ${table.size.to_u32().to_i32()}i32 && n$i <= most$i && most$i <= ${table.max}i32\n")
+        out.push_str("  let (n$i, most$i): (i32, i32) = ${m.host_name(names, .Table(i.to_u32()))}()\n  assert n$i >= ${table.size.to_u32().to_i32()}i32 && n$i <= most$i && most$i <= ${table.max}i32\n")
         let end: u64 = 0
         for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
         if end > table.size { out.push_str("  assert n$i.to_u64() >= ${end}u64\n") }
@@ -177,9 +176,9 @@ fn write_host_imports(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
         let name = names[m.imports.len() + i].clone()
         if !seen.insert(name.clone()) { continue }
         match m.hosts[i].item {
-            .Memory => {
-                let max = m.max_pages ?? 65536
-                out.push_str("\n/// How many pages of 64 KiB the memory has at the start, at least ${m.pages}, and how many it may get, at most $max.\npriv fn $name() -> (i32, i32) { (${m.pages}i32, ${max}i32) }\n")
+            .Memory(index) => {
+                let memory = m.memories[index]
+                out.push_str("\n/// How many pages of 64 KiB the memory has at the start, at least ${memory.pages}, and how many it may get, at most ${memory.max}.\npriv fn $name() -> (i32, i32) { (${memory.pages}i32, ${memory.max}i32) }\n")
             }
             .Table(index) => {
                 let table = m.tables[index]

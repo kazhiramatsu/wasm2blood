@@ -332,6 +332,35 @@ test "constant offsets reach the right bytes" {
     }
 }
 
+test "each memory is on its own" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("memories")?
+        let _ = t.assemble("$dir/memories", r#"(module (memory 1) (memory 200 300) (memory $c 2)
+            (data (memory 1) (i32.const 12000100) "far") (func (export "distant") (param i32) (result i32) (i32.load 1 offset=12000000 (local.get 0)))
+            (func (export "move") (param i32 i32 i32) (memory.copy $c 1 (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "more") (result i32) (memory.grow 1 (i32.const 100))) (func (export "bytes_1") (result i32) (i32.const 9)))"#)?
+        let body = r#"
+  let i: memories.Instance = memories.new()
+  memories.write_bytes(mut i, 5i32, b"zero")
+  memories.write_bytes_1(mut i, 5i32, b"one")
+  memories.write_bytes_2(mut i, 5i32, b"two")
+  memories.move_(mut i, 131069i32, 5i32, 3i32)
+  std.sys.Stdio.write_out("${memories.bytes(i, 5i32, 3i32)[0]} ${memories.bytes_1(i, 5i32, 3i32)[0]} ${memories.read_bytes_2(i, 5i32, 3i32)[0]} ${memories.bytes_2(i, 131069i32, 3i32)[2]}\n")?
+  std.sys.Stdio.write_out("${memories.distant(mut i, 100i32)} ${memories.more(mut i)} ${memories.memory_pages(i)} ${memories.memory_pages_1(i)} ${memories.memory_pages_2(i)}\n")?
+  std.sys.Stdio.write_out("${memories.bytes_1_(mut i)}\n")?
+  // Past 4 GiB, which must not wrap around.
+  std.sys.Stdio.write_out("${memories.distant(mut i, -16i32)}\n")?
+"#
+        let done = finish(program(t.build_app(dir, library("memories"), "", body, "")?, []))?
+        assert done.out == "122 111 116 101\n${0x0072_6166u32} 200 1 300 2\n9\n" && !done.ok
+        // A host function of WASI would look at the wrong one.
+        let wasi = t.assemble("$dir/wasi", r#"(module (import "wasi_snapshot_preview1" "random_get" (func (param i32 i32) (result i32))) (memory 1) (memory (export "memory") 1))"#)?
+        let refused = t.translate(wasi, [])?
+        assert !refused.ok && refused.err.contains("not the first")
+    }
+}
+
 test "WASI goes through the service" {
     provide { Machine } {
         let t = tools()

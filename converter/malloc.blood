@@ -101,6 +101,7 @@ const STATELESS: [str; 6] = ["memcpy", "memmove", "memset", "abort", "__wasi_pro
 
 /// The family if every member is known and nothing else touches the original allocator; otherwise the reason.
 fn find_malloc(m: Module, wasm: [u8], g: Calls, given: Option<Family>) -> Family fails { Error } {
+    if m.memories.len() > 1 { fail Error { message: "the module has several memories" } }
     let family = match given {
         .Some(f) => f.clone()
         .None => malloc_by_name(m, wasm)?

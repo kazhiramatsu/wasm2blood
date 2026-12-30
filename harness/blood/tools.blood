@@ -11,7 +11,7 @@ const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
 const SPEC3: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
 /// The official tests for WASI, on their branch prod/testsuite-base.
 const WASI_TESTS: str = "de056c60895ff589996da758c91200cda41feebe"
-const RECENT: [str; 4] = ["relaxed-simd", "exceptions", "return_call.wast", "return_call_indirect.wast"]
+const RECENT: [str; 5] = ["relaxed-simd", "exceptions", "multi-memory", "return_call.wast", "return_call_indirect.wast"]
 
 /// The runtimes that have a program of their own in `programs/`, next to WAVM.
 const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]

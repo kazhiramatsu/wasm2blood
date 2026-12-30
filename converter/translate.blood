@@ -366,6 +366,7 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     invalid(m, wasm, found)?
     if m.bodies.is_empty() { calls.no_tables(m.tables.len()) }
     m.settle_tables(calls)?
+    m.check_wasi(wasm)?
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
     let plan = make_plan(move m, wasm, calls, options, move choice)

@@ -354,14 +354,14 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         return
     }
     if n.kind >= 0x28 && n.kind <= 0x3e {
-        e.uses_memory = true
+        if ir.memory_of(node_id(n.b)) == 0 { e.uses_memory = true }
         e.scan(ir, node_id(n.b))
         if n.kind >= 0x36 { e.scan(ir, node_id(n.c)) }
         return
     }
     if n.kind >= VECTOR {
         let s = shape_at(n.kind)
-        if s.form is .Load | .Store | .LoadLane | .StoreLane { e.uses_memory = true }
+        if s.form is .Load | .Store | .LoadLane | .StoreLane && ir.memory_of(node_id(n.b)) == 0 { e.uses_memory = true }
         if n.kind & 255 == I64X2_MUL { e.multiplies = true }
         if is_small_lane(n) { e.takes_lanes = true }
         let operands = s.operands()
@@ -388,16 +388,16 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         }
         TUPLE => e.scan_list(ir, list_id(n.a))
         THROW => e.scan_list(ir, list_id(n.b))
-        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
-            if n.kind != SELECT { e.uses_memory = true }
+            if n.kind != SELECT && (ir.memory_of(node_id(n.a)) == 0 || n.kind == MEM_COPY && ir.memory_of(node_id(n.b)) == 0) { e.uses_memory = true }
             e.scan(ir, node_id(n.a))
             e.scan(ir, node_id(n.b))
             e.scan(ir, node_id(n.c))
         }
         MEM_INIT => {
-            e.uses_memory = true
+            if ir.memory_of(ir.item(list_id(n.a), 0)) == 0 { e.uses_memory = true }
             e.scan_list(ir, list_id(n.a))
         }
         TABLE_INIT | TABLE_COPY | TABLE_FILL | TABLE_GROW => e.scan_list(ir, list_id(n.a))
@@ -723,9 +723,9 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.arithmetic(ir, id, n)
     } else if op >= 0x28 && op <= 0x35 {
         e.put(LOADS[op - 0x28])
-        e.put(if e.strict { "_in(m, " } else { "(m, " })
+        e.put(if e.strict { "_in(" } else { "(" })
         e.address(ir, node_id(n.b), n.a)
-        e.put(if e.strict { ", g.pages)" } else { ")" })
+        e.end_access(ir, node_id(n.b))
     } else if op >= VECTOR {
         e.vector(ir, n)
     } else {
@@ -771,7 +771,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
             if n.b == 1 { e.put(".clone()") }
         }
-        MEM_SIZE => e.put("g.pages")
+        MEM_SIZE => e.pages(n.a)
+        IN_MEMORY => e.value(ir, node_id(n.a))
         TUPLE => {
             let values = list_id(n.a)
             e.put("(")
@@ -782,7 +783,15 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(")")
         }
         MEM_GROW => {
-            e.put("grow(mut g, ")
+            if n.b == 0 {
+                e.put("grow(mut g, ")
+            } else {
+                e.put("grow_other(mut ")
+                e.pages(n.b)
+                e.put(", g.max_pages")
+                e.number(n.b)
+                e.put(", ")
+            }
             e.value(ir, node_id(n.a))
             e.put(")")
         }
@@ -923,7 +932,6 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     if accesses {
         e.put(if e.strict { "_in(" } else { "(" })
         if s.form is .Store | .StoreLane { e.put("mut ") }
-        e.put("m, ")
         e.address(ir, node_id(n.b), n.a)
         if s.count > 1 {
             e.put(", ")
@@ -955,7 +963,10 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.put(", ")
         e.number(n.kind >> 16)
     }
-    if accesses && e.strict { e.put(", g.pages") }
+    if accesses && e.strict {
+        e.put(", ")
+        e.pages(ir.memory_of(node_id(n.b)))
+    }
     e.put(if quiet != 0 { "))" } else { ")" })
 }
 
@@ -1158,7 +1169,10 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
     e.put(")")
 }
 
+/// The memory, the address and the offset of an access.
 fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+    e.memory(ir.memory_of(address))
+    e.put(", ")
     // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
     let far = offset >> 23 != 0 && !e.strict
     if far { e.put("far(") }
@@ -1166,6 +1180,27 @@ fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
     e.put(", ")
     e.number(offset)
     if far { e.put("), 0") }
+}
+
+/// The end of an access, which comes with the size of the memory in strict mode.
+fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
+    if e.strict {
+        e.put(", ")
+        e.pages(ir.memory_of(address))
+    }
+    e.put(")")
+}
+
+/// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
+/// between calls.
+priv fn Emit.memory(mut e: Emit, memory: u32) {
+    e.put(if memory == 0 { "m" } else { "g.m" })
+    if memory > 0 { e.number(memory) }
+}
+
+priv fn Emit.pages(mut e: Emit, memory: u32) {
+    e.put("g.pages")
+    if memory > 0 { e.number(memory) }
 }
 
 /// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s
@@ -1257,11 +1292,11 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
     e.line()
     if n.kind >= 0x36 && n.kind <= 0x3e {
         e.put(STORES[n.kind - 0x36])
-        e.put(if e.strict { "_in(mut m, " } else { "(mut m, " })
+        e.put(if e.strict { "_in(mut " } else { "(mut " })
         e.address(ir, node_id(n.b), n.a)
         e.put(", ")
         e.value(ir, node_id(n.c))
-        e.put(if e.strict { ", g.pages)" } else { ")" })
+        e.end_access(ir, node_id(n.b))
         return
     }
     if !e.halves.is_empty() && e.store_halves(ir, n) { return }
@@ -1324,17 +1359,36 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         MEM_COPY => {
             // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
             let length = ir.get(node_id(n.c))
-            let short = length.kind == I32 && length.a == 16 && !e.strict
-            e.put(if short { "copy16(mut m, " } else if e.strict { "copy_in(mut m, " } else { "copy(mut m, " })
+            let (to, from) = (ir.memory_of(node_id(n.a)), ir.memory_of(node_id(n.b)))
+            let short = length.kind == I32 && length.a == 16 && !e.strict && to == from
+            e.put(if short { "copy16" } else if to == from { "copy" } else { "copy_between" })
+            e.put(if e.strict { "_in(mut " } else { "(mut " })
+            e.memory(to)
+            e.put(", ")
+            if to != from {
+                e.memory(from)
+                e.put(", ")
+            }
             e.infix(ir, node_id(n.a), ", ", node_id(n.b))
             if !short {
                 e.put(", ")
                 e.value(ir, node_id(n.c))
             }
-            e.put(if e.strict { ", g.pages)" } else { ")" })
+            if e.strict {
+                e.put(", ")
+                e.pages(to)
+            }
+            if to == from {
+                e.put(")")
+            } else {
+                e.end_access(ir, node_id(n.b))
+            }
         }
         MEM_INIT => {
-            e.put(if e.strict { "init_in(mut m, " } else { "init(mut m, " })
+            let operands = list_id(n.a)
+            e.put(if e.strict { "init_in(mut " } else { "init(mut " })
+            e.memory(ir.memory_of(ir.item(operands, 0)))
+            e.put(", ")
             if n.b == DROPPED {
                 e.put("[], 0u64, 0i32")
             } else {
@@ -1343,12 +1397,11 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put("u64, g.d")
                 e.number(n.b)
             }
-            let operands = list_id(n.a)
             for i in 0u32..3 {
                 e.put(", ")
                 e.value(ir, ir.item(operands, i))
             }
-            e.put(if e.strict { ", g.pages)" } else { ")" })
+            e.end_access(ir, ir.item(operands, 0))
         }
         TABLE_SET => {
             e.put("table_set(mut g.t")
@@ -1385,11 +1438,13 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(" = 0i32")
         }
         MEM_FILL => {
-            e.put(if e.strict { "fill_in(mut m, " } else { "fill(mut m, " })
+            e.put(if e.strict { "fill_in(mut " } else { "fill(mut " })
+            e.memory(ir.memory_of(node_id(n.a)))
+            e.put(", ")
             e.infix(ir, node_id(n.a), ", ", node_id(n.b))
             e.put(", ")
             e.value(ir, node_id(n.c))
-            e.put(if e.strict { ", g.pages)" } else { ")" })
+            e.end_access(ir, node_id(n.a))
         }
         IF => {
             e.put("if ")

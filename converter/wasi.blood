@@ -123,6 +123,12 @@ fn has_wasi(p: Plan, wasm: [u8]) -> bool {
     false
 }
 
+/// WASI works with the memory that is exported as `memory`. The functions here get the first one.
+fn Module.check_wasi(m: Module, wasm: [u8]) fails { Error } {
+    if m.main_memory == 0 { return }
+    for i in 0..m.imported() { if wasi_call(m, wasm, i) is .Some(_) { fail Error { message: "WASI with an exported memory that is not the first is not supported" } } }
+}
+
 /// The runtime, and a function for each import of the module.
 fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
