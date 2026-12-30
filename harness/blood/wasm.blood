@@ -2,7 +2,8 @@ namespace harness
 
 // The outline of a WebAssembly module: what it imports and exports, and the types of its functions.
 
-/// `callable` unless a parameter must be a reference that is not null, and `takes_numbers` unless there is one that may not be an `i31`.
+/// `callable` unless a parameter must be a reference that is not null, and `takes_numbers` unless there is one that may be neither an `i31` nor a
+/// thing of the host.
 pub struct Signature { params: Vec<u8>, results: Vec<u8>, callable: bool = true, takes_numbers: bool = true }
 
 @derive(Copy, Eq)
@@ -37,7 +38,7 @@ const EXNREF: u8 = 0x69
 const ANYREF: u8 = 0x6e
 
 /// `functions` tells for each type whether it is one of functions, once that is known. The others tell whether there was the type of a
-/// reference that is not null, and that of an object which is no `i31`.
+/// reference that is not null, and that of an object which is no `i31`, or only of null.
 struct Bytes { bytes: Vec<u8>, at: u64, functions: Vec<bool> = [], demands: bool = false, excludes: bool = false }
 
 priv fn Bytes.byte(mut b: Bytes) -> u8 fails { Failure } {
@@ -86,7 +87,7 @@ priv fn Bytes.value_type(mut b: Bytes) -> u8 fails { Failure } {
             return ANYREF
         }
     }
-    if one == 0x71 || one == 0x6b || one == 0x6a { b.excludes = true }
+    if one == 0x72 || one == 0x71 || one == 0x6b || one == 0x6a { b.excludes = true }
     match one { 0x73 => FUNCREF, 0x72 => EXTERNREF, 0x74 => EXNREF, 0x71 | 0x6d | 0x6c | 0x6b | 0x6a => ANYREF, _ => one }
 }
 

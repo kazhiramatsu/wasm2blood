@@ -109,7 +109,7 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
         let f = functions[r.below(functions.len())].clone()
         let args: Vec<Constant> = []
         let signature = o.signatures[o.functions[f.index]].clone()
-        for ty in signature.params { args.push(if ty == ANYREF && !signature.takes_numbers { constant("anyref", "null") } else { random_value(mut r, ty) }) }
+        for ty in signature.params { args.push(if signature.takes_numbers || ty != ANYREF && ty != EXTERNREF { random_value(mut r, ty) } else { constant(if ty == ANYREF { "anyref" } else { "externref" }, "null") }) }
         calls.push(Action { kind: "invoke", module: .None, field: f.name, args })
     }
     .Some(Case { wasm: wasm.clone(), asked: asked.clone(), calls, memories: if memories.is_empty() { "-" } else { memories }, places })
