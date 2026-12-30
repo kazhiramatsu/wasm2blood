@@ -31,35 +31,35 @@
 <line x1="408.0" y1="108.0" x2="408.0" y2="316.0" stroke="#333333" stroke-width="1"/>
 <text x="408.0" y="332.0" font-size="11" fill="#9c9c9c" text-anchor="middle">2.00</text>
 <line x1="203.4" y1="112.0" x2="203.4" y2="130.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(235.6 121.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sha256 Run time, WAVM: 1.17</title></path>
+<path transform="translate(235.5 121.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sha256 Run time, WAVM: 1.17</title></path>
 <path transform="translate(208.7 121.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sha256 Run time, Wasmer: 1.04</title></path>
-<path transform="translate(336.8 121.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sha256 Run time, Wasmtime: 1.66</title></path>
+<path transform="translate(336.6 121.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sha256 Run time, Wasmtime: 1.66</title></path>
 <line x1="199.5" y1="138.0" x2="199.5" y2="156.0" stroke="#efefef" stroke-width="2.5"/>
 <path transform="translate(200.6 147.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>md5 Run time, WAVM: 1.00</title></path>
 <path transform="translate(283.6 147.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>md5 Run time, Wasmer: 1.40</title></path>
-<path transform="translate(254.4 147.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>md5 Run time, Wasmtime: 1.26</title></path>
-<line x1="214.9" y1="164.0" x2="214.9" y2="182.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(206.3 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, WAVM: 1.03</title></path>
-<path transform="translate(233.3 173.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, Wasmer: 1.16</title></path>
-<path transform="translate(241.3 173.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, Wasmtime: 1.20</title></path>
+<path transform="translate(254.5 147.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>md5 Run time, Wasmtime: 1.26</title></path>
+<line x1="215.0" y1="164.0" x2="215.0" y2="182.0" stroke="#efefef" stroke-width="2.5"/>
+<path transform="translate(206.2 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, WAVM: 1.03</title></path>
+<path transform="translate(233.4 173.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, Wasmer: 1.16</title></path>
+<path transform="translate(241.2 173.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>crc32 Run time, Wasmtime: 1.20</title></path>
 <line x1="195.6" y1="190.0" x2="195.6" y2="208.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(209.7 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, WAVM: 1.05</title></path>
-<path transform="translate(205.1 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, Wasmer: 1.02</title></path>
-<path transform="translate(214.4 199.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, Wasmtime: 1.07</title></path>
-<line x1="147.8" y1="216.0" x2="147.8" y2="234.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(219.8 225.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, WAVM: 1.10</title></path>
-<path transform="translate(256.2 225.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, Wasmer: 1.27</title></path>
-<path transform="translate(257.1 225.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, Wasmtime: 1.27</title></path>
-<line x1="259.2" y1="242.0" x2="259.2" y2="260.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(231.7 251.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json Run time, WAVM: 1.15</title></path>
+<path transform="translate(209.8 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, WAVM: 1.05</title></path>
+<path transform="translate(205.2 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, Wasmer: 1.03</title></path>
+<path transform="translate(214.5 199.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Run time, Wasmtime: 1.07</title></path>
+<line x1="133.8" y1="216.0" x2="133.8" y2="234.0" stroke="#efefef" stroke-width="2.5"/>
+<path transform="translate(220.4 225.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, WAVM: 1.10</title></path>
+<path transform="translate(256.3 225.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, Wasmer: 1.27</title></path>
+<path transform="translate(258.8 225.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Run time, Wasmtime: 1.28</title></path>
+<line x1="255.3" y1="242.0" x2="255.3" y2="260.0" stroke="#efefef" stroke-width="2.5"/>
+<path transform="translate(232.0 251.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json Run time, WAVM: 1.15</title></path>
 <path transform="translate(231.1 251.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json Run time, Wasmer: 1.15</title></path>
-<path transform="translate(287.3 251.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json Run time, Wasmtime: 1.42</title></path>
-<line x1="195.9" y1="268.0" x2="195.9" y2="286.0" stroke="#efefef" stroke-width="2.5"/>
-<path transform="translate(269.8 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, WAVM: 1.34</title></path>
-<path transform="translate(295.4 277.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, Wasmer: 1.46</title></path>
-<path transform="translate(328.2 277.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, Wasmtime: 1.62</title></path>
-<path transform="translate(208.5 303.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sqlite Run time, WAVM: 1.04</title></path>
-<path transform="translate(219.8 303.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sqlite Run time, Wasmer: 1.09</title></path>
+<path transform="translate(287.1 251.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json Run time, Wasmtime: 1.42</title></path>
+<line x1="196.3" y1="268.0" x2="196.3" y2="286.0" stroke="#efefef" stroke-width="2.5"/>
+<path transform="translate(270.3 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, WAVM: 1.34</title></path>
+<path transform="translate(296.1 277.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, Wasmer: 1.46</title></path>
+<path transform="translate(328.0 277.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>json_small Run time, Wasmtime: 1.62</title></path>
+<path transform="translate(208.4 303.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sqlite Run time, WAVM: 1.04</title></path>
+<path transform="translate(219.4 303.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sqlite Run time, Wasmer: 1.09</title></path>
 <path transform="translate(272.0 303.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>sqlite Run time, Wasmtime: 1.35</title></path>
 <text x="444.0" y="98.0" font-size="12" fill="#9c9c9c" text-anchor="start">Instructions</text>
 <line x1="444.0" y1="108.0" x2="444.0" y2="316.0" stroke="#333333" stroke-width="1"/>
@@ -89,7 +89,7 @@
 <path transform="translate(554.9 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Instructions, WAVM: 1.03</title></path>
 <path transform="translate(548.7 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Instructions, Wasmer: 1.00</title></path>
 <path transform="translate(565.6 199.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>blake3 Instructions, Wasmtime: 1.08</title></path>
-<line x1="482.0" y1="216.0" x2="482.0" y2="234.0" stroke="#efefef" stroke-width="2.5"/>
+<line x1="472.5" y1="216.0" x2="472.5" y2="234.0" stroke="#efefef" stroke-width="2.5"/>
 <path transform="translate(566.7 225.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#338ced" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Instructions, WAVM: 1.09</title></path>
 <path transform="translate(623.7 225.0)" d="M-4.5 -4.5h9v9h-9z" fill="#e76624" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Instructions, Wasmer: 1.36</title></path>
 <path transform="translate(631.0 225.0)" d="M0 -6l6 10.4h-12z" fill="#00a888" stroke="#191919" stroke-width="2" paint-order="stroke"><title>zstd Instructions, Wasmtime: 1.40</title></path>
