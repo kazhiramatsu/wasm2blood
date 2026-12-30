@@ -1,0 +1,133 @@
+
+// Never hold the memory lock over a call to the host. A worker may be
+// blocked on input while another one needs to read or write the memory.
+// Memory can grow but cannot shrink, so a checked range stays in bounds.
+
+priv fn shared_wasi_args_sizes_get(mut g: G, count: i32, size: i32) -> i32 needs { Wasi } {
+  let texts = Wasi.arguments()
+  g.shared.state.with_mutex { mut ram => wasi_sizes(mut ram.bytes, ram.pages, texts, count, size) }
+}
+
+priv fn shared_wasi_environ_sizes_get(mut g: G, count: i32, size: i32) -> i32 needs { Wasi } {
+  let texts = Wasi.environment()
+  g.shared.state.with_mutex { mut ram => wasi_sizes(mut ram.bytes, ram.pages, texts, count, size) }
+}
+
+priv fn shared_wasi_args_get(mut g: G, places: i32, buffer: i32) -> i32 needs { Wasi } {
+  let texts = Wasi.arguments()
+  g.shared.state.with_mutex { mut ram => wasi_texts(mut ram.bytes, ram.pages, texts, places, buffer) }
+}
+
+priv fn shared_wasi_environ_get(mut g: G, places: i32, buffer: i32) -> i32 needs { Wasi } {
+  let texts = Wasi.environment()
+  g.shared.state.with_mutex { mut ram => wasi_texts(mut ram.bytes, ram.pages, texts, places, buffer) }
+}
+
+priv fn shared_wasi_clock_time_get(mut g: G, clock: i32, precision: i64, out: i32) -> i32 needs { Wasi } {
+  if clock.to_u32() > 3 { return WASI_INVAL }
+  if !wasi_has(shared_pages(g.shared), out, 8) { return WASI_FAULT }
+  let time = Wasi.now(clock != 0i32)
+  g.shared.state.with_mutex { mut ram => wasi_set64(mut ram.bytes, out, time) }
+  0i32
+}
+
+priv fn shared_wasi_random_get(mut g: G, buffer: i32, len: i32) -> i32 needs { Wasi } {
+  let (from, size) = (buffer.to_u32().to_u64(), len.to_u32().to_u64())
+  if !wasi_has(shared_pages(g.shared), buffer, size) { return WASI_FAULT }
+  let part = std.Vec.zeroed_u8(if size < 65536 { size } else { 65536 })
+  let copied = 0u64
+  while copied < size {
+    let n = if size - copied < part.len() { size - copied } else { part.len() }
+    Wasi.random(mut part[..n], g.random)
+    let at = from + copied
+    g.shared.state.with_mutex { mut ram =>
+      let _ = std.slice.copy_from(mut ram.bytes[at..at + n], part[..n])
+    }
+    g.random += n
+    copied += n
+  }
+  0i32
+}
+
+priv fn shared_wasi_proc_exit(mut g: G, code: i32) needs { Wasi } {
+  Wasi.exit(code.to_u32())
+  assert false
+}
+
+@overflow(wrap)
+priv fn shared_wasi_fd_fdstat_get(mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
+  if fd.to_u32() > 2 { return WASI_BADF }
+  if !wasi_has(shared_pages(g.shared), out, 24) { return WASI_FAULT }
+  let terminal = Wasi.is_terminal(fd)
+  g.shared.state.with_mutex { mut ram =>
+    wasi_set64(mut ram.bytes, out, if terminal { 2u64 } else { 0u64 })
+    wasi_set64(mut ram.bytes, out + 8i32, if fd == 0i32 { 2u64 } else { 64u64 })
+    wasi_set64(mut ram.bytes, out + 16i32, 0)
+  }
+  0i32
+}
+
+priv fn shared_wasi_fd_write(mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  if fd != 1i32 && fd != 2i32 { return WASI_BADF }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let data: Option<std.bytes.Bytes> = g.shared.state.with_mutex { mut ram =>
+    if !wasi_buffers(ram.bytes, ram.pages, list, count) || !wasi_has(ram.pages, out, 4) { .None }
+    else {
+      let all = std.bytes.Bytes.new()
+      for i in 0..many {
+        let from = wasi_get(ram.bytes, first + i * 8)
+        let len = wasi_get(ram.bytes, first + i * 8 + 4)
+        all.push_bytes(ram.bytes[from..from + len])
+      }
+      .Some(move all)
+    }
+  }
+  let .Some(all) = data else { return WASI_FAULT }
+  if all.len() > 0 && !Wasi.output(fd == 2i32, all) { return WASI_IO }
+  g.shared.state.with_mutex { mut ram => wasi_set(mut ram.bytes, out, all.len()) }
+  0i32
+}
+
+priv fn shared_wasi_fd_read(mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  if fd != 0i32 { return WASI_BADF }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  // Keep the validated addresses. The host or another worker can rewrite
+  // the buffer list before input arrives, and the data may overlap it.
+  let saved: Option<Vec<u8>> = g.shared.state.with_mutex { mut ram =>
+    if !wasi_buffers(ram.bytes, ram.pages, list, count) || !wasi_has(ram.pages, out, 4) { .None }
+    else { .Some(ram.bytes[first..first + many * 8].to_vec()) }
+  }
+  let .Some(buffers) = saved else { return WASI_FAULT }
+  let room = 0u64
+  for i in 0..many { room += wasi_get(buffers, i * 8 + 4) }
+  let got = std.bytes.Bytes.new()
+  if room > 0 { Wasi.input(mut got, room) }
+  let bytes: [u8] = got
+  g.shared.state.with_mutex { mut ram =>
+    let done = 0u64
+    for i in 0..many {
+      let (from, len, left) = (wasi_get(buffers, i * 8), wasi_get(buffers, i * 8 + 4), bytes.len() - done)
+      let size = if len < left { len } else { left }
+      let _ = std.slice.copy_from(mut ram.bytes[from..from + size], bytes[done..done + size])
+      done += size
+    }
+    wasi_set(mut ram.bytes, out, done)
+  }
+  0i32
+}
+
+priv fn shared_wasi_poll_oneoff(mut g: G, list: i32, events: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let (first, to, many) = (list.to_u32().to_u64(), events.to_u32().to_u64(), count.to_u32().to_u64())
+  if many == 0 { return WASI_INVAL }
+  let pages = shared_pages(g.shared)
+  if !wasi_has(pages, list, many * 48) || !wasi_has(pages, events, many * 32) || !wasi_has(pages, out, 4) { return WASI_FAULT }
+  let buffer = g.shared.state.with_mutex { mut ram => ram.bytes[first..first + many * 48].to_vec() }
+  // Each event occupies 32 bytes, so it can overwrite a subscription of
+  // 48 bytes that we have already read without touching the next one.
+  let ready = wasi_poll_events(mut buffer, 0, 0, many)
+  g.shared.state.with_mutex { mut ram =>
+    let _ = std.slice.copy_from(mut ram.bytes[to..to + ready * 32], buffer[..ready * 32])
+    wasi_set(mut ram.bytes, out, ready)
+  }
+  0i32
+}

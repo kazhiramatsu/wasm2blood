@@ -433,9 +433,9 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
     let reserved = reserved_names(p.name, p.module.wide, p.module.heap)
     if p.shared {
-        for start in ["fn ", "struct "] {
+        for (text, start) in [(SHARING, "fn "), (SHARING, "struct "), (WASI_SHARED, "priv fn ")] {
             let first = true
-            for part in SHARING.split_views(start.clone()) {
+            for part in text.split_views(start.clone()) {
                 if !first { let _ = reserved.insert(hash_of(part[..name_end(part)])) }
                 first = false
             }
