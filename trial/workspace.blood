@@ -1,0 +1,3 @@
+Workspace {
+    members: ["plain", "turned", "ops_plain", "ops_turned", "app"]
+}

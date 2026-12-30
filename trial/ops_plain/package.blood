@@ -1,0 +1,5 @@
+Package {
+    name: "ops_plain"
+    version: "0.1.0"
+    caps: []
+}

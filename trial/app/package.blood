@@ -1,0 +1,6 @@
+Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    deps: [Dep { name: "plain", source: .Path { path: "../plain" }, caps: [] }, Dep { name: "turned", source: .Path { path: "../turned" }, caps: [] }, Dep { name: "ops_plain", source: .Path { path: "../ops_plain" }, caps: [] }, Dep { name: "ops_turned", source: .Path { path: "../ops_turned" }, caps: [] }]
+}

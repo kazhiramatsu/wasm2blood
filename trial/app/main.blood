@@ -1,0 +1,38 @@
+namespace app
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+  {
+    let (a, b): (plain.Instance, turned.Instance) = (plain.new(), turned.new())
+    plain.prepare(mut a)
+    turned.prepare(mut b)
+    let (x, y): (u64, u64) = (18446744073709551615u64, 18446744073709551615u64)
+    for _ in 0i32..15i32 {
+      let t0: u64 = std.perf.now_ns()
+      for _ in 0i32..5i32 { plain.chacha20(mut a) }
+      let t1: u64 = std.perf.now_ns()
+      for _ in 0i32..5i32 { turned.chacha20(mut b) }
+      let t2: u64 = std.perf.now_ns()
+      x = std.num.min(x, t1 - t0)
+      y = std.num.min(y, t2 - t1)
+    }
+    let (p, q): (i32, i32) = (plain.output(mut a), turned.output(mut b))
+    let same: bool = plain.read_bytes(a, p, 64i32) == turned.read_bytes(b, q, 64i32)
+    std.sys.Stdio.write_out("chacha20: as now ${x / 1000} us, with orr ${y / 1000} us, same result $same\n")?
+  }
+  {
+    let (a, b): (ops_plain.Instance, ops_turned.Instance) = (ops_plain.new(), ops_turned.new())
+
+    let (x, y): (u64, u64) = (18446744073709551615u64, 18446744073709551615u64)
+    for _ in 0i32..15i32 {
+      let t0: u64 = std.perf.now_ns()
+      for _ in 0i32..1i32 { ops_plain.shift_fixed(mut a, 2000i32) }
+      let t1: u64 = std.perf.now_ns()
+      for _ in 0i32..1i32 { ops_turned.shift_fixed(mut b, 2000i32) }
+      let t2: u64 = std.perf.now_ns()
+      x = std.num.min(x, t1 - t0)
+      y = std.num.min(y, t2 - t1)
+    }
+    let (p, q): (i32, i32) = (ops_plain.output(mut a), ops_turned.output(mut b))
+    let same: bool = ops_plain.read_bytes(a, p, 64i32) == ops_turned.read_bytes(b, q, 64i32)
+    std.sys.Stdio.write_out("shift_fixed: as now ${x / 1000} us, with orr ${y / 1000} us, same result $same\n")?
+  }
+}
