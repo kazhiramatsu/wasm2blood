@@ -68,7 +68,7 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             if !seen.insert(names[i].clone()) { continue }
             let t = p.module.func_type(i)
             out.push_str("\n@inline(always) ")
-            write_signature(mut out, p.module, names[i], .None, "m", "", t, p.asks.func(i))
+            write_signature(mut out, p.module, names[i], .None, "mut m", "", "", t, p.asks.func(i))
             match call {
                 .Known(name) => {
                     // It counts the bytes that it has given.

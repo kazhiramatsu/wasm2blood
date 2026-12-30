@@ -3,12 +3,17 @@
 // the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
 priv const LEN: u64 = 4311744512u64
 
-/// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
+/// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
   if w.len() != LEN { assert false }
   w
 }
+
+/// The same view, to be handed on. Functions that are not inlined take it with `move`: then its address and length are in two
+/// registers, while `mut` would pass the address of a copy on the stack.
+@inline(always)
+priv fn pass(mut w: [u8]) -> [u8] from { w } { w }
 
 // Every access first cuts the view at the dynamic address and then adds the constant offset. Code that reaches for
 // many fields of one struct or stack frame then keeps a single base pointer, instead of one pointer per offset.
@@ -123,14 +128,13 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
   old
 }
 
-// Like every function that is not inlined, these get a fresh copy of the caller's view: see `own`.
-@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(mut m[0..LEN], d, s, n) }
-@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(mut m[0..LEN], d, v, n) }
+@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(move m, d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(move m, d, v, n) }
 
 // Up to 16 bytes, and the odd end of more, are read before anything is written, so it does not matter how they overlap.
 // No access needs a check of its own once the first line has made sure that no address wraps around.
 @inline(never) @overflow(wrap)
-priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+priv fn copy_all(move w: [u8], d: i32, s: i32, n: i32) {
   let m: [u8] = own(mut w)
   let size: u32 = n.to_u32()
   let last: u64 = 4294967296u64 - size.to_u64()
@@ -187,7 +191,7 @@ priv fn copy16(mut m: [u8], d: i32, s: i32) {
   st64(mut m, d, 0u64, x)
   st64(mut m, d, 8u64, y)
 }
-priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {
+priv fn fill_all(move w: [u8], d: i32, v: i32, n: i32) {
   let m: [u8] = own(mut w)
   let a: u64 = d.to_u32().to_u64()
   std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())

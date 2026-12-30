@@ -24,7 +24,8 @@ priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
 }
 
 @inline(always) @overflow(wrap)
-priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
+priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
   if n < 0i32 { return 0i32 }
   let size: i32 = (n + 23i32) & (-16i32)
   if g.bump.to_u32().to_u64() + size.to_u32().to_u64() > g.end.to_u32().to_u64() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
@@ -35,19 +36,19 @@ priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
 }
 
 @overflow(wrap)
-priv fn heap_calloc(mut w: [u8], mut g: G, count: i32, size: i32) -> i32 {
+priv fn heap_calloc(move w: [u8], mut g: G, count: i32, size: i32) -> i32 {
   let m: [u8] = own(mut w)
   let n: u64 = count.to_u32().to_u64() * size.to_u32().to_u64()
   if n > 2147483647u64 { return 0i32 }
-  let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n.to_i32())
   if p != 0i32 { fill(mut m, p, 0i32, n.to_i32()) }
   p
 }
 
 @overflow(wrap)
-priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   let m: [u8] = own(mut w)
-  if p == 0i32 { return heap_malloc(mut m, mut g, n) }
+  if p == 0i32 { return heap_malloc(move pass(mut m), mut g, n) }
   if n < 0i32 { return 0i32 }
   let old: i32 = ld32(m, p - 8i32, 0u64)
   if n <= old { return p }
@@ -58,7 +59,7 @@ priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
     st32(mut m, p - 8i32, 0u64, n)
     return p
   }
-  let q: i32 = heap_malloc(mut m, mut g, n)
+  let q: i32 = heap_malloc(move pass(mut m), mut g, n)
   if q != 0i32 { copy(mut m, q, p, old) }
   q
 }
