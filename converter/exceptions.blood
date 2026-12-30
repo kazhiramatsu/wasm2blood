@@ -1,0 +1,334 @@
+namespace wasm2blood
+
+// Exceptions.
+//
+// A function that an exception may leave `fails`, which costs its callers two instructions, and the exception itself is in
+// `G.thrown`. A `try` becomes a block around what it protects: every call in there that may come back with an exception is followed by
+// a jump out of the block, to where the tag decides how to go on.
+//
+//     block after {
+//         block landing {
+//             ex = false
+//             s0 = x7(...) catch { _ => { ex = true; 0 } }
+//             if ex { break landing }
+//             ...
+//             break after
+//         }
+//         if g.thrown.tag == 1 { s0 = g.thrown.x0; break handler }
+//         fail Thrown
+//     }
+//
+// LLVM turns the flag into a jump. A `throw` whose handler is in the same function is a jump from the start.
+
+/// A `try` that is open.
+@derive(Copy)
+priv struct Try {
+    /// Its place in `Lower.frames`.
+    frame: u32
+    /// The label where exceptions arrive, and how many jumps there are to it.
+    landing: u32
+    landings: u32 = 0
+    /// What it catches.
+    clauses: Span
+    /// One of the older instructions, whose handlers come later and inside the block.
+    old: bool
+    /// What it protects is over, and this is one of the handlers.
+    handling: bool = false
+    /// Whether anything arrives.
+    arrives: bool = false
+    /// The current handler: the id of the tag, or `ALL_TAGS`, and where its statements begin.
+    tag: u32 = 0
+    first_stmt: u32 = 0
+    /// The local that keeps the exception for `rethrow`.
+    kept: u32 = 0
+}
+
+/// Exceptions with this tag, or `all`, go to the frame `target`, and take a `reference` along if that is set.
+@derive(Copy)
+priv struct Clause { tag: u32, all: bool, reference: bool, target: u32 }
+
+priv fn Lower.open_try(mut w: Lower, m: Module, types: (Span, Span), first: u64, old: bool) fails { Unsupported } {
+    w.open(m, .Try, types, .None)?
+    let clauses = Span { at: first.to_u32(), len: (w.clauses.len() - first).to_u32() }
+    w.tries.push(Try { frame: w.frames.len().to_u32() - 1, landing: w.labels, clauses, old })
+    w.labels += 1
+}
+
+priv fn Lower.try_table(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
+    let types = block_type(m, mut r)?
+    let first = w.clauses.len()
+    for _ in 0..r.u32()? {
+        let kind = r.byte()?
+        let tag = if kind < 2 { r.u32()? } else { 0u32 }
+        if kind < 2 && m.tags[tag].unsupported { fail Unsupported { why: .Exceptions } }
+        let target = w.frames.len().to_u32() - 1 - r.u32()?
+        w.clauses.push(Clause { tag, all: kind >= 2 || m.is_only_tag(), reference: kind & 1 == 1, target })
+    }
+    w.open_try(m, types, first, false)?
+}
+
+/// Continues with the exception in `G.thrown` where the innermost `try` that is not further in than `frame` looks at it, or leaves
+/// the function.
+priv fn Lower.unwind(mut w: Lower, frame: u32) {
+    let at = w.tries.len()
+    while at > 0 {
+        at -= 1
+        if w.tries[at].frame > frame || w.tries[at].handling { continue }
+        w.tries[at].landings += 1
+        w.stmt(Node { kind: BR, a: w.tries[at].landing }, 0)
+        return
+    }
+    w.stmt(Node { kind: FAIL }, 0)
+}
+
+/// After the statement with a call that may come back with an exception: jumps to where that arrives.
+priv fn Lower.catch_call(mut w: Lower) {
+    let at = w.tries.len()
+    while at > 0 {
+        at -= 1
+        if w.tries[at].handling { continue }
+        w.tries[at].landings += 1
+        let last = w.stmts.len() - 1
+        w.stmts[last].id = w.ir.node(Node { kind: TRY_CALL, a: w.stmts[last].id.raw })
+        let caught = w.ir.node(Node { kind: CAUGHT })
+        w.stmt(Node { kind: BR_IF, a: w.tries[at].landing, b: caught.raw }, 1)
+        return
+    }
+}
+
+priv fn Lower.throw(mut w: Lower, m: Module, index: u32) fails { Unsupported } {
+    let tag = m.tags[index]
+    if tag.unsupported { fail Unsupported { why: .Exceptions } }
+    let types = m.tag_values(index)
+    w.spill_memory(w.stack.len())
+    // Where it goes in this function is known, but for the older instructions.
+    let frame = 0u32
+    let at = w.tries.len()
+    while at > 0 && frame == 0 {
+        at -= 1
+        let t = w.tries[at]
+        if t.handling { continue }
+        if t.old { frame = t.frame }
+        for i in t.clauses.at..t.clauses.at + t.clauses.len {
+            let c = w.clauses[i]
+            if !c.all && m.tags[c.tag].id != tag.id { continue }
+            if c.reference {
+                w.raise(m, tag, types)
+                w.deliver(m, c)
+                return
+            }
+            if w.frames[c.target].carried() == 0 { w.stack.truncate(w.stack.len() - types.len.to_u64()) }
+            let id = w.jump(w.frames.len().to_u32() - 1 - c.target)
+            w.stmts.push(Stmt { id, height: 0 })
+            return
+        }
+    }
+    w.raise(m, tag, types)
+    w.unwind(frame)
+}
+
+/// Puts an exception into `G.thrown`, with the values on the stack.
+priv fn Lower.raise(mut w: Lower, m: Module, tag: Tag, types: Span) {
+    let count = 0u32
+    for ty in types.of(m.values) { count += words_of(ty) }
+    let words = w.ir.list(count)
+    let first = w.stack.len() - types.len.to_u64()
+    let word = 0u32
+    for i in 0..types.len.to_u64() {
+        let ty = m.values[types.at.to_u64() + i]
+        if ty == .V128 { w.spill(first + i) }
+        let id = w.stack[first + i].id
+        if ty == .V128 {
+            for lane in 0u32..2 {
+                let half = w.ir.node(Node { kind: VECTOR | I64X2_EXTRACT_LANE | lane << 16, a: id.raw })
+                w.ir.set_item(words, word + lane, half)
+            }
+        } else {
+            if ty == .F32 { id = w.ir.node(Node { kind: 0xbc, a: id.raw }) }
+            if ty == .F64 { id = w.ir.node(Node { kind: 0xbd, a: id.raw }) }
+            if ty is .I32 | .F32 | .FuncRef { id = w.ir.node(Node { kind: 0xad, a: id.raw }) }
+            w.ir.set_item(words, word, id)
+        }
+        word += words_of(ty)
+    }
+    w.stack.truncate(first)
+    w.stmt(Node { kind: THROW, a: tag.id, b: words.raw }, 0)
+}
+
+/// The value of type `ty` that begins at `word` in the exception.
+priv fn Lower.thrown_value(mut w: Lower, ty: Ty, word: u32) -> NodeId {
+    let id = w.ir.node(Node { kind: THROWN_VALUE, a: word })
+    if ty is .I32 | .F32 | .FuncRef { id = w.ir.node(Node { kind: 0xa7, a: id.raw }) }
+    if ty == .F32 { id = w.ir.node(Node { kind: 0xbe, a: id.raw }) }
+    if ty == .F64 { id = w.ir.node(Node { kind: 0xbf, a: id.raw }) }
+    if ty == .V128 {
+        let low = w.ir.node(Node { kind: VECTOR | I64X2_SPLAT, a: id.raw })
+        let high = w.ir.node(Node { kind: THROWN_VALUE, a: word + 1 })
+        id = w.ir.node(Node { kind: VECTOR | I64X2_REPLACE_LANE | 1 << 16, a: low.raw, b: high.raw })
+    }
+    id
+}
+
+/// Continues at the label of a clause with what is in `G.thrown`.
+priv fn Lower.deliver(mut w: Lower, m: Module, c: Clause) {
+    let frame = w.frames[c.target]
+    let count = frame.carried()
+    let types = Span { at: 0, len: 0 }
+    if count > (if c.reference { 1u32 } else { 0 }) { types = m.tag_values(c.tag) }
+    let values = w.ir.list(count)
+    let word = 0u32
+    for i in 0..count {
+        let last = i == types.len
+        let ty: Ty = if last { .ExnRef } else { m.values[types.at + i] }
+        let id = if last { w.ir.node(Node { kind: THROWN }) } else { w.thrown_value(ty, word) }
+        word += words_of(ty)
+        w.ir.set_item(values, i, id)
+        if frame.kind != .Function { w.stmt(Node { kind: SET_SLOT, a: frame.base + i, b: ty.place().to_u32(), c: id.raw }, 0) }
+    }
+    if frame.kind != .Function {
+        w.frames[c.target].uses += 1
+        w.stmt(Node { kind: BR, a: frame.label }, 0)
+    } else if count == 0 {
+        w.stmt(Node { kind: RETURN_VOID }, 0)
+    } else {
+        let value = if count == 1 { w.ir.item(values, 0) } else { w.ir.node(Node { kind: TUPLE, a: values.raw }) }
+        w.stmt(Node { kind: RETURN, a: value.raw }, 0)
+    }
+}
+
+priv fn Lower.has_tag(mut w: Lower, id: u32) -> NodeId {
+    let tag = w.ir.node(Node { kind: THROWN_TAG })
+    let number = w.ir.node(Node { kind: I32, a: id })
+    w.ir.node(Node { kind: 0x46, a: tag.raw, b: number.raw })
+}
+
+/// The end of what the innermost `try` protects. Says whether exceptions arrive behind it.
+priv fn Lower.land(mut w: Lower, dead: bool) -> bool {
+    let t = w.tries[w.tries.len() - 1]
+    let frame = w.frames[t.frame]
+    if !dead { w.spill_top(frame.results.len) }
+    if t.landings == 0 { return false }
+    if !dead { w.leave_try() }
+    let inside = Frame { label: t.landing, uses: t.landings, ..frame }
+    w.strip_trailing_jumps(mut inside)
+    w.structure_jumps(mut inside)
+    if inside.uses > 0 { w.wrap(BLOCK, inside.label, inside.first_stmt.to_u64()) }
+    true
+}
+
+/// Jumps to the end of the innermost `try`.
+priv fn Lower.leave_try(mut w: Lower) {
+    let frame = w.tries[w.tries.len() - 1].frame
+    w.frames[frame].uses += 1
+    w.stmt(Node { kind: BR, a: w.frames[frame].label }, 0)
+}
+
+/// Before the end of the innermost `try`. What it does not catch goes on from the frame `to`, or from the next one around it. Says
+/// whether nothing gets to the end any more but by a jump, or with its results in place.
+priv fn Lower.end_try(mut w: Lower, m: Module, dead: bool, to: Option<u32>) -> bool {
+    let arrives = false
+    if w.tries[w.tries.len() - 1].handling { w.end_handler(dead) } else { arrives = w.land(dead) }
+    let last = w.tries.len() - 1
+    let t = w.tries[last]
+    w.tries.truncate(last)
+    if t.handling {
+        // With a handler for everything, nothing goes on.
+        if !t.arrives || t.tag == ALL_TAGS { return t.arrives }
+    } else if !arrives {
+        w.clauses.truncate(t.clauses.at.to_u64())
+        return false
+    }
+    for i in t.clauses.at..t.clauses.at + t.clauses.len {
+        let c = w.clauses[i]
+        let first = w.stmts.len()
+        w.deliver(m, c)
+        if c.all {
+            w.clauses.truncate(t.clauses.at.to_u64())
+            return true
+        }
+        let body = w.take_stmts(first)
+        let nothing = w.nothing()
+        let cond = w.has_tag(m.tags[c.tag].id)
+        w.if_stmt(cond, body, nothing)
+    }
+    w.clauses.truncate(t.clauses.at.to_u64())
+    // The frame itself is still there, but its `try` is not.
+    w.unwind(to ?? t.frame)
+    true
+}
+
+/// Starts a handler, for one tag or for everything. Says whether exceptions ever get there.
+priv fn Lower.handler(mut w: Lower, m: Module, mut r: Reader, op: u8, dead: bool) -> bool fails { Unsupported, Fault } {
+    let last = w.tries.len() - 1
+    let types = Span { at: 0, len: 0 }
+    let id = ALL_TAGS
+    if op == 0x07 {
+        let tag = r.u32()?
+        if m.tags[tag].unsupported { fail Unsupported { why: .Exceptions } }
+        types = m.tag_values(tag)
+        id = m.tags[tag].id
+    }
+    if w.tries[last].handling {
+        w.end_handler(dead)
+    } else {
+        w.tries[last].arrives = w.land(dead)
+        w.tries[last].handling = true
+        if w.tries[last].arrives {
+            let thrown = w.ir.node(Node { kind: THROWN })
+            w.tries[last].kept = w.locals.len().to_u32()
+            w.stmt(Node { kind: SET_LOCAL, a: w.locals.len().to_u32(), b: thrown.raw }, 0)
+            w.locals.push(.ExnRef)
+            w.unassigned.push(false)
+        }
+    }
+    let frame = w.frames[w.frames.len() - 1]
+    w.forget_assigned(frame.assigned)
+    w.stack.truncate(frame.base.to_u64())
+    w.tries[last].tag = id
+    w.tries[last].first_stmt = w.stmts.len().to_u32()
+    if !w.tries[last].arrives { return false }
+    let word = 0u32
+    for ty in types.of(m.values) {
+        let value = w.thrown_value(ty, word)
+        w.stack.push(Operand { id: value, ty, deps: Deps { memory: true }, depth: 2, constant: false })
+        word += words_of(ty)
+    }
+    true
+}
+
+/// The end of a handler, which is an `if` unless it is for everything.
+priv fn Lower.end_handler(mut w: Lower, dead: bool) {
+    let t = w.tries[w.tries.len() - 1]
+    if !t.arrives { return }
+    if !dead { w.spill_top(w.frames[t.frame].results.len) }
+    if t.tag == ALL_TAGS { return }
+    if !dead { w.leave_try() }
+    let body = w.take_stmts(t.first_stmt.to_u64())
+    let nothing = w.nothing()
+    let cond = w.has_tag(t.tag)
+    w.if_stmt(cond, body, nothing)
+}
+
+/// Ends a `try` whose exceptions go to the block at `depth`, counted from outside of it.
+priv fn Lower.delegate(mut w: Lower, m: Module, depth: u32, dead: bool) {
+    let frame = w.frames.len().to_u32() - 1
+    let gone = w.end_try(m, dead, .Some(frame - 1 - depth))
+    w.frames[frame].kind = .Block
+    w.end(m, dead || gone)
+}
+
+/// `throw_ref`, or `rethrow` of what the handler at `depth` has caught.
+priv fn Lower.throw_again(mut w: Lower, depth: Option<u32>) {
+    let value = match depth {
+        .Some(d) => {
+            let frame = w.frames.len().to_u32() - 1 - d
+            let kept = 0u32
+            for t in w.tries { if t.frame == frame { kept = t.kept } }
+            w.ir.node(Node { kind: LOCAL, a: kept })
+        }
+        .None => w.pop().id
+    }
+    w.spill_memory(w.stack.len())
+    w.stmt(Node { kind: THROW_REF, a: value.raw }, 0)
+    w.unwind(w.frames.len().to_u32() - 1)
+}

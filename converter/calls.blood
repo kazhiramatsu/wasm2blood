@@ -24,6 +24,11 @@ pub struct Calls {
     references: Vec<u32> = []
     /// The lanes of the shuffles, with repetitions.
     shuffles: Vec<Bits> = []
+    /// Functions that throw exceptions which they do not catch, and calls that no exception gets past, in the order of the callers.
+    throwing: Vec<u32> = []
+    shields: Vec<Shield> = []
+    /// Whether any function may hold an exception.
+    exceptions: bool = false
 }
 
 /// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
@@ -70,6 +75,9 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.comparing.append_copy(more.comparing)
     if more.vectors { c.vectors = true }
     if more.inits { c.inits = true }
+    if more.exceptions { c.exceptions = true }
+    c.throwing.append_copy(more.throwing)
+    c.shields.append_copy(more.shields)
     if c.written.is_empty() {
         c.written.append_copy(more.written)
         c.read.append_copy(more.read)
@@ -156,18 +164,26 @@ fn find_through_f(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bo
 }
 
 /// Live functions, and kinds of indirect calls, that may come to one of `targets`. The calls of the functions in
-/// `cut` do not count.
-fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets: Vec<u32>) -> Reached {
+/// `cut` do not count, nor do those in `shields`.
+fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, shields: Vec<Shield>, move targets: Vec<u32>) -> Reached {
     if targets.is_empty() { return Reached { funcs: [], ways: [] } }
     // Indirect calls are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what may be its target.
     let count = m.funcs.len().to_u32()
     let edges: Vec<Caller> = []
+    let shield = 0u64
     for func in m.imported()..count {
+        while shield < shields.len() && shields[shield].from < func { shield += 1 }
         let start = g.start(func)
         if !live[func] || start == 0 || cut.contains(func) { continue }
         let direct = g.at(start)
-        for i in 0..direct { edges.push(Caller { to: g.at(start + 2 + i), from: func }) }
-        for i in 0..g.at(start + 1) { edges.push(Caller { to: count + m.way(g.at(start + 2 + direct + i)), from: func }) }
+        for i in 0..direct {
+            let to = g.at(start + 2 + i)
+            if !is_shielded(shields, shield, Shield { from: func, to, indirect: false }) { edges.push(Caller { to, from: func }) }
+        }
+        for i in 0..g.at(start + 1) {
+            let to = g.at(start + 2 + direct + i)
+            if !is_shielded(shields, shield, Shield { from: func, to, indirect: true }) { edges.push(Caller { to: count + m.way(to), from: func }) }
+        }
     }
     for e in m.table { if live[e.func] { edges.push(Caller { to: e.func, from: count + m.funcs[e.func] * 2 }) } }
     if m.keeps { for func in m.targets { if live[func] { edges.push(Caller { to: func, from: count + m.funcs[func] * 2 + 1 }) } } }
@@ -192,6 +208,16 @@ fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets:
         for i in ends[at]..ends[at + 1] { queue.push(callers[i]) }
     }
     Reached { funcs: seen[..count].to_vec(), ways: seen[count..].to_vec() }
+}
+
+/// Whether a call is among the shields of its function, which begin at `first`.
+priv fn is_shielded(shields: Vec<Shield>, first: u64, call: Shield) -> bool {
+    let i = first
+    while i < shields.len() && shields[i].from == call.from {
+        if shields[i] == call { return true }
+        i += 1
+    }
+    false
 }
 
 /// Functions, and kinds of indirect calls. Both lists are empty if there are none.
@@ -263,7 +289,7 @@ fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> V
         let start = g.start(func)
         if small[func] && start != 0 && g.at(start + 1) != 0 { targets.push(func) }
     }
-    leading_to(g, m, small, cut, move targets).ways
+    leading_to(g, m, small, cut, [], move targets).ways
 }
 
 /// Bytes that a function to inline has at most, together with all that is inlined into it.
