@@ -3386,7 +3386,11 @@ pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
   assert pages >= 0 && pages <= limit && limit <= SHARED_LIMIT
-  SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(LEN), pages, limit, waiters: [] }) }
+  assert pages == limit || limit <= SHARED_GROW_LIMIT
+  // This package also provides memory for linked clients with different
+  // limits. Each handle must cover its own maximum, independent of LEN.
+  let length = limit.to_u32().to_u64() << 16u64
+  SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: [] }) }
 }
 
 /// Another handle to the same bytes and page count.
@@ -3433,10 +3437,11 @@ pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) ->
 // A notification may wake either width of wait at this byte address. Leave
 // removal to the waiter, and never count an already signalled latch twice.
 pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
-  assert offset <= 0xffff_ffffu64
   m.state.with_mutex { mut ram =>
+    assert offset <= ram.bytes.len()
     let at = within(address, offset, 4u64, ram.pages)
     let key = at.to_u32().to_u64()
+    assert key & 3u64 == 0
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
@@ -3460,16 +3465,20 @@ pub fn SharedMemory.wait64(m: SharedMemory, address: i32, offset: u64, expected:
 }
 
 priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
-  assert offset <= 0xffff_ffffu64
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
   let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
-    let at = within(address, offset, if wide { 8u64 } else { 4u64 }, ram.pages)
-    let found = if wide { ld64(ram.bytes, at, 0u64) } else { ld32(ram.bytes, at, 0u64).to_i64() }
+    assert offset <= ram.bytes.len()
+    let width = if wide { 8u64 } else { 4u64 }
+    let at = within(address, offset, width, ram.pages)
+    let key = at.to_u32().to_u64()
+    assert key & (width - 1) == 0
+    // A client's address may exceed this package's own RESERVED.
+    let found = if wide { std.bytes.load_u64_le(ram.bytes, key).to_i64() } else { std.bytes.load_u32_le(ram.bytes, key).to_i32().to_i64() }
     if found != expected { .Err(1i32) }
     else if limit == 0 { .Err(2i32) }
     else {
-      let line = Registration { at: at.to_u32().to_u64(), id: std.sync.next_unique_id(), gate: std.sync.Shared.new(std.sync.Latch.new(1)) }
+      let line = Registration { at: key, id: std.sync.next_unique_id(), gate: std.sync.Shared.new(std.sync.Latch.new(1)) }
       ram.waiters.push(Registration { at: line.at, id: line.id, gate: line.gate.share() })
       .Ok(move line)
     }

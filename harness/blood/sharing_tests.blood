@@ -581,6 +581,45 @@ pub fn main() {
     }
 }
 
+test "a linked memory64 client can create a larger memory than the package providing its type" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_sizes")?
+        let small = t.assemble("$dir/small", "(module (memory (export \"ram\") i64 0 0 shared))")?
+        let large = t.assemble("$dir/large", r#"(module
+            (memory (import "small" "ram") i64 0 65537 shared)
+            (func (export "expand") (result i64) (memory.grow (i64.const 65537)))
+            (func (export "probe") (result i32)
+                (memory.atomic.wait64 offset=4294967296 (i64.const 0) (i64.const 42) (i64.const 0)))
+            (func (export "pulse") (result i32)
+                (memory.atomic.notify offset=4294967296 (i64.const 0) (i32.const 1))))"#)?
+        run(program(t.converter(), [small, "--shared", "-o", "$dir/small"]))?
+        run(program(t.converter(), [large, "--shared-with", "small", "-o", "$dir/large"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let a = small.new()
+  let empty = small.memory_handle(a)
+  let b = large.new_in(empty)
+  assert large.expand(mut b) == -1 && large.read_bytes(b, 0, 0).is_empty()
+  large.close_instance(move b)
+  empty.release()
+  small.close_instance(move a)
+  let c = large.new()
+  assert large.expand(mut c) == 0 && large.probe(mut c) == 1
+  let full = large.memory_handle(c)
+  let d = large.new_in(full)
+  large.write_bytes(mut d, 4294967296i64, [42u8])
+  assert large.probe(mut c) == 2 && large.pulse(mut d) == 0
+  assert full.wait32(0, 4294967296u64, 42, 0) == 2
+  large.close_instance(move c)
+  large.close_instance(move d)
+  full.release()
+}
+"#
+        run(program(t.build_workspace(dir, ["small", "large"], body)?, []))?
+    }
+}
+
 test "a scoped fork borrows a handle before creating its own instance" {
     provide { Machine } {
         let t = tools()

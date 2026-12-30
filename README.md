@@ -169,7 +169,7 @@ wasm2blood writer.wasm --shared-with vault -o writer
 
 Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)` and `writer.new_in(memory)`. A notification from either module can now wake a waiter in the other. The address width must match, the memory must have at least the requested initial size, and its maximum must fit each module's limit. `--shared-with` adds the dependency to a new `package.blood`. In an existing manifest, add `Dep { name: "vault", caps: [] }` to `deps` yourself.
 
-- `new()` still creates a fresh memory. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
+- `new()` creates a fresh memory with the module's own limits, even in a package generated with `--shared-with`. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
 - Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
@@ -397,7 +397,9 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 ### Memory
 
-Each 32-bit linear memory reserves 4 GiB + 16 MiB of address space, once per memory even when several instances share it. By default the generated functions pass it on as a slice in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
+By default each 32-bit linear memory reserves 4 GiB + 16 MiB of address space. The generated functions pass it on as a slice in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
+
+With [`--shared`](#threads), each memory reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
 
 A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
 
