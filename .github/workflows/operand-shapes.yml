@@ -1,0 +1,26 @@
+name: Inspect the sources of SIMD comparison operands and architecture checks
+on: [push]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh build-mask before
+      - name: Expressions after lowering and instructions in each loop
+        run: |
+          for d in target/harness/tests/loop_before_* ; do
+            echo "$d"
+            grep -B 7 -A 3 -E 'f(32x4|64x2)_p(min|max)\(' "$d"/*/code_*.blood | cut -c1-380 | head -50 || true
+            objdump -d "$d"/app/app | grep -E 'call.*uname|call.*host_cpu|call.*host_arch|vmaxps|vminps' | head -16 || true
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: comparison-operands
+          path: target/harness/tests/loop_before_*/*/code_*.blood
+          retention-days: 2
+
