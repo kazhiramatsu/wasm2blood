@@ -1,0 +1,18 @@
+
+// Strict mode for addresses of 32 bits.
+
+/// The sum of address and offset, which fits 32 bits as the memory ends there.
+@inline(always) @overflow(wrap)
+priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a + size > pages.to_u32().to_u64() << 16u64 { assert false }
+  a.to_u32().to_i32()
+}
+
+@inline(always)
+priv fn copy_in(mut m: [u8], d: i32, s: i32, n: i32, pages: i32) {
+  let size: u64 = n.to_u32().to_u64()
+  copy(mut m, within(d, 0u64, size, pages), within(s, 0u64, size, pages), n)
+}
+@inline(always)
+priv fn fill_in(mut m: [u8], d: i32, v: i32, n: i32, pages: i32) { fill(mut m, within(d, 0u64, n.to_u32().to_u64(), pages), v, n) }

@@ -1,0 +1,11 @@
+--- a/runtime/strict64.blood
++++ b/runtime/strict64.blood
+@@ -6,7 +6,7 @@
+ priv fn within(address: i64, offset: u64, size: u64, pages: i32) -> i64 {
+   let end: u64 = pages.to_u32().to_u64() << 16u64
+   let a: u64 = address.to_u64()
+-  if a > end || size > end || a + offset + size > end { assert false }
++  if a + offset + size > end { assert false }
+   (a + offset).to_i64()
+ }
+ @inline(always)

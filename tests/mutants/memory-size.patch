@@ -7,5 +7,5 @@
 -        MEM_SIZE => e.pages(n.a)
 +        MEM_SIZE => e.pages(0)
          IN_MEMORY => e.value(ir, node_id(n.a))
-         TUPLE => {
-             let values = list_id(n.a)
+         FAR => {
+             e.put("far(")

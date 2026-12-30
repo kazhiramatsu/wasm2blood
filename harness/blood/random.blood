@@ -100,8 +100,9 @@ struct Body {
     /// 0 if there is only one table, which never changes. Otherwise there is one more of functions and one of references to the host,
     /// and passive segments. With 2, the first one changes too, but only behind the entries that are used.
     tables: u64
-    /// How many there are.
+    /// How many there are, and a bit for each whether its addresses have 64 bits.
     memories: u64
+    wide: u64
     /// 0 if there are none, and 2 if there also are variables for them, which the older instructions do not know.
     exceptions: u64
     /// Whether to write the older instructions.
@@ -127,7 +128,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         Shape { params: [I64], result: I64 }, Shape { params: [], result: I32 }, Shape { params: [], result: I64 }
         Shape { params: [I32], result: I32 }
     ]
-    let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(), same_lanes(F32), same_lanes(F64), fold()]
+    let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(false), same_lanes(F32), same_lanes(F64), fold()]
     for leaf in leaves() { bodies.push(leaf.clone()) }
     // A third of the modules has no vectors: those are smaller and get further.
     let types = if random.below(3) == 0 { 4u64 } else { 5u64 }
@@ -135,6 +136,9 @@ fn random_module(mut random: Random, old: bool) -> Module {
     // Not from `random` itself, so that a module with one memory is what it has always been.
     let aside = Random { state: random.state ^ 0x5bd1e995 }
     let memories: u64 = if aside.below(3) == 0 { 2 + aside.below(2) } else { 1 }
+    let wide = if aside.below(3) == 0 { aside.below(1 << memories) } else { 0 }
+    let wide_first = wide & 1 != 0
+    if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
     let exceptions: u64 = [0u64, 0, 0, 1, 1, 2][random.below(6)]
@@ -218,7 +222,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         }
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -237,7 +241,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         // The bits of a NaN are up to the engine. A function with several results sees to that itself.
         if kind.more.is_empty() && canon(kind.result) is .Some(c) { out.push_bytes([0x10, c]) }
         if tables > 0 {
-            out.push(0x41)
+            out.push(if wide_first { 0x42 } else { 0x41 })
             signed(mut out, SHOWN)
             out.push_bytes([0x10, SHOW, 0x36, 0, 0])
         }
@@ -268,7 +272,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         one.push_bytes(b)
         code.push(one)
     }
-    let data: Vec<u8> = [0, 0x41, 0, 0x0b]
+    let data: Vec<u8> = [0, if wide_first { 0x42 } else { 0x41 }, 0, 0x0b]
     unsigned(mut data, DATA)
     let before = data.len()
     for v in SPECIAL_64 { for n in 0..8 { data.push((v >> 8 * n & 255).to_u8()) } }
@@ -291,11 +295,12 @@ fn random_module(mut random: Random, old: bool) -> Module {
         }
     }
 
-    let all_memories: Vec<Vec<u8>> = [[1, 1, 3]]
+    let all_memories: Vec<Vec<u8>> = [[if wide_first { 5 } else { 1 }, 1, 3]]
     for n in 1..memories {
-        all_memories.push([1, n.to_u8(), 4])
+        let is_wide = wide >> n & 1 != 0
+        all_memories.push([if is_wide { 5 } else { 1 }, n.to_u8(), 4])
         // Only at the start is something else than in the first.
-        let more: Vec<u8> = [2, n.to_u8(), 0x41, 0, 0x0b]
+        let more: Vec<u8> = [2, n.to_u8(), if is_wide { 0x42 } else { 0x41 }, 0, 0x0b]
         unsigned(mut more, DATA)
         for _ in 0..DATA { more.push(aside.bits().to_u8()) }
         all_data.push(more)
@@ -362,18 +367,25 @@ priv fn same_lanes(ty: u8) -> Vec<u8> {
 priv fn fold() -> Vec<u8> { [0, 0x20, 0, 0xfd, 29, 0, 0x42, 29, 0x89, 0x20, 0, 0xfd, 29, 1, 0x7c, 0x0b] }
 
 /// Changes every global but the fuel, and the eight bytes at the address that it is given.
-priv fn touch() -> Vec<u8> {
-    [
+priv fn touch(wide: bool) -> Vec<u8> {
+    let body: Vec<u8> = [
         0
         0x23, 1, 0x41, 1, 0x6a, 0x24, 1 // i32 + 1
         0x23, 2, 0x42, 3, 0x7c, 0x24, 2 // i64 + 3
         0x23, 1, 0xb2, 0x24, 3, 0x23, 2, 0xb9, 0x24, 4 // The others, made from those.
         0x23, 5, 0x23, 1, 0xfd, 17, 0xfd, 110, 0x24, 5
-        0x20, 0, 0x41, 0xff, 0x1f, 0x71, 0x20, 0, 0x41, 0xff, 0x1f, 0x71 // The address, twice.
-        0x29, 0, 0, 0x42, 0x7f, 0x85, 0x37, 0, 0 // All bits the other way round.
-        0x23, 1, 0x0b
     ]
+    let address: Vec<u8> = [0x20, 0, 0x41, 0xff, 0x1f, 0x71]
+    if wide { address.push(EXTEND) }
+    body.push_bytes(address)
+    body.push_bytes(address)
+    // All bits the other way round.
+    body.push_bytes([0x29, 0, 0, 0x42, 0x7f, 0x85, 0x37, 0, 0, 0x23, 1, 0x0b])
+    body
 }
+
+/// `i64.extend_i32_u`
+const EXTEND: u8 = 0xad
 
 /// x * 3 + 1, x ^ 85, rotl(x, 5) and x + 77.
 priv fn leaves() -> Vec<Vec<u8>> {
@@ -387,7 +399,7 @@ priv fn leaves() -> Vec<Vec<u8>> {
 priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
-        budget: 0, branchy: false, tables: 0, memories: 1, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.out.push(0)
     for n in 0..tags.len() {
@@ -406,7 +418,7 @@ priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
-        budget: 0, branchy: false, tables: 0, memories: 1, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
     let last = tags.len() - 1
@@ -848,6 +860,7 @@ priv fn Body.extreme(mut b: Body, ty: u8) {
     // Out of the table at the start of the data.
     b.value(I32, 1)
     b.masked(if ty == V128 { 48 } else if wide { 56 } else { 60 })
+    b.widen(0)
     if ty == V128 { b.put([0xfd, 0, 0]) } else { b.put([if wide { 0x2b } else { 0x2a }, 0]) }
     unsigned(mut b.out, if wide { 0 } else { SPECIAL_64.len() * 8 })
     b.local(0x21, local)
@@ -936,33 +949,45 @@ priv fn Body.statement(mut b: Body, depth: u64) {
     } else if what <= 6 && b.types == 5 && b.below(3) == 0 {
         // A whole vector or one lane.
         let size = b.below(5)
-        b.address()
+        let memory = b.address()
         b.value(V128, 3)
         b.out.push(0xfd)
-        b.access(if size == 4 { 11 } else { 88 + size.to_u8() }, size)
+        b.access(if size == 4 { 11 } else { 88 + size.to_u8() }, size, memory)
         if size < 4 { b.out.push(b.below(16 >> size).to_u8()) }
     } else if what <= 6 {
         let (op, ty, align) = STORES[b.below(9)]
-        b.address()
+        let memory = b.address()
         b.value(ty, 3)
         b.canon(ty)
-        b.access(op, align)
+        b.access(op, align, memory)
     } else if what == 7 {
         // Up to 1023 bytes, which may overlap.
-        b.address()
-        if b.below(2) == 0 { b.address() } else { b.value(I32, 1) }
+        let (to, from) = (b.address(), b.memory())
+        if b.below(2) == 0 {
+            b.value(I32, 2)
+            b.masked(if b.below(4) == 0 { 0x7fff } else { 0xfff })
+        } else {
+            b.value(I32, 1)
+        }
         let copy = b.below(2) == 0
-        if copy { b.masked(0xfff) }
+        if copy {
+            b.masked(0xfff)
+            b.widen(from)
+        }
         if b.below(3) == 0 {
             b.put([0x41, 16])
         } else {
             b.value(I32, 1)
             b.masked(1023)
         }
-        if copy { b.put([0xfc, 10, b.memory(), b.memory()]) } else { b.put([0xfc, 11, b.memory()]) }
+        // The count is as long as the shorter address.
+        if !copy || b.is_wide(from) { b.widen(to) }
+        if copy { b.put([0xfc, 10, to, from]) } else { b.put([0xfc, 11, to]) }
     } else if what == 8 {
         if b.below(4) == 0 {
-            b.put([0x41, 1, 0x40, b.memory(), 0x1a])
+            let memory = b.memory()
+            b.place(memory, 1)
+            b.put([0x40, memory, 0x1a])
         } else {
             let ty = b.ty()
             b.value(ty, 2)
@@ -1010,9 +1035,8 @@ priv fn Body.tail_call(mut b: Body) {
     b.put([0x04, 0x40])
     b.labels.push(false)
     // What was counted so far is lost otherwise.
-    b.put([0x41])
     let place = 4096 + 8 * b.below(13).to_i64()
-    signed(mut b.out, place)
+    b.place(0, place)
     b.local(0x20, b.witness)
     b.put([0x37, 3, 0])
     let heir = b.heirs[b.below(b.heirs.len())]
@@ -1144,17 +1168,32 @@ priv fn Body.byte(mut b: Body) {
     }
 }
 
-priv fn Body.address(mut b: Body) {
+/// An address in one of the memories. Returns which.
+priv fn Body.address(mut b: Body) -> u8 {
+    let memory = b.memory()
     b.value(I32, 2)
     b.masked(if b.below(4) == 0 { 0x7fff } else { 0xfff })
+    b.widen(memory)
+    memory
+}
+
+priv fn Body.is_wide(b: Body, memory: u8) -> bool { b.wide >> memory.to_u64() & 1 != 0 }
+
+/// Makes an i32 an address in this memory.
+priv fn Body.widen(mut b: Body, memory: u8) { if b.is_wide(memory) { b.out.push(EXTEND) } }
+
+/// A constant address in this memory.
+priv fn Body.place(mut b: Body, memory: u8, at: i64) {
+    b.out.push(if b.is_wide(memory) { 0x42 } else { 0x41 })
+    signed(mut b.out, at)
 }
 
 /// Some addresses and offsets meet, so that loads see what was stored.
-priv fn Body.access(mut b: Body, op: u8, align: u64) {
+priv fn Body.access(mut b: Body, op: u8, align: u64, memory: u8) {
     let aligned = b.below(align + 1).to_u8()
     let offset = if b.below(3) == 0 { b.below(0x7000) } else { b.below(16) }
     b.put([op])
-    b.put(place(b.memory(), aligned))
+    b.put(place(memory, aligned))
     unsigned(mut b.out, offset)
 }
 
@@ -1226,22 +1265,22 @@ priv fn Body.load(mut b: Body, ty: u8) {
     if ty == V128 && b.below(3) == 0 {
         // One lane.
         let size = b.below(4)
-        b.address()
+        let memory = b.address()
         b.value(V128, 1)
         b.out.push(0xfd)
-        b.access(84 + size.to_u8(), size)
+        b.access(84 + size.to_u8(), size, memory)
         b.out.push(b.below(16 >> size).to_u8())
         return
     }
-    b.address()
+    let memory = b.address()
     if ty == V128 {
         let (op, align) = VECTOR_LOADS[b.below(13)]
         b.out.push(0xfd)
-        b.access(op, align)
+        b.access(op, align, memory)
         return
     }
     let (op, align): (u8, u64) = match ty { I32 => LOADS32[b.below(5)], I64 => LOADS64[b.below(7)], F32 => (0x2a, 2), _ => (0x2b, 3) }
-    b.access(op, align)
+    b.access(op, align, memory)
 }
 
 priv fn Body.value(mut b: Body, ty: u8, most: u64) {
@@ -1337,7 +1376,7 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
             if kind == 0 {
                 b.put([0x23, g])
             } else {
-                b.int(at)
+                b.place(memory, at)
                 b.put(load)
             }
         }
@@ -1346,26 +1385,26 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
         b.value(ty, depth)
         b.put([0x24, g, 0x23, g])
     } else if kind == 3 {
-        b.int(at)
+        b.place(memory, at)
         b.put(load)
-        b.int(at)
+        b.place(memory, at)
         b.value(ty, depth)
         b.canon(ty)
         b.put(store)
-        b.int(at)
+        b.place(memory, at)
         b.put(load)
     } else {
         // Copies of 16 bytes have code of their own. Here they overlap what is read and, often, themselves.
-        b.int(at)
+        b.place(memory, at)
         b.put(load)
         let to = at - b.below(12).to_i64()
         let from = at + b.below(24).to_i64() - 12
-        b.int(std.num.max(to, 0))
-        b.int(std.num.max(from, 0))
+        b.place(memory, std.num.max(to, 0))
+        b.place(memory, std.num.max(from, 0))
         let sizes: [i64; 5] = [16, 16, 16, 13, 40]
-        b.int(sizes[b.below(5)])
+        b.place(memory, sizes[b.below(5)])
         b.put([0xfc, 10, memory, memory])
-        b.int(at)
+        b.place(memory, at)
         b.put(load)
     }
     b.put(add)
@@ -1427,10 +1466,10 @@ priv fn Body.table_statement(mut b: Body) {
             b.put([0xfc, 15, 1, 0x1a])
         }
         8 | 9 => {
-            b.address()
+            let memory = b.address()
             b.small(31)
             b.small(31)
-            b.put([0xfc, 8, 1 + b.below(2).to_u8(), b.memory()])
+            b.put([0xfc, 8, 1 + b.below(2).to_u8(), memory])
         }
         10 => {
             if b.tables < 2 { return }

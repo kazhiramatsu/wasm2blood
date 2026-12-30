@@ -388,7 +388,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         }
         TUPLE => e.scan_list(ir, list_id(n.a))
         THROW => e.scan_list(ir, list_id(n.b))
-        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
             if n.kind != SELECT && (ir.memory_of(node_id(n.a)) == 0 || n.kind == MEM_COPY && ir.memory_of(node_id(n.b)) == 0) { e.uses_memory = true }
@@ -594,7 +594,7 @@ priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
             || operands & 2 != 0 && reads_memory(ir, node_id(n.b)) || operands & 4 != 0 && reads_memory(ir, node_id(n.c))
     }
     match n.kind {
-        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => reads_memory(ir, node_id(n.a))
+        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | FAR | NARROW => reads_memory(ir, node_id(n.a))
         SELECT => reads_memory(ir, node_id(n.a)) || reads_memory(ir, node_id(n.b)) || reads_memory(ir, node_id(n.c))
         I32 | I64 | F32 | F64 | LOCAL | SLOT | GLOBAL | MEM_SIZE => false
         _ => true
@@ -773,6 +773,18 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         }
         MEM_SIZE => e.pages(n.a)
         IN_MEMORY => e.value(ir, node_id(n.a))
+        FAR => {
+            e.put("far(")
+            e.value(ir, node_id(n.a))
+            e.put(", ")
+            e.out.push_u64(n.b.to_u64() | n.c.to_u64() << 32)
+            e.put("u64)")
+        }
+        NARROW => {
+            e.put("std.num.min(")
+            e.value(ir, node_id(n.a))
+            e.put(".to_u64(), 4294967295u64).to_u32().to_i32()")
+        }
         TUPLE => {
             let values = list_id(n.a)
             e.put("(")
@@ -1360,7 +1372,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
             let length = ir.get(node_id(n.c))
             let (to, from) = (ir.memory_of(node_id(n.a)), ir.memory_of(node_id(n.b)))
-            let short = length.kind == I32 && length.a == 16 && !e.strict && to == from
+            let short = is_integer(length, 16) && !e.strict && to == from
             e.put(if short { "copy16" } else if to == from { "copy" } else { "copy_between" })
             e.put(if e.strict { "_in(mut " } else { "(mut " })
             e.memory(to)

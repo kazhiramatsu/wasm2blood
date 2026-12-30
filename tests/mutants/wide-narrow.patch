@@ -1,0 +1,13 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -781,9 +781,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
+             e.put("u64)")
+         }
+         NARROW => {
+-            e.put("std.num.min(")
+             e.value(ir, node_id(n.a))
+-            e.put(".to_u64(), 4294967295u64).to_u32().to_i32()")
++            e.put(".to_u32().to_i32()")
+         }
+         TUPLE => {
+             let values = list_id(n.a)

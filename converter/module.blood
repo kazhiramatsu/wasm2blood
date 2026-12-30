@@ -33,9 +33,10 @@ pub struct Export { name: Span, func: u32 }
 @derive(Copy)
 pub struct GlobalExport { name: Span, global: u32 }
 
-/// What a table holds, how many it holds at the start, and at most. If it is an import (`host`), it may be larger at the start.
+/// What a table holds, how many it holds at the start, and at most. If it is an import (`host`), it may be larger at the start. A `wide`
+/// one has indices of 64 bits.
 @derive(Copy)
-pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false }
+pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false, wide: bool = false }
 
 /// More than this no table grows to, nor in other implementations.
 const MAX_TABLE: u64 = 10_000_000
@@ -53,12 +54,23 @@ pub struct Entry { index: u32, func: u32 }
 /// `at` is the place in the memory, unless the expression `base` gives that. For passive ones, it is the place in `G.passive`, which has
 /// them all.
 @derive(Copy)
-pub struct Data { at: u32, bytes: Span, passive: bool = false, base: Option<Span> = .None, memory: u32 = 0 }
+pub struct Data { at: u64, bytes: Span, passive: bool = false, base: Option<Span> = .None, memory: u32 = 0 }
 
 /// If it is an import (`host`), it may have more than `pages` at the start. `data_end` is where the last one of the active segments ends
-/// whose place is known.
+/// whose place is known. A `wide` one has addresses of 64 bits.
 @derive(Copy)
-pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0 }
+pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0, wide: bool = false }
+
+/// The most pages that a wide memory gets, unless it has more from the start: 16 GiB, as in browsers.
+const MAX_PAGES: u64 = 0x4_0000
+/// The same if the module names no maximum, as address space is not free everywhere.
+const DEFAULT_PAGES: u64 = 0x2_0000
+/// No memory may start with more: 1 TiB.
+const TOO_MANY_PAGES: u64 = 0x100_0000
+
+/// The type of addresses and indices.
+@inline
+fn index_type(wide: bool) -> Ty { if wide { .I64 } else { .I32 } }
 
 /// What an exception is one of. `ty` is the canonical type of its values. Tags are the same if their `id`, from 1 on, is: only imports
 /// with the same name are.
@@ -88,6 +100,8 @@ pub struct Module {
     bodies: Vec<Span> = []
     tables: Vec<Table> = []
     memories: Vec<Memory> = []
+    /// Whether any is wide. Then all addresses have 64 bits.
+    wide: bool = false
     /// The one that is exported as `memory`, which WASI works with.
     main_memory: u32 = 0
     tags: Vec<Tag> = []
@@ -369,11 +383,11 @@ fn Module.read_function(mut m: Module, mut r: Reader) fails { Fault } {
 }
 
 /// Returns the minimum and the maximum. `flags` has been checked.
-fn Reader.limits(mut r: Reader, has_max: bool, most: u64) -> (u64, Option<u64>) fails { Fault } {
-    let min = r.u32()?.to_u64()
+fn Reader.limits(mut r: Reader, has_max: bool, wide: bool, most: u64) -> (u64, Option<u64>) fails { Fault } {
+    let min = if wide { r.u64()? } else { r.u32()?.to_u64() }
     if min > most { fail Fault.Limits }
     if !has_max { return (min, .None) }
-    let max = r.u32()?.to_u64()
+    let max = if wide { r.u64()? } else { r.u32()?.to_u64() }
     if max > most || max < min { fail Fault.Limits }
     (min, .Some(max))
 }
@@ -384,18 +398,30 @@ priv fn Module.read_table(mut m: Module, mut r: Reader, host: bool) fails { Faul
     let ty = r.value_type(m.types.len())?
     if !ty.is_reference() { fail Fault.Type }
     let flags = r.byte()?
-    if flags > 1 { fail Error { message: "64-bit and shared tables are not supported" } }
-    let (size, max) = r.limits(flags == 1, 0xffff_ffff)?
-    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host })
+    if flags & ~5u8 != 0 { fail Error { message: "shared tables are not supported" } }
+    let wide = flags & 4 != 0
+    let (size, max) = r.limits(flags & 1 != 0, wide, if wide { 0xffff_ffff_ffff_ffff } else { 0xffff_ffff })?
+    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host, wide })
 }
 
 fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r, false)? } }
 
 priv fn Module.read_memory(mut m: Module, mut r: Reader, host: bool) fails { Fault, Error } {
     let flags = r.byte()?
-    if flags > 1 { fail Error { message: "64-bit and shared memories are not supported" } }
-    let (min, max) = r.limits(flags == 1, 65536)?
-    m.memories.push(Memory { pages: min, max: max ?? 65536, host })
+    if flags & ~5u8 != 0 { fail Error { message: "shared memories are not supported" } }
+    let wide = flags & 4 != 0
+    let (min, max) = r.limits(flags & 1 != 0, wide, if wide { 0x1_0000_0000_0000 } else { 65536 })?
+    if min > TOO_MANY_PAGES { fail Error { message: "a memory is too large" } }
+    let most = if wide { std.num.max(min, least(max ?? DEFAULT_PAGES, MAX_PAGES)) } else { max ?? 65536 }
+    m.memories.push(Memory { pages: min, max: most, host, wide })
+    if wide { m.wide = true }
+}
+
+/// How much address space each memory takes if any is wide, without what comes on top for offsets.
+fn Module.reserved(m: Module) -> u64 {
+    let size: u64 = 1 << 32
+    for memory in m.memories { while memory.max << 16 > size { size <<= 1 } }
+    size
 }
 
 fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
@@ -464,8 +490,9 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if s.mode == .Active {
             if flags & 2 != 0 { s.table = r.u32()? }
             if s.table >= m.tables.len() { fail Fault.Index }
-            match m.constant(mut r, .I32)? {
-                .Known(bits) => { s.at = bits.low.to_u32() }
+            match m.constant(mut r, index_type(m.tables[s.table].wide))? {
+                // No table is as large as the largest number.
+                .Known(bits) => { s.at = least(bits.low, 0xffff_ffff).to_u32() }
                 .Code(code) => { s.base = .Some(code) }
                 .Import => ()
             }
@@ -581,20 +608,20 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if flags > 2 { fail Fault.Type }
         if flags == 1 {
             let bytes = r.span()?
-            m.data.push(Data { at: m.passive_size.to_u32(), bytes, passive: true })
+            m.data.push(Data { at: m.passive_size, bytes, passive: true })
             m.passive_size += bytes.len.to_u64()
             continue
         }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
         if memory >= m.memories.len() { fail Fault.NoMemory }
-        let init = m.constant(mut r, .I32)?
+        let init = m.constant(mut r, index_type(m.memories[memory].wide))?
         let bytes = r.span()?
         match init {
             .Known(bits) => {
-                let end = bits.low + bytes.len.to_u64()
+                let end = bits.low.saturating_add(bytes.len.to_u64())
                 if end > m.memories[memory].pages << 16 && !m.memories[memory].host { fail Error { message: "a data segment does not fit in the initial memory" } }
                 m.memories[memory].data_end = std.num.max(m.memories[memory].data_end, end)
-                m.data.push(Data { at: bits.low.to_u32(), bytes, memory })
+                m.data.push(Data { at: bits.low, bytes, memory })
             }
             .Code(code) => m.data.push(Data { at: 0, bytes, base: .Some(code), memory })
             .Import => ()

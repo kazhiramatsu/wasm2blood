@@ -27,6 +27,14 @@ fn Reader.u32(mut r: Reader) -> u32 fails { Fault } {
     r.long_unsigned(first, 32)?.to_u32()
 }
 
+/// One of up to 64 bits.
+@inline
+fn Reader.u64(mut r: Reader) -> u64 fails { Fault } {
+    let first = r.byte()?
+    if first < 128 { return first.to_u64() }
+    r.long_unsigned(first, 64)?
+}
+
 fn Reader.long_unsigned(mut r: Reader, first: u8, bits: u64) -> u64 fails { Fault } {
     let value = (first & 127).to_u64()
     let shift: u64 = 7

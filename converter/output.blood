@@ -73,14 +73,20 @@ fn write_manifest(mut out: std.bytes.Bytes, p: Plan) {
 
 fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     write_header(mut out, p.name)
-    out.push_str(MEMORY)
-    if p.strict { out.push_str(STRICT) }
-    if p.inits { out.push_str(SEGMENTS) }
-    if p.module.memories.len() > 1 { out.push_str(MEMORIES) }
+    let wide = p.module.wide
+    if wide { out.push_str("priv const RESERVED: u64 = ${p.module.reserved()}u64\npriv const LEN: u64 = ${p.module.reserved() + (16 << 20)}u64\n\n") }
+    out.push_str(if wide { MEMORY64 } else { MEMORY32 })
+    write_accesses(mut out, MEMORY, wide)
+    if p.strict {
+        out.push_str(if wide { STRICT64 } else { STRICT32 })
+        write_accesses(mut out, STRICT, wide)
+    }
+    if p.inits { write_copies(mut out, SEGMENTS, wide, ["d"]) }
+    if p.module.memories.len() > 1 { write_copies(mut out, MEMORIES, wide, ["d", "s", "n"]) }
     if p.module.keeps { out.push_str(TABLES) }
     if p.exceptions { write_exceptions(mut out, p.module) }
-    if p.vectors { out.push_str(SIMD) }
-    if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
+    if p.vectors { write_accesses(mut out, SIMD, wide) }
+    if p.vectors && p.strict { write_accesses(mut out, STRICT_SIMD, wide) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
         .Auto => {
@@ -94,6 +100,22 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         .Original => ()
     }
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+}
+
+/// Loads and stores, whose addresses have 64 bits if any memory is wide.
+priv fn write_accesses(mut out: std.bytes.Bytes, text: str, wide: bool) {
+    if !wide {
+        out.push_str(text)
+        return
+    }
+    out.push_str(text.replace("address: i32", "address: i64").replace("address.to_u32().to_u64()", "place(address)"))
+}
+
+/// Functions with addresses and counts, of which the parameters `numbers` then have 64 bits.
+priv fn write_copies(mut out: std.bytes.Bytes, text: str, wide: bool, numbers: [str]) {
+    let result = text.clone()
+    if wide { for name in numbers { result = result.replace(" $name: i32", " $name: i64").replace("$name.to_u32().to_u64()", "$name.to_u64()") } }
+    out.push_str(result)
 }
 
 /// What the runtime has for exceptions.
@@ -140,7 +162,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let pages = memory.pages
     // The old heap inside the initial memory is no longer touched, so the arena may use as much elsewhere.
     let max = memory.max
-    max = if extra > 0 { least(max + pages + extra, 65535) } else { least(max, 65536) }
+    if extra > 0 { max = least(max + pages + extra, 65535) }
 
     out.push_str("/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32")
     for f in fields { out.push_str(", priv ${f.name}: i32") }
@@ -184,7 +206,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 1..p.module.memories.len() {
         let other = p.module.memories[i]
         out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
-        out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${least(other.max, 65536)}i32" })
+        out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
     }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for i in 0..p.module.globals.len() {
@@ -197,7 +219,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
             let size = if of.host { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
-            out.push_str("  let b$i: u64 = ${p.module.code_text(wasm, code)}.to_u32().to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
+            let narrow = if of.wide { "" } else { ".to_u32()" }
+            out.push_str("  let b$i: u64 = ${p.module.code_text(wasm, code)}$narrow.to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
         }
     }
     for i in 0..p.data_files.len() {
@@ -211,7 +234,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
         if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
-        let at = if s.base is .Some(code) { p.module.code_text(wasm, code) } else { "${s.at.to_i32()}i32" }
+        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide) } else { "${s.at.to_i32()}i32" }
         out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
@@ -219,8 +242,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if first is .Some(func) { out.push_str(if p.asks.func(func).throws { "  f$func(mut mem, mut g) catch { _ => { assert false } }\n" } else { "  f$func(mut mem, mut g)\n" }) }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
-    for i in 1..p.module.memories.len() { write_accessors(mut out, i) }
-    out.push_str(ACCESSORS)
+    for i in 1..p.module.memories.len() { write_accessors(mut out, i, p.module.memories[i].wide) }
+    write_copies(mut out, ACCESSORS, p.module.first_memory().wide, ["at", "len"])
     write_exports(mut out, p, wasm, initializer)
     out.push_str("\n")
     write_dispatchers(mut out, p, wasm)
@@ -269,11 +292,12 @@ pub fn memory_pages(i: Instance) -> i32 { i.g.pages }
 "
 
 /// What the caller can do with a memory that is not the first.
-priv fn write_accessors(mut out: std.bytes.Bytes, memory: u64) {
-    out.push_str("/// What there is for the first memory below, for memory $memory.\npub fn write_bytes_$memory(mut i: Instance, at: i32, bytes: [u8]) {\n  let from: u64 = at.to_u32().to_u64()\n")
+priv fn write_accessors(mut out: std.bytes.Bytes, memory: u64, wide: bool) {
+    let (ty, narrow) = if wide { ("i64", "") } else { ("i32", ".to_u32()") }
+    out.push_str("/// What there is for the first memory below, for memory $memory.\npub fn write_bytes_$memory(mut i: Instance, at: $ty, bytes: [u8]) {\n  let from: u64 = at$narrow.to_u64()\n")
     out.push_str("  let _n: u64 = std.slice.copy_from(mut i.g.m$memory[from..from + bytes.len()], bytes)\n}\n")
-    out.push_str("pub fn bytes_$memory(i: Instance, at: i32, len: i32) -> [u8] from { i } {\n  let from: u64 = at.to_u32().to_u64()\n  i.g.m$memory[from..from + len.to_u32().to_u64()]\n}\n")
-    out.push_str("pub fn read_bytes_$memory(i: Instance, at: i32, len: i32) -> Vec<u8> { bytes_$memory(i, at, len).to_vec() }\n")
+    out.push_str("pub fn bytes_$memory(i: Instance, at: $ty, len: $ty) -> [u8] from { i } {\n  let from: u64 = at$narrow.to_u64()\n  i.g.m$memory[from..from + len$narrow.to_u64()]\n}\n")
+    out.push_str("pub fn read_bytes_$memory(i: Instance, at: $ty, len: $ty) -> Vec<u8> { bytes_$memory(i, at, len).to_vec() }\n")
     out.push_str("pub fn memory_pages_$memory(i: Instance) -> i32 { i.g.pages$memory }\n\n")
 }
 
@@ -289,7 +313,7 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 }
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
-    let reserved = reserved_names(p.name)
+    let reserved = reserved_names(p.name, p.module.wide)
     for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
     if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
@@ -568,9 +592,9 @@ priv fn hash_of(name: str) -> u64 {
 
 /// Hashes of the names that exports must not take: the public API and every runtime function. Another name with the same hash would
 /// only get a `_` that it does not need.
-priv fn reserved_names(package: str) -> Set<u64> {
+priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, STRICT, SEGMENTS, MEMORIES, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
+    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
@@ -585,6 +609,7 @@ priv fn reserved_names(package: str) -> Set<u64> {
         }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
+    if wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }
     let _ = names.insert(hash_of(package))
     names
 }
@@ -674,7 +699,7 @@ priv fn Data.cut(d: Data, wasm: [u8], mut pieces: Vec<Piece>) {
         }
         while start < stop {
             let len = least(stop - start, LITERAL)
-            pieces.push(Piece { at: d.at.to_u64() + start - from, bytes: Span { at: start.to_u32(), len: len.to_u32() } })
+            pieces.push(Piece { at: d.at + start - from, bytes: Span { at: start.to_u32(), len: len.to_u32() } })
             start += len
         }
         start = next

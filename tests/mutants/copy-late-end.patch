@@ -1,6 +1,6 @@
---- a/runtime/memory.blood
-+++ b/runtime/memory.blood
-@@ -158,13 +158,13 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+--- a/runtime/memory32.blood
++++ b/runtime/memory32.blood
+@@ -45,13 +45,13 @@ priv fn copy_all(move w: [u8], d: i32, s: i32, n: i32) {
      return
    }
    if d.to_u32() - s.to_u32() >= size {

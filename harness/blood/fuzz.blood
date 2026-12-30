@@ -21,7 +21,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
     // What the converter does not do. Of relaxed SIMD, several results are right: [[Body.relaxed]] has what gives only one.
     for off in [
-        "gc", "memory64", "relaxed-simd", "threads"
+        "gc", "relaxed-simd", "threads"
         "wide-arithmetic", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
@@ -31,6 +31,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let references = r.below(2) == 0
     let aside = Random { state: r.state ^ 0x5bd1e995 }
     let several = aside.below(3) == 0
+    let wide = aside.below(3) == 0
     let numbers = [
         ("--reference-types-enabled", "$references"), ("--max-tables", if references { "3" } else { "1" }), ("--table-max-size-required", "true")
         ("--extended-const-enabled", "${r.below(2) == 0}"), ("--exceptions-enabled", "${references && r.below(2) == 0}"), ("--tail-call-enabled", "${r.below(2) == 0}")
@@ -39,7 +40,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
         ("--max-imports", "0"), ("--min-funcs", "1"), ("--max-funcs", "${1 + r.below(12)}"), ("--max-instructions", "${20 + r.below(400)}")
         ("--max-nesting-depth", "${4 + r.below(20)}"), ("--min-memories", "1"), ("--max-memories", if several { "3" } else { "1" })
-        ("--max-memory32-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
+        ("--max-memory32-bytes", "393216"), ("--memory64-enabled", "$wide"), ("--max-memory64-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
     ]
     for (name, value) in numbers {
         all.push(name.clone())
@@ -81,7 +82,7 @@ priv fn step(kind: str, action: Option<Action>) -> Step {
 }
 
 /// A module to try, the module that Wasmtime gets, and the calls to make. `memories` are the names of its exported memories as `answers`
-/// takes them, and `places` their indices, as behind `MEMORY_HASH`.
+/// takes them, and `places` their indices, as behind `MEMORY_HASH`, with a `w` if the addresses have 64 bits.
 struct Case { wasm: str, asked: str, calls: Vec<Action>, memories: str, places: str }
 
 /// A name as `answers` reads it. It may be empty, and it may contain anything.
@@ -95,7 +96,7 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
         if e.item == .Function { functions.push(e.clone()) }
         if e.item == .Memory {
             memories.push(hex(e.name))
-            places.push(" ${e.index}")
+            places.push(if o.wide[e.index] { " ${e.index}w" } else { " ${e.index}" })
         }
     }
     if functions.is_empty() { return .None }

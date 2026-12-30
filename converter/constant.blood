@@ -132,6 +132,12 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
     stack[0].clone()
 }
 
+/// The expression as an index of 32 bits; see [[Lower.narrow]].
+fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool) -> str {
+    let text = m.code_text(wasm, code)
+    if wide { "std.num.min($text.to_u64(), 4294967295u64).to_u32().to_i32()" } else { text }
+}
+
 // ---- output ----
 
 /// The function in `imports.blood` for an import that is none itself.

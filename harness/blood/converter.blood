@@ -3,8 +3,8 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 15] = [
-    "memory", "strict", "segments", "memories", "tables", "simd", "strict_simd", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files"
+const TEXTS: [str; 19] = [
+    "memory", "memory32", "memory64", "strict", "strict32", "strict64", "segments", "memories", "tables", "simd", "strict_simd", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files"
     "callbacks"
 ]
 
@@ -55,7 +55,7 @@ const SHARE: u64 = 40
 
 /// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last three
 /// proposals change the meaning of bytes that are wrong in WebAssembly 3.0.
-const FEATURES: str = "all,-memory64,-stack-switching,-custom-descriptors,-compact-imports"
+const FEATURES: str = "all,-stack-switching,-custom-descriptors,-compact-imports"
 
 /// Ways to translate.
 priv fn ways() -> Vec<Vec<str>> {
