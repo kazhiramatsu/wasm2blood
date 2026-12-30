@@ -111,8 +111,8 @@ pub struct Emit {
     /// The cost beyond which the text will not be used.
     priv give_up: u32 = 0
     priv uses_flag: bool = false
-    /// At least one vector load must be kept distinct from a previous store.
-    priv hide_offset: bool = false
+    /// An opaque zero keeps a vector comparison or load distinct after inlining.
+    needs_bias: bool = false
     /// Whether it has few vectors, and then the amounts by which it turns lanes in loops.
     priv has_room: bool = false
     priv turns: Vec<u32> = []
@@ -217,7 +217,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.max_cost = 0
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
-    e.hide_offset = false
+    e.needs_bias = false
     e.turns.clear()
     let vectors = 0u32
     for ty in locals { if ty == .V128 { vectors += 1 } }
@@ -271,8 +271,8 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
         }
     }
     if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
-    // A single opaque zero keeps the address calculation out of inner loops.
-    if e.hide_offset { insert(mut e.out, after_lets, "\n let bias = std.u64.black_box(0u64)") }
+    // Share the opaque zero across comparisons and addresses in inner loops.
+    if e.needs_bias { insert(mut e.out, after_lets, "\n let bias = std.u64.black_box(0u64)") }
     if e.catches { insert(mut e.out, after_lets, "\n let ex: bool = false") }
     for by in e.turns { insert(mut e.out, after_lets, "\n let r$by: u32 = turn(${by}u32)") }
     e.put("\n}\n")
@@ -1023,7 +1023,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         if s.form is .Store | .StoreLane { e.start_store() } else { e.start_load() }
         e.address(ir, node_id(n.b), n.a)
         if op == V128_LOAD && n.c == 1 {
-            e.hide_offset = true
+            e.needs_bias = true
             e.put(" + bias")
         }
         if s.count > 1 {
