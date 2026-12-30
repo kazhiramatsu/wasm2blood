@@ -365,6 +365,15 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "only loops may be slower, each named once" {
+    let names: Set<str> = Set.new()
+    for (name, why) in SKIPPED {
+        assert LOOPS.to_vec().contains(name) && why.len() > 0
+        names.insert(name.clone())
+    }
+    assert names.len() == SKIPPED.len()
+}
+
 test "the loops for SIMD contain every instruction" {
     provide { Machine } {
         let t = tools()

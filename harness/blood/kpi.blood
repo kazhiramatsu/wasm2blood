@@ -21,6 +21,8 @@ pub enum Value {
     Workloads
     /// How many SIMD programs and loops there are.
     Covered
+    /// How many of the loops Blood can express with the instructions of the processor.
+    Counted
     /// One of the raw numbers.
     Number(str)
     /// The largest of some raw numbers.
@@ -221,9 +223,14 @@ fn kpis() -> Vec<Kpi> {
             value: .Mean { group: "run", base: "native", what: "ms" }
         }
         Kpi {
-            id: "simd.covered", title: "SIMD programs and loops", kind: .Record, limit: .AtLeast(46.0), noise: 0.0
-            how: "Number of programs (of 7) and loops (of 40) that the KPIs for SIMD cover. The others are left out because Blood itself makes it impossible to be the fastest; the report names them. When the number changes, these KPIs are not compared with the previous commit"
+            id: "simd.covered", title: "SIMD programs and loops", kind: .Record, limit: .AtLeast(47.0), noise: 0.0
+            how: "Number of programs and loops that the KPIs for SIMD cover. When it changes, these KPIs are not compared with the previous commit"
             value: .Covered
+        }
+        Kpi {
+            id: "loop.counted", title: "SIMD instructions that Blood can express", kind: .Record, limit: .AtLeast(40.0), noise: 0.0
+            how: "Number of loops, of 40, that have to be at least as fast as in Wasmer and Wasmtime. Blood has no operation for the others; the report names them, and they are part of the means"
+            value: .Counted
         }
         Kpi {
             id: "simd.wasmer.time.worst", title: "SIMD: run time vs Wasmer (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
@@ -267,7 +274,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "loop.slower", title: "SIMD instructions slower than in Wasmer or Wasmtime", kind: .Must, limit: .AtMost(0.0), noise: 0.0
-            how: "Number of these loops that take over 5% longer than in one of the two. Where all of them use the same instruction of the processor, there can only be a tie"
+            how: "Number of these loops that take over 5% longer than in one of the two, without those that need an instruction which Blood cannot express; the report names them. Where all of them use the same instruction of the processor, there can only be a tie"
             value: .Slower { bases: ["wasmer", "wasmtime"], factor: 1.05 }
         }
         Kpi {
@@ -399,11 +406,8 @@ priv fn Results.quotient(r: Results, over: str, under: str) -> Option<f64> { .So
 /// What a group of KPIs covers. There is no native SQLite: only the module is at hand, not the source it was made from.
 priv fn covered(group: str, base: str) -> Vec<str> {
     if group == "convert" { return CONVERTED.to_vec() }
-    if group == "simd" || group == "loop" {
-        let all: Vec<str> = []
-        for name in (if group == "simd" { SIMD.to_vec() } else { LOOPS.to_vec() }) { if !is_skipped(name) { all.push(name.clone()) } }
-        return all
-    }
+    if group == "simd" { return SIMD.to_vec() }
+    if group == "loop" { return LOOPS.to_vec() }
     if base == "native" { WORKLOADS[0..7].to_vec() } else { WORKLOADS.to_vec() }
 }
 
@@ -429,10 +433,12 @@ priv fn Results.mean(r: Results, pairs: Vec<(str, str)>) -> Option<f64> {
 fn Kpi.of(k: Kpi, r: Results) -> Option<f64> {
     match k.value {
         .Workloads => .Some(WORKLOADS.len().to_f64())
-        .Covered => .Some((covered("simd", "").len() + covered("loop", "").len()).to_f64())
+        .Covered => .Some((SIMD.len() + LOOPS.len()).to_f64())
+        .Counted => .Some((LOOPS.len() - SKIPPED.len()).to_f64())
         .Slower { bases, factor } => {
             let slower = 0.0f64
-            for name in covered("loop", "") {
+            for name in LOOPS {
+                if is_skipped(name) { continue }
                 for base in bases {
                     if r.ratio("loop", "blood", base, name, "ms")? > factor {
                         slower += 1.0
@@ -479,8 +485,8 @@ priv fn Kpi.scope(k: Kpi) -> Option<(str, f64)> {
     match k.value {
         .Worst { group, .. } | .Mean { group, .. } => if group == "run" {
             .Some(("workloads", WORKLOADS.len().to_f64()))
-        } else if group == "convert" { .None } else { .Some(("simd.covered", (covered("simd", "").len() + covered("loop", "").len()).to_f64())) }
-        .Slower { .. } => .None
+        } else if group == "convert" { .None } else { .Some(("simd.covered", (SIMD.len() + LOOPS.len()).to_f64())) }
+        .Slower { .. } => .Some(("loop.counted", (LOOPS.len() - SKIPPED.len()).to_f64()))
         _ => .None
     }
 }
@@ -626,8 +632,15 @@ priv fn loops(r: Results) -> str {
         }
         out.push("\n")
     }
-    if SKIPPED.len() > 0 { out.push("\n**Not counted**, because Blood itself keeps them from being the fastest:\n\n") }
-    for (name, why) in SKIPPED { out.push("- $name: $why\n") }
+    if SKIPPED.len() > 0 { out.push("\n**Allowed to be slower**, because Blood cannot express the instruction (ratio to Wasmer / Wasmtime):\n\n") }
+    for (name, why) in SKIPPED {
+        let ratios: Vec<f64> = []
+        for engine in ["wasmer", "wasmtime"] { if r.ratio("loop", "blood", engine, name, "ms") is .Some(v) { ratios.push(v) } }
+        let measured = if ratios.len() == 2 { " (${fixed(ratios[0], 2)} / ${fixed(ratios[1], 2)})" } else { "" }
+        // Then it can be taken off the list.
+        let news = if ratios.len() == 2 && ratios[0] <= 1.05 && ratios[1] <= 1.05 { ". **Not slower any more**" } else { "" }
+        out.push("- $name$measured: $why$news\n")
+    }
     out
 }
 
