@@ -87,6 +87,54 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-shared-zstd" => {
+            t.build_converter()?
+            let dir = t.scratch("handshake_zstd_${rest[0]}")?
+            let wasm = t.lend("zstd", dir)?
+            let .Some(module) = share_memory(read_bytes(wasm)?, true)? else { fail Failure { message: "expected one memory in zstd" } }
+            write_bytes(wasm, module)?
+            let options: Vec<str> = match rest[0] { "shared" => ["--shared"], "strict" => ["--strict","--keep-malloc"], _ => ["--keep-malloc"] }
+            let lib = Library { module: "zstd", options }
+            let body = r#"
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i = zstd.new()
+  let a = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b = zstd.malloc(mut i, 400000i32)
+  let start = std.perf.now_ns()
+  let n = 0i32
+  for _ in 0u64..2u64 {
+    n = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    assert n == 394954
+  }
+  let elapsed = std.perf.now_ns() - start
+  let h = fnv(zstd.read_bytes(i, b, n))
+  assert h == 12829312558434908914u64
+  zstd.free(mut i, b)
+  zstd.free(mut i, a)
+  let used = zstd.memory_pages(i)
+  zstd.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${h} ${used}\n")?
+"#
+            let code = if rest[0] == "shared" { body.clone() } else { body.replace("zstd.close_instance(move i)", "") }
+            let _ = t.build_app(dir, lib, "", code, "")?
+        }
+        "compare-sharing" => {
+            t.build_usage()?
+            let names: Vec<str> = ["private", "strict", "shared"]
+            let expected = ""
+            for round in 0u64..13u64 {
+                for i in 0..names.len() {
+                    let name = names[(i + round) % names.len()].clone()
+                    let u = t.measure(t.bench("tests/handshake_zstd_$name/app/app"))?
+                    let fields = u.out.trim().split(" ")
+                    let answer = "${fields[1]} pages ${fields[2]}"
+                    if expected.is_empty() { expected = answer.clone() }
+                    assert expected == answer
+                    say("zstd $name $round: ${fields[0]} ns ${if u.minstr is .Some(n) { fixed(n,3) } else { "unknown" }} million instructions, ${fixed(u.peak_mb,3)} MB, $answer")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?

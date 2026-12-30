@@ -1,0 +1,25 @@
+name: Compare zstd on the same module and allocator with and without a shared handle
+on: [push]
+permissions:
+  contents: read
+jobs:
+  profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          ./harness.sh converter
+          for kind in private strict shared; do
+            echo "build $kind"
+            ./harness.sh time "$PWD/harness.sh" build-shared-zstd "$kind"
+          done
+          ./harness.sh compare-sharing
+
