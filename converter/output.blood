@@ -151,7 +151,8 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
 priv fn Plan.held_accesses(p: Plan) -> str {
     let text = ""
     let updates = if p.atomics { STRICT_ATOMICS } else { "" }
-    for (helpers, signature) in [(STRICT, "_in("), (updates, "_in(mut m: ")] {
+    let vectors = if p.vectors { STRICT_SIMD } else { "" }
+    for (helpers, signature) in [(STRICT, "_in("), (updates, "_in(mut m: "), (vectors, "_in(")] {
         for line in helpers.lines() {
             if !line.contains(signature) { continue }
             assert line.ends_with("}")

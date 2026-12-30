@@ -743,6 +743,47 @@ test "a state releases its lock before returning or continuing in another state"
     }
 }
 
+test "vectors share the lock and check only the bytes of an individual lane" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_vectors")?
+        let wasm = t.assemble("$dir/pixels", r#"(module
+            (memory i64 1 2 shared)
+            (func (export "transfer") (param $end i64) (result i32)
+                (v128.store (i64.const 3) (v128.const i32x4 7 9 11 13))
+                (v128.store offset=16 (i64.const 3)
+                    (i32x4.add (v128.load (i64.const 3)) (v128.load32_splat offset=12 (i64.const 3))))
+                (v128.store32_lane offset=1 2 (local.get $end) (v128.load (i64.const 19)))
+                (v128.store (i64.const 35)
+                    (v128.load32_lane offset=1 1 (local.get $end) (v128.const i32x4 1 2 3 4)))
+                (i32.load (i64.const 39))))"#)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 1
+        for op in ["load", "store", "load32_splat", "load32_lane", "store32_lane"] {
+            assert code.contains("v128_${op}_held(")
+        }
+        let body = r#"
+  let a = pixels.new()
+  if std.sys.Env.arg(0u64).is_some() {
+    let _ = pixels.transfer(mut a, 65532)
+  } else {
+    assert pixels.transfer(mut a, 65531) == 24
+    let memory = pixels.memory_handle(a)
+    let b = pixels.new_in(memory)
+    memory.release()
+    let data = pixels.read_bytes(b, 35, 16)
+    for k in 0u64..4u64 { assert std.bytes.load_u32_le(data, 4 * k) == [1u32, 24u32, 3u32, 4u32][k] }
+    pixels.close_instance(move b)
+  }
+  pixels.close_instance(move a)
+"#
+        let lib = Library { module: "pixels", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        assert !finish(program(app, ["outside"]))?.ok
+    }
+}
+
 test "a long run of stores still shares one lock after too many pairs to expand" {
     provide { Machine } {
         let t = tools()
