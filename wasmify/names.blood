@@ -1,0 +1,61 @@
+namespace protoc_gen_wasmify_blood
+
+const KEYWORDS: str = " _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop main match move mut namespace needs priv prop provide pub quote race race_ok recur region requires return scope self service shareable simd struct test trait true try type view where while with_timeout "
+
+/// What stands behind the last dot.
+fn last_part(name: str) -> str { name[(if name.contains(".") { (name.rfind(".") ?? 0) + 1 } else { 0 })..].clone() }
+
+/// The name `.package.Outer.Inner` without its scope, `.package.`, and with something else for the other dots.
+fn inside(complete: str, scope: str, between: str) -> str { complete[scope.len()..].clone().replace(".", between) }
+
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn lower(c: u8) -> u8 { if is_upper(c) { c + 32u8 } else { c } }
+priv fn upper(c: u8) -> u8 { if is_lower(c) { c - 32u8 } else { c } }
+
+priv fn text(bytes: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// `SetHTTPMode2` as `set_http_mode2`. Characters that a name cannot have become `_`.
+fn snake(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let before = if i > 0 { name.byte(i - 1) } else { '_' }
+        let begins = is_upper(c) && (is_lower(before) || is_digit(before) || is_upper(before) && i + 1 < name.len() && is_lower(name.byte(i + 1)))
+        if begins { out.push_byte('_') }
+        out.push_byte(if is_upper(c) || is_lower(c) || is_digit(c) { lower(c) } else { '_' })
+    }
+    text(out)
+}
+
+/// `NOT_FOUND` as `NotFound`.
+fn camel(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let begins = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c)) {
+            begins = true
+            continue
+        }
+        if out.is_empty() && is_digit(c) { out.push_byte('N') }
+        out.push_byte(if begins { upper(c) } else { lower(c) })
+        begins = is_digit(c)
+    }
+    text(out)
+}
+
+fn shout(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() { out.push_byte(upper(name.byte(i))) }
+    text(out)
+}
+
+/// `name` if that is free, or else with a `_` behind it.
+fn free_name(name: str, mut taken: Set<str>) -> str {
+    let found = name.clone()
+    while KEYWORDS.contains(" $found ") || taken.contains(found) { found.push("_") }
+    taken.insert(found.clone())
+    found
+}

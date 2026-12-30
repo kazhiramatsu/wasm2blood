@@ -72,7 +72,29 @@ There are no files yet: modules find no open directory, and all calls about file
 
 ### Libraries wrapped by wasmify
 
-[wasmify](https://github.com/goccy/wasmify) turns C++ libraries into Wasm modules. Such a module calls the methods that its host implements, for example those of an abstract class, through one import, `wasmify.callback_invoke`. For this, the package has a service, `Callbacks`, with a single function that gets the number of the object, the number of the method, and the request. `Callbacks.Nothing` is a layer for hosts that have no such objects.
+[wasmify](https://github.com/goccy/wasmify) turns C++ libraries into Wasm modules and describes their classes in a `.proto` file. The plugin for `protoc` in `wasmify/` makes a Blood package of that file, with a type for each class:
+
+```sh
+(cd wasmify && blood build --release -o ../protoc-gen-wasmify-blood)
+wasm2blood library.wasm -o library_wasm
+protoc --plugin=./protoc-gen-wasmify-blood --wasmify-blood_out=. --wasmify-blood_opt=name=library,wasm=library_wasm library.proto
+```
+
+```blood
+let lib = library.Library.new()
+let calculator = library.Calculator.new(mut lib)?
+calculator.add_to_history(mut lib, 1.5)?
+let history = calculator.get_history(mut lib)?
+calculator.free(mut lib)
+```
+
+- The options are `name` for the new package, `wasm` for the one that wasm2blood has made, and `wasi=false` if the module does not use WASI.
+- Objects live in the module until `free`. Nothing calls it for you.
+- `main` has to provide `library_wasm.Wasi` and, if the library has callbacks, `library.Callbacks` with a layer for each kind of them, such as `library.LoggerCallbacks`. `library.LoggerCallbacks.Nothing` is for programs that do not make any. `Logger.from_callback(mut lib, number)` then makes an object whose methods are yours. They cannot call the library, which is waiting for them.
+- The methods of base classes are there for derived classes, too, but only for the first base class of each. wasmify gives a method of the second one the address of the whole object, so that `set_price` might overwrite the name. For the same reason, do not use inherited methods if the derived class has virtual functions and the base class has none.
+- A C++ exception ends the program: `imports.blood` has functions for it that you can fill in, but nothing can catch it.
+
+Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request.
 
 ## Performance
 
