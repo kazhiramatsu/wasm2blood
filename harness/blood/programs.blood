@@ -150,7 +150,9 @@ priv fn bench_source(template: str) -> str {
                 let caught = if module == "errors" { " catch { _ => { assert false } }" } else { "" }
                 let runs = ""
                 for name in names {
-                    runs.push("    if name == \"$name\" { $module.$name(mut i)$caught }\n")
+                    // Java could throw anywhere, and a function cannot be called like its package.
+                    let call = if module == "box2d" { "box2d.box2d_(mut i) catch { _ => { assert false } }" } else { "$module.$name(mut i)$caught" }
+                    runs.push("    if name == \"$name\" { $call }\n")
                     let run = "run_$module(name, reps)?"
                     calls.push("  if name == \"$name\" { ${if module == "errors" { "provide { errors.Wasi.Nothing } { $run }" } else { run }} }\n")
                 }
