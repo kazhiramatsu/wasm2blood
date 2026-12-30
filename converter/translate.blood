@@ -404,11 +404,6 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
         if m.memories.len() != 1 || m.wide || !m.memories[0].shared {
             fail Error { message: "--shared needs exactly one memory, declared shared with 32-bit addresses" }
         }
-        for i in 0..m.imported() {
-            if wasi_call(m, wasm, i).is_some() {
-                fail Error { message: "--shared does not support WASI" }
-            }
-        }
     }
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()

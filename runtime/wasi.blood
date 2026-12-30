@@ -252,6 +252,13 @@ priv fn wasi_poll_oneoff(mut m: [u8], pages: i32, list: i32, events: i32, count:
   let (first, to, many) = (list.to_u32().to_u64(), events.to_u32().to_u64(), count.to_u32().to_u64())
   if many == 0 { return WASI_INVAL }
   if !wasi_has(pages, list, many * 48) || !wasi_has(pages, events, many * 32) || !wasi_has(pages, out, 4) { return WASI_FAULT }
+  let ready = wasi_poll_events(mut m, first, to, many)
+  wasi_set(mut m, out, ready)
+  0i32
+}
+
+/// The subscriptions may be a private copy when the memory is shared.
+priv fn wasi_poll_events(mut m: [u8], first: u64, to: u64, many: u64) -> u64 needs { Wasi } {
   let wait: u64 = 0xffff_ffff_ffff_ffff
   for i in 0..many {
     let left = wasi_wait(m, first + i * 48)
@@ -273,8 +280,7 @@ priv fn wasi_poll_oneoff(mut m: [u8], pages: i32, list: i32, events: i32, count:
     std.bytes.store_u64_le_slice(mut m, at + 24, 0)
     ready += 1
   }
-  wasi_set(mut m, out, ready)
-  0i32
+  ready
 }
 
 /// Nanoseconds until what the subscription at `from` waits for.

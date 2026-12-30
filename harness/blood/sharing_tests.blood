@@ -262,6 +262,79 @@ test "the shared 32-bit modules in both atomic instruction suites" {
     }
 }
 
+test "WASI input releases the lock and keeps the addresses checked before the host call" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_wasi")?
+        let wat = read_text(t.fixture("wasi.wat"))?.replace("(memory (export \"memory\") 1)", r#"
+  (import "wasi_snapshot_preview1" "sched_yield" (func $yield (result i32)))
+  (memory (export "memory") 1 3 shared)
+  (func (export "read_once") (result i32)
+    (drop (call $yield))
+    (i32.store (i32.const 0) (i32.const 256)) (i32.store (i32.const 4) (i32.const 3))
+    (i32.store (i32.const 8) (i32.const 260)) (i32.store (i32.const 12) (i32.const 3))
+    (if (call $read (i32.const 0) (i32.const 0) (i32.const 2) (i32.const 16)) (then unreachable))
+    (i32.load (i32.const 16)))
+  (func (export "grow") (result i32) (memory.grow (i32.const 1)))
+  (func (export "fill_page") (result i32) (call $random (i32.const 65535) (i32.const 65537)))
+"#)
+        let _ = t.assemble("$dir/streams", wat)?
+        let source = r#"
+priv fn close_streams(move owner: std.sync.Shared<std.sync.Mutex<streams.SharedMemory>>) {
+  std.sync.Shared.release_mutex_with(move owner) { move m => m.release() }
+}
+layer Source(move memory: std.sync.Shared<std.sync.Mutex<streams.SharedMemory>>): streams.Wasi needs { std.tasks.Tasks } {
+  defer close_streams(move memory)
+  fn arguments() -> Vec<std.bytes.Bytes> { [] }
+  fn environment() -> Vec<std.bytes.Bytes> { [] }
+  fn now(steady: bool) -> u64 { 23u64 }
+  fn sleep(nanoseconds: u64) { assert nanoseconds == 91 }
+  fn random(mut into: [u8], before: u64) {
+    for i in 0..into.len() { into[i] = (before + i + 1).to_u8() }
+  }
+  fn input(mut into: std.bytes.Bytes, most: u64) {
+    assert most == 6
+    let _ = std.tasks.run_workers(2) { worker =>
+      let other = memory.with_mutex { mut ram => streams.new_in(ram) }
+      if worker == 0 {
+        streams.write_bytes(mut other, 0, [255u8, 255u8, 255u8, 255u8])
+      } else {
+        assert streams.grow_(mut other) == 1
+      }
+      streams.close_instance(move other)
+    }
+    into.push_bytes(b"abcdef")
+  }
+  fn output(is_error: bool, bytes: [u8]) -> bool { !is_error && bytes == b"hello, wasi\n" }
+  fn is_terminal(fd: i32) -> bool { false }
+  fn exit(code: u32) { assert false }
+}
+"#
+        let body = r#"
+  let memory = streams.shared_memory(1, 3)
+  let i = streams.new_in(memory)
+  let hosted = std.sync.Shared.new_mutex(move memory)
+  provide { std.tasks.PoolTasks } {
+    provide { Source(move hosted) } {
+      assert streams.hello(mut i) == 12 && streams.bad(mut i) == 21 && streams.bad_out(mut i) == 21
+      assert streams.status(mut i) == 8 && streams.directories(mut i) == 8
+      assert streams.args(mut i) == 0 && streams.env(mut i) == 0
+      assert streams.time(mut i, 0) == 23 && streams.sleep(mut i, 91) == 1
+      assert streams.fill_page(mut i) == 21
+      assert streams.read_once(mut i) == 6 && streams.memory_pages(i) == 2
+      assert streams.read_bytes(i, 256, 3) == b"abc" && streams.read_bytes(i, 260, 3) == b"def"
+      assert streams.fill_page(mut i) == 0
+      assert streams.read_bytes(i, 65535, 1) == [1u8] && streams.read_bytes(i, 131071, 1) == [1u8]
+      assert streams.dice(mut i) != streams.dice(mut i)
+    }
+  }
+  streams.close_instance(move i)
+"#
+        let lib = Library { module: "streams", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
 test "a callback can replace the shared request while the host reads its private copy" {
     provide { Machine } {
         let t = tools()
@@ -300,6 +373,53 @@ layer Respond(memory: requests.SharedMemory): requests.Callbacks {
     }
 }
 
+test "WASI file descriptors and directory permissions stay local while their I/O buffers are shared" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_files")?
+        let wat = read_text(t.fixture("files.wat"))?.replace("(memory (export \"memory\") 1)", r#"
+  (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $status (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_filestat_get" (func $info (param i32 i32) (result i32)))
+  (memory (export "memory") 1 3 shared)
+  (export "status" (func $status))
+  (export "info" (func $info))
+  (func (export "extend") (result i32) (memory.grow (i32.const 1)))
+"#)
+        let _ = t.assemble("$dir/files", wat)?
+        let source = FILE_HELPERS.replace("files.bytes(i,", "files.read_bytes(i,")
+        let body = r#"
+  provide { files.Wasi.Nothing, std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("data")?
+    let a = files.new([files.Directory { name: "/", path: "data", writable: true }])
+    let memory = files.memory_handle(a)
+    let b = files.new_in(memory, [files.Directory { name: "/", path: "data", writable: false }])
+    let c = files.new_in(memory)
+    memory.release()
+    let fd = open(mut a, 3, "log", 9)
+    assert fd == 4 && write(mut a, fd, "hello") == 0
+    assert files.read_bytes(b, 3000, 5) == b"hello"
+    assert files.close(mut b, fd) == 8 && files.close(mut c, 3) == 8
+    assert open(mut b, 3, "other", 9) != 4
+    let reader = open(mut b, 3, "log", 0)
+    assert reader == 4 && read(mut b, reader) == "hello"
+    assert files.extend(mut c) == 1
+    assert files.seek(mut a, fd, 0, 0, 65536) == 0 && files.status(mut a, fd, 65544) == 0
+    assert files.read_bytes(b, 65544, 1) == [4u8]
+    assert files.info(mut a, fd, 65600) == 0
+    assert files.read_bytes(b, 65632, 1) == [5u8]
+    assert files.readdir(mut b, 3, 65800, 1000, 0, 67000) == 0
+    assert files.read_bytes(c, 65875, 3) == b"log"
+    files.close_instance(move c)
+    files.close_instance(move a)
+    assert files.seek(mut b, reader, 0, 0, 4000) == 0 && read(mut b, reader) == "hello"
+    files.close_instance(move b)
+  }
+"#
+        let lib = Library { module: "files", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
@@ -318,11 +438,5 @@ test "the shared option rejects incompatible memories and allocators explicitly"
         assert !fast.ok && fast.err.contains("--shared keeps the module's own malloc")
         let family = t.translate(memory, ["--shared", "--malloc-fns", "malloc=1,free=2"])?
         assert !family.ok && family.err.contains("--shared keeps the module's own malloc")
-        let wasi = t.assemble("$dir/wasi", r#"(module
-            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-            (memory (export "memory") 1 2 shared)
-            (func (export "finish") (call $exit (i32.const 1))))"#)?
-        let made = t.translate(wasi, ["--shared"])?
-        assert !made.ok && made.err.contains("--shared does not support WASI")
     }
 }
