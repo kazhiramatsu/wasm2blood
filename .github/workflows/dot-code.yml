@@ -1,0 +1,25 @@
+name: Inspect the ARM loop of paired byte products
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh build-loop after
+      - run: |
+          cd target/harness/tests/loop_after
+          grep -B 8 -A 10 -E 'i16x8_relaxed_dot' relaxed_ops/code_*.blood | cut -c1-240
+          objdump -d app/app | grep -i -B 9 -A 12 -E '\b(smull2?|uzp1|addp)\s+v[0-9]+\.8h,' | head -180 || :
