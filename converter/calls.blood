@@ -279,8 +279,8 @@ fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> 
     chosen
 }
 
-const ANY: bool = false
-const GROWTH: u32 = 0
+const ANY: bool = true
+const GROWTH: u32 = 600
 const ONCE: u32 = 600
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
