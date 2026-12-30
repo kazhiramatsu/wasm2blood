@@ -321,6 +321,9 @@ The measurements above are for ARM. For x64, translate with `--x64`. It selects 
 - On an [AMD EPYC 7763](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52835794763/job/163556680975), the same 47 met the limit. The ratios for the other three were 2.70, 2.10 and 1.37 respectively.
 - On an [AMD EPYC 9V45](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52818441034/job/163497778810), 38 of 50 met that limit. In addition to those three, `mul_i64`, `abs_neg`, `popcnt`, `shift`, `extend`, `to_float`, `lanes_int`, `relaxed_swizzle` and `relaxed_to_int` exceeded it against at least one runtime.
 - On an [Intel Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52797109208/job/163424953076), 42 of 50 met the limit. In addition to the three on the 9V74, Wasmtime was more than 5% faster at `pairwise`, `pminmax`, `popcnt`, `abs_neg` and `splat`. On the 9V74 and 6975P-C, `store_lane` and `relaxed_to_int` took less time than in either runtime.
+- On an [Intel Xeon Platinum 8573C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52852389348/job/163613016009), the same 42 loops met the limit. The `dot8` program took 1.04 times as long as in Wasmtime in that run.
+
+After that run we changed how `--x64` computes dot products of signed bytes. A single 256-bit multiply-add can produce the sums for both halves of the input. On a [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52856524083/job/163627075739), the median time for `dot8` fell from 4.39 to 3.32 ms and the instruction count from 136.41 to 111.25 million. On an [EPYC 7763](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52856524083/job/163627076269) the median fell from 3.69 to 2.62 ms. We alternated the order over 11 pairs of runs. Each run timed the fastest of three calls, counted instructions for the whole process where available and checked the output hash.
 
 ### Translating and building
 

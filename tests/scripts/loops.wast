@@ -120,3 +120,20 @@
 (assert_return (invoke "neither" (i32.const 8) (i32.const 1)) (i32.const 56))
 (assert_return (invoke "neither" (i32.const 9) (i32.const 1)) (i32.const 616))
 (assert_return (invoke "neither" (i32.const 12) (i32.const 1)) (i32.const 96))
+
+;; Accumulate both halves of a signed byte dot product. The first pair sums
+;; to 32768 before the halves are added. The first two accumulators wrap.
+(module
+  (func (export "dot8") (param $a v128) (param $b v128) (param $sum v128) (param $n i32) (result v128)
+    (loop $again
+      (local.set $sum (i32x4.add (local.get $sum)
+        (i32x4.dot_i16x8_s (i16x8.extend_low_i8x16_s (local.get $a)) (i16x8.extend_low_i8x16_s (local.get $b)))))
+      (local.set $sum (i32x4.add (local.get $sum)
+        (i32x4.dot_i16x8_s (i16x8.extend_high_i8x16_s (local.get $a)) (i16x8.extend_high_i8x16_s (local.get $b)))))
+      (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (local.get $sum)))
+(assert_return (invoke "dot8"
+  (v128.const i8x16 -128 -128 -128 127 2 3 4 -5 -128 -128 127 -128 6 7 8 -9)
+  (v128.const i8x16 -128 -128 127 -128 -2 3 1 3 -128 -128 -128 127 -1 5 4 -7)
+  (v128.const i32x4 2147483647 -2147483648 7 -7) (i32.const 2))
+  (v128.const i32x4 -2147352577 2147353600 75 161))
