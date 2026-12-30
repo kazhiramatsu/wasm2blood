@@ -266,8 +266,9 @@ fn Lower.handler(mut w: Lower, m: Module, mut r: Reader, op: u8, dead: bool) -> 
         let tag = r.u32()?
         if m.tags[tag].unsupported { fail Unsupported { why: .Exceptions } }
         types = m.tag_values(tag)
-        id = m.tags[tag].id
+        if !m.is_only_tag { id = m.tags[tag].id }
     }
+    let complete = w.tries[last].handling && w.tries[last].tag == ALL_TAGS
     if w.tries[last].handling {
         w.end_handler(dead)
     } else {
@@ -284,6 +285,8 @@ fn Lower.handler(mut w: Lower, m: Module, mut r: Reader, op: u8, dead: bool) -> 
     let frame = w.frames[w.frames.len() - 1]
     w.forget_assigned(frame.assigned)
     w.stack.truncate(frame.base.to_u64())
+    // Nothing is left for this one.
+    if complete { return false }
     w.tries[last].tag = id
     w.tries[last].first_stmt = w.stmts.len().to_u32()
     if !w.tries[last].arrives { return false }
