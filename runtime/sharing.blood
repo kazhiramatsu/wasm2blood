@@ -3,7 +3,7 @@
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // An instance has at most one outstanding wait. A private semaphore on its
 // memory handle can be reused after each notification or timeout.
-priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Semaphore>, notified: bool = false }
+priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Semaphore> }
 pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
 pub linear struct SharedMemory {
   state: std.sync.Shared<std.sync.Mutex<SharedBytes>>
@@ -63,8 +63,8 @@ pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) ->
   use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
-// A notification may wake either width of wait at this byte address. Leave
-// removal to the waiter, and never count an already notified waiter twice.
+// Remove a registration before signalling it, so a second notification
+// cannot count the same waiter even if it has not yet returned.
 pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
   assert offset <= 0xffff_ffffu64
   m.state.with_mutex { mut ram =>
@@ -73,12 +73,11 @@ pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i3
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
-      if ram.waiters[i].at == key && !ram.waiters[i].notified {
-        ram.waiters[i].notified = true
-        ram.waiters[i].gate.with { gate => gate.release(1) }
-        n += 1
-      }
-      i += 1
+      if ram.waiters[i].at != key { i += 1; continue }
+      let .Some(line) = ram.waiters.try_remove(i) else { assert false; break }
+      line.gate.with { gate => gate.release(1) }
+      forget_wait(move line)
+      n += 1
     }
     n.to_i32()
   }
@@ -111,15 +110,18 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
     if limit < 0 { gate.acquire(1); true }
     else { gate.acquire_timeout(1, std.time.Duration { ns: limit }) }
   }
+  if acquired { return 0i32 }
   m.state.with_mutex { mut ram =>
     let i = 0u64
     while i < ram.waiters.len() && ram.waiters[i].id != m.id { i += 1 }
-    let .Some(line) = ram.waiters.try_remove(i) else { assert false; return 2i32 }
-    let notified = line.notified
-    forget_wait(move line)
-    // A notification after the timeout but before removal still counts.
-    // Consume its permit here so the next wait cannot inherit it.
-    if notified && !acquired { assert m.gate.with({ gate => gate.try_acquire_one() }) }
-    if notified { 0i32 } else { 2i32 }
+    if ram.waiters.try_remove(i) is .Some(line) {
+      forget_wait(move line)
+      2i32
+    } else {
+      // Notify removed this registration after the timeout. Consume its
+      // permit now so the next wait cannot inherit it.
+      assert m.gate.with({ gate => gate.try_acquire_one() })
+      0i32
+    }
   }
 }
