@@ -87,6 +87,20 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "emit-baseline" => {
+            t.build_converter()?
+            let dir = t.scratch("regular_${rest[0]}")?
+            let modules = MODULES.to_vec()
+            for name in ["relaxed_ops", "errors", "tails", "wide", "objects", "heap_stress"] { modules.push(name.clone()) }
+            for name in modules {
+                for option in ["default", "--strict", "--x64"] {
+                    let args: Vec<str> = [t.module(name), "-o", "$dir/${name}_$option", "--name", "x"]
+                    if option != "default" { args.push(option.clone()) }
+                    run(program(t.converter(), args))?
+                    say("converted $name in $option")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?

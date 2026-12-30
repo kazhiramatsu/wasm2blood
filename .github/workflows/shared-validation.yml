@@ -1,0 +1,41 @@
+name: Verify shared memory groups and compare all 45 ordinary outputs
+on: [push]
+permissions:
+  contents: read
+jobs:
+  ordinary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Compare default, strict and x64
+        run: |
+          git restore --source=HEAD~2 -- converter/emit.blood converter/output.blood
+          ./harness.sh emit-baseline before
+          git restore --source=HEAD -- converter/emit.blood converter/output.blood
+          ./harness.sh emit-baseline after
+          diff -rq target/harness/tests/regular_before target/harness/tests/regular_after
+  sharing:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, seed: 1203 }
+          - { os: macos-15, seed: 1204 }
+          - { os: ubuntu-24.04, seed: 1205 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/tools
+      - run: git restore --source=HEAD^ -- harness/blood/main.blood
+      - run: ./harness.sh check
+      - run: ./harness.sh fuzz --mode shared --count 512 --seed ${{ matrix.seed }}
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh wasi --shared
+        if: ${{ !cancelled() }}
