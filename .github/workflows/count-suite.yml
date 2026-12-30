@@ -1,0 +1,37 @@
+name: Compare counted loops in the normal benchmark executables
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, host: first }
+          - { os: ubuntu-24.04-arm, host: second }
+          - { os: ubuntu-24.04, host: x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - name: Build before and after the change
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          git restore --source=HEAD~3 -- converter/lower.blood
+          ./harness.sh prepare-suite before
+          cp -R target/harness/blood "$RUNNER_TEMP/before"
+          git restore --source=HEAD -- converter/lower.blood
+          ./harness.sh prepare-suite after
+          for module in hash_sha256 hash_md5 hash_crc32 hash_blake3 zstd cjson sqlite simd simd_ops relaxed_ops tails wide errors; do
+            echo "$module"
+            diff -u -r "$RUNNER_TEMP/before/$module" "target/harness/blood/$module" | grep -E '^[-+][ ]*if .*continue' | head -16 || :
+          done
+      - run: ./harness.sh compare-suite
+      - run: ./harness.sh spec strides branches
+        if: ${{ !cancelled() }}
+
