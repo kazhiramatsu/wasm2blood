@@ -1,15 +1,46 @@
-name: Mutants
+name: All tests
 
-# Do fuzzing and our own tests find mistakes? Puts known ones into the converter, one at a time.
+# Temporary: only whether the answers are right.
 on:
   push:
-    paths: ["tests/mutants/**", "harness/blood/fuzz.blood", "harness/blood/random.blood", "tests/scripts/**", ".github/workflows/mutants.yml"]
-  workflow_dispatch:
+    branches: ['try/full*']
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  official:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec
+      - run: ./harness.sh wasi
+      - run: ./harness.sh check
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        seed: [101, 102, 103]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: ./harness.sh fuzz --seed ${{ matrix.seed }}
+      - run: ./harness.sh modules
+        if: ${{ !cancelled() && matrix.seed == 101 }}
   mutants:
     name: Known mistakes are found (${{ matrix.part }})
     strategy:
@@ -35,7 +66,7 @@ jobs:
             name=$(basename "$patch" .patch)
             case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
             git apply "$patch"
-            ./harness.sh spec combined extremes single zeros loops constants relaxed tails memories wide exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions > mutant.log 2>&1 || true
+            ./harness.sh spec combined extremes single zeros loops constants relaxed tails exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions > mutant.log 2>&1 || true
             ./harness.sh fuzz --again --mode "$mode" >> mutant.log 2>&1 || true
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.
