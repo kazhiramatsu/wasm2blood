@@ -54,6 +54,8 @@ const CONVERTED: [str; 3] = ["zstd", "cjson", "sqlite"]
 const TIMED: [str; 2] = ["sqlite", "esbuild"]
 const THREADS: [str; 3] = ["1", "2", "4"]
 
+/// This mode only matters to tests with vectors.
+const X64: str = "x64"
 /// A way of translating that has to pass all tests.
 pub struct Mode { name: str, arguments: Vec<str> }
 
@@ -63,5 +65,6 @@ fn modes() -> Vec<Mode> {
         Mode { name: "normal", arguments: [] }
         Mode { name: "restructured", arguments: ["--strict", "--restructure"] }
         Mode { name: "state_machines", arguments: ["--strict", "--restructure", "--state-machines"] }
+        Mode { name: X64, arguments: ["--x64"] }
     ]
 }

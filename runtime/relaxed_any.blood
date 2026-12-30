@@ -1,0 +1,10 @@
+
+// The same without `--x64` or with `--strict`.
+/// The products of lanes of 8 bits, two of them added.
+@inline(always) @overflow(wrap) priv fn i16x8_relaxed_dot(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i16; 8] = std.simd.i16x8.to_array(i16s(i16x8_extmul_low_i8x16_s(a, b)))
+  let y: [i16; 8] = std.simd.i16x8.to_array(i16s(i16x8_extmul_high_i8x16_s(a, b)))
+  of_i16(std.simd.i16x8.from_array([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]) + std.simd.i16x8.from_array([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]))
+}
+/// The products of lanes of 8 bits, four of them added to a lane of `c`.
+@inline(always) priv fn i32x4_relaxed_dot_add(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i8x16.sdot(i32s(c), i8s(a), i8s(b))) }

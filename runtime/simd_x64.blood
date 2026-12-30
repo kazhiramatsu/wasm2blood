@@ -1,0 +1,33 @@
+
+// Instructions as x64 is fast at them, for `--x64`. They give the same results on every machine.
+@inline(always) priv fn i32x4_extadd_pairwise_i16x8_s(a: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i16x8.madd(i16s(a), std.simd.i16x8.splat(1i16))) }
+/// (a * b + 0x4000) >> 15, but at most 32767: twice the upper half of the product, which only is too large for the largest one, and
+/// the lower half with its two upper bits rounded.
+@inline(always) @overflow(wrap) priv fn i16x8_q15mulr_sat_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let p: [i32; 8] = std.simd.i32x8.to_array((whole32(a) * whole32(b)) >> std.simd.i32x8.splat(16i32))
+  let high: simd<i16, 8> = std.simd.i16x8.from_array([p[0].to_i16(), p[1].to_i16(), p[2].to_i16(), p[3].to_i16(), p[4].to_i16(), p[5].to_i16(), p[6].to_i16(), p[7].to_i16()])
+  let low: simd<u8, 16> = i16x8_avgr_u(i16x8_mul(a, b), of_i16(std.simd.i16x8.splat(16383i16)))
+  of_i16(std.simd.i16x8.sat_add(high, high) + i16s(i16x8_shr_u(low, 14i32)))
+}
+@inline(always) priv fn i16x8_relaxed_q15mulr(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i16x8_q15mulr_sat_s(a, b) }
+@inline(always) priv fn i32x4_trunc_sat_f64x2_s_zero(a: simd<u8, 16>) -> simd<u8, 16> {
+  last_bits(std.simd.f64x2.max(f64s(v128_and(a, f64x2_eq(a, a))), std.simd.f64x2.splat(-2147483648.0f64)), 2147483647.0f64, 6755399441055744.0f64)
+}
+/// The comparison is with the smallest number above 0. With 0 itself, LLVM would make it a maximum, which may be a NaN on ARM.
+@inline(always) priv fn i32x4_trunc_sat_f64x2_u_zero(a: simd<u8, 16>) -> simd<u8, 16> {
+  last_bits(f64s(v128_and(a, f64x2_ge(a, v128_const(1u64, 1u64)))), 4294967295.0f64, 4503599627370496.0f64)
+}
+/// Numbers as integers, but at most `high`. Once as much `more` is added, their last bits are what is asked for. None of them is a
+/// NaN: `max` and `min` may return one of those.
+@inline(always) priv fn last_bits(a: simd<f64, 2>, high: f64, more: f64) -> simd<u8, 16> {
+  let x: [u32; 4] = std.simd.u32x4.to_array(u32s(of_f64(f64s(f64x2_trunc(of_f64(std.simd.f64x2.min(a, std.simd.f64x2.splat(high))))) + std.simd.f64x2.splat(more))))
+  of_u32(std.simd.u32x4.from_array([x[0], x[2], 0u32, 0u32]))
+}
+/// The dot product of the low or the high halves, with lanes of 8 bits and sums of two products.
+@inline(always) priv fn dot_low_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_s(a), i16x8_extend_low_i8x16_s(b)) }
+@inline(always) priv fn dot_low_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_u(a), i16x8_extend_low_i8x16_u(b)) }
+@inline(always) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_s(a), i16x8_extend_high_i8x16_s(b)) }
+@inline(always) priv fn dot_high_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_u(a), i16x8_extend_high_i8x16_u(b)) }
+/// The sums of four lanes of 8 bits.
+@inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
+@inline(always) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_u(a)) }

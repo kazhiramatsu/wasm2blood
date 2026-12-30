@@ -43,6 +43,7 @@ pub struct Plan {
     /// The services that functions need.
     asks: Asks
     strict: bool
+    x64: bool
     /// The module has instructions for vectors.
     vectors: bool
     /// Some function has `memory.init`.
@@ -85,7 +86,11 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.module.memories.len() > 1 { write_copies(mut out, MEMORIES, wide, ["d", "s", "n"]) }
     if p.module.keeps { out.push_str(TABLES) }
     if p.exceptions { write_exceptions(mut out, p.module) }
-    if p.vectors { write_accesses(mut out, SIMD, wide) }
+    if p.vectors {
+        write_accesses(mut out, SIMD, wide)
+        out.push_str(if p.x64 { SIMD_X64 } else { SIMD_ANY })
+        out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
+    }
     if p.vectors && p.strict { write_accesses(mut out, STRICT_SIMD, wide) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
@@ -594,7 +599,7 @@ priv fn hash_of(name: str) -> u64 {
 /// only get a `_` that it does not need.
 priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
+    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
