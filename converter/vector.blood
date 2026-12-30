@@ -13,6 +13,9 @@ pub enum Form { Unknown, Plain, Lane, Load, Store, LoadLane, StoreLane, Const, S
 @derive(Copy)
 pub struct Shape { form: Form, count: u8, a: Ty, b: Ty, c: Ty, out: Ty, lanes: u8, align: u8 }
 
+/// Relaxed SIMD has the opcodes from 0x100 to this one.
+const LAST_RELAXED: u32 = 0x113
+
 const UNKNOWN: Shape = Shape { form: .Unknown, count: 0, a: .V128, b: .V128, c: .V128, out: .V128, lanes: 0, align: 0 }
 
 /// The types and the numbers of lanes of the six ways to look at a vector.
@@ -140,3 +143,12 @@ const VECTOR_NAMES: [str; 256] = [
     "i32x4_trunc_sat_f32x4_s", "i32x4_trunc_sat_f32x4_u", "f32x4_convert_i32x4_s", "f32x4_convert_i32x4_u",
     "i32x4_trunc_sat_f64x2_s_zero", "i32x4_trunc_sat_f64x2_u_zero", "f64x2_convert_low_i32x4_s", "f64x2_convert_low_i32x4_u",
 ]
+
+/// Opcodes that the converter looks for. Of the last two, there are four each: low and high with signs, low and high without.
+const I64X2_EXTRACT_LANE: u32 = 29
+const PAIRWISE_I8X16_S: u32 = 124
+const PAIRWISE_I16X8_S: u32 = 126
+const PAIRWISE_I16X8_U: u32 = 127
+const DOT_I16X8: u32 = 186
+const EXTEND_I8X16: u32 = 135
+const EXTMUL_I8X16: u32 = 156

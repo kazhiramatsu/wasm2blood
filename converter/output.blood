@@ -43,6 +43,8 @@ pub struct Plan {
     strict: bool
     /// The module has instructions for vectors.
     vectors: bool
+    /// The lanes of its shuffles.
+    shuffles: Vec<Bits>
     state_machines: bool
     restructure: bool
     data: Vec<Piece>
@@ -66,6 +68,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.strict { out.push_str(STRICT) }
     if p.vectors { out.push_str(SIMD) }
     if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
+    if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
         .Auto => out.push_str(HEAP)
         .Fast => out.push_str(FAST)
@@ -348,8 +351,35 @@ fn identifier(name: str) -> str {
     ident
 }
 
-/// `f12`, `x12`, `ci3` and `xci3` are the names of generated functions.
+/// Every shuffle has a function of its own. LLVM then sees each of them as one instruction before it puts them together. Written
+/// out where they are used, those behind each other fell apart into lanes, with up to 16 instructions for each.
+priv fn write_shuffles(mut out: std.bytes.Bytes, shuffles: Vec<Bits>) {
+    out.push_str("\n// Shuffles. The name has a digit for each lane, in base 32: first those of `a`, then those of `b`.\n")
+    for lanes in shuffles {
+        out.push_str("@inline(always) priv fn ")
+        write_shuffle_name(mut out, lanes)
+        out.push_str("(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {\n  let (l, r): ([u8; 16], [u8; 16]) = (std.simd.u8x16.to_array(a), std.simd.u8x16.to_array(b))\n  std.simd.u8x16.from_array([")
+        for i in 0u64..16u64 {
+            let lane = lanes.lane(i)
+            if i > 0 { out.push_str(", ") }
+            out.push_str(if lane < 16 { "l[" } else { "r[" })
+            out.push_u64(lane & 15)
+            out.push_str("]")
+        }
+        out.push_str("])\n}\n")
+    }
+}
+
+const BASE32: str = "0123456789abcdefghijklmnopqrstuv"
+
+fn write_shuffle_name(mut out: std.bytes.Bytes, lanes: Bits) {
+    out.push_str("shuffle_")
+    for i in 0u64..16u64 { out.push_byte(BASE32.byte(lanes.lane(i))) }
+}
+
+/// `f12`, `x12`, `ci3` and `xci3` are the names of generated functions, and those of shuffles have a part of 16 letters.
 priv fn is_generated_name(ident: str) -> bool {
+    if ident.starts_with("shuffle_") && ident.len() == 24 { return true }
     let prefix: u64 = if ident.starts_with("xci") { 3 } else if ident.starts_with("ci") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
     if ident.len() == prefix { return false }
     for i in prefix..ident.len() { if !is_digit(ident.byte(i)) { return false } }

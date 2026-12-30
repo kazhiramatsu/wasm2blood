@@ -22,8 +22,11 @@ pub struct Import { from: Span, name: Span }
 pub struct Global { ty: Ty, mutable: bool, init: Bits }
 
 /// The raw bits of a value. Only a `v128` has more than `low`.
-@derive(Copy)
+@derive(Copy, Eq, Ord)
 pub struct Bits { low: u64, high: u64 = 0 }
+
+/// One of the 16 bytes.
+fn Bits.lane(b: Bits, i: u64) -> u64 { (if i < 8 { b.low } else { b.high }) >> (i % 8 * 8) & 255 }
 
 @derive(Copy)
 pub struct Export { name: Span, func: u32 }

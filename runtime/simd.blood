@@ -153,14 +153,61 @@
 @inline(always) priv fn i32x4_min_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_u32(std.simd.u32x4.min(u32s(a), u32s(b))) }
 @inline(always) priv fn i32x4_max_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i32x4.max(i32s(a), i32s(b))) }
 @inline(always) priv fn i32x4_max_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_u32(std.simd.u32x4.max(u32s(a), u32s(b))) }
+/// Each pair of products is added within 64 bits. As an addition of whole vectors, LLVM would mix it with one that follows.
 @inline(always) @overflow(wrap) priv fn i32x4_dot_i16x8_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
   let p: [i32; 8] = std.simd.i32x8.to_array(whole32(a) * whole32(b))
-  of_i32(std.simd.i32x4.from_array([p[0], p[2], p[4], p[6]]) + std.simd.i32x4.from_array([p[1], p[3], p[5], p[7]]))
+  let l: simd<u64, 2> = u64s(of_i32(std.simd.i32x4.from_array([p[0], p[1], p[2], p[3]])))
+  let h: simd<u64, 2> = u64s(of_i32(std.simd.i32x4.from_array([p[4], p[5], p[6], p[7]])))
+  let x: [i32; 4] = std.simd.i32x4.to_array(i32s(of_u64(l + (l >> std.simd.u64x2.splat(32u64)))))
+  let y: [i32; 4] = std.simd.i32x4.to_array(i32s(of_u64(h + (h >> std.simd.u64x2.splat(32u64)))))
+  of_i32(std.simd.i32x4.from_array([x[0], x[2], y[0], y[2]]))
 }
 /// All lanes of 16 bits, with their signs.
 @inline(always) priv fn whole32(v: simd<u8, 16>) -> simd<i32, 8> {
   let x: [i16; 8] = std.simd.i16x8.to_array(i16s(v))
   std.simd.i32x8.from_array([x[0].to_i32(), x[1].to_i32(), x[2].to_i32(), x[3].to_i32(), x[4].to_i32(), x[5].to_i32(), x[6].to_i32(), x[7].to_i32()])
+}
+
+// What the converter writes for two or three instructions together. ARM can do these in one or two: `sdot` and `udot`.
+/// The dot product of the low halves, with lanes of 8 bits and sums of two products.
+@inline(always) @overflow(wrap) priv fn dot_low_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
+  let y: [i8; 16] = std.simd.i8x16.to_array(i8s(b))
+  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[0], x[1], 0i8, 0i8, x[2], x[3], 0i8, 0i8, x[4], x[5], 0i8, 0i8, x[6], x[7], 0i8, 0i8])
+  let q: simd<i8, 16> = std.simd.i8x16.from_array([y[0], y[1], y[0], y[1], y[2], y[3], y[2], y[3], y[4], y[5], y[4], y[5], y[6], y[7], y[6], y[7]])
+  of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), p, q))
+}
+/// The dot product of the low halves, with lanes of 8 bits and sums of two products.
+@inline(always) @overflow(wrap) priv fn dot_low_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  let y: [u8; 16] = std.simd.u8x16.to_array(b)
+  let p: simd<u8, 16> = std.simd.u8x16.from_array([x[0], x[1], 0u8, 0u8, x[2], x[3], 0u8, 0u8, x[4], x[5], 0u8, 0u8, x[6], x[7], 0u8, 0u8])
+  let q: simd<u8, 16> = std.simd.u8x16.from_array([y[0], y[1], y[0], y[1], y[2], y[3], y[2], y[3], y[4], y[5], y[4], y[5], y[6], y[7], y[6], y[7]])
+  of_u32(std.simd.u8x16.udot(std.simd.u32x4.splat(0u32), p, q))
+}
+/// The dot product of the high halves, with lanes of 8 bits and sums of two products.
+@inline(always) @overflow(wrap) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
+  let y: [i8; 16] = std.simd.i8x16.to_array(i8s(b))
+  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[8], x[9], 0i8, 0i8, x[10], x[11], 0i8, 0i8, x[12], x[13], 0i8, 0i8, x[14], x[15], 0i8, 0i8])
+  let q: simd<i8, 16> = std.simd.i8x16.from_array([y[8], y[9], y[8], y[9], y[10], y[11], y[10], y[11], y[12], y[13], y[12], y[13], y[14], y[15], y[14], y[15]])
+  of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), p, q))
+}
+/// The dot product of the high halves, with lanes of 8 bits and sums of two products.
+@inline(always) @overflow(wrap) priv fn dot_high_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [u8; 16] = std.simd.u8x16.to_array(a)
+  let y: [u8; 16] = std.simd.u8x16.to_array(b)
+  let p: simd<u8, 16> = std.simd.u8x16.from_array([x[8], x[9], 0u8, 0u8, x[10], x[11], 0u8, 0u8, x[12], x[13], 0u8, 0u8, x[14], x[15], 0u8, 0u8])
+  let q: simd<u8, 16> = std.simd.u8x16.from_array([y[8], y[9], y[8], y[9], y[10], y[11], y[10], y[11], y[12], y[13], y[12], y[13], y[14], y[15], y[14], y[15]])
+  of_u32(std.simd.u8x16.udot(std.simd.u32x4.splat(0u32), p, q))
+}
+/// The sums of four lanes of 8 bits.
+@inline(always) @overflow(wrap) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), i8s(a), std.simd.i8x16.splat(1i8))) }
+@inline(always) @overflow(wrap) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { of_u32(std.simd.u8x16.udot(std.simd.u32x4.splat(0u32), a, std.simd.u8x16.splat(1u8))) }
+/// Whether both lanes of 64 bits are 0. `or` of them would become one of vectors.
+@inline(always) priv fn both_zero(a: simd<u8, 16>) -> bool {
+  let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))
+  x[0] == 0u64 && x[1] == 0u64
 }
 /// (a * b + 0x4000) >> 15, but at most 32767.
 @inline(always) @overflow(wrap) priv fn i16x8_q15mulr_sat_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
@@ -239,8 +286,8 @@
 
 // From all lanes to one number.
 @inline(always) priv fn i8x16_all_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx16.all(a != std.simd.u8x16.splat(0u8)) { 1i32 } else { 0i32 } }
-@inline(always) priv fn i16x8_all_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx8.all(i16s(a) != std.simd.i16x8.splat(0i16)) { 1i32 } else { 0i32 } }
-@inline(always) priv fn i64x2_all_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx2.all(u64s(a) != std.simd.u64x2.splat(0u64)) { 1i32 } else { 0i32 } }
+@inline(always) priv fn i16x8_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(i16x8_ne(a, v128_const(0u64, 0u64)))) == 4294967295u32 { 1i32 } else { 0i32 } }
+@inline(always) priv fn i64x2_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(i64x2_ne(a, v128_const(0u64, 0u64)))) == 4294967295u32 { 1i32 } else { 0i32 } }
 @inline(always) priv fn i32x4_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(a)) != 0u32 { 1i32 } else { 0i32 } }
 @inline(always) priv fn i8x16_bitmask(a: simd<u8, 16>) -> i32 { std.simd.boolx16.bitmask(i8s(a) < std.simd.i8x16.splat(0i8)).to_i32() }
 @inline(always) priv fn i16x8_bitmask(a: simd<u8, 16>) -> i32 { std.simd.boolx8.bitmask(i16s(a) < std.simd.i16x8.splat(0i16)).to_i32() }

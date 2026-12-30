@@ -403,6 +403,11 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
             e.value(ir, a)
             e.put(" == 0")
         }
+    } else if (op == 0x50 || op == 0x52 && is_integer(ir.get(b), 0)) && both_lanes(ir, ir.get(a)) is .Some(whole) {
+        if op == 0x52 { e.put("!") }
+        e.put("both_zero(")
+        e.value(ir, whole)
+        e.put(")")
     } else if op == 0x50 {
         e.value(ir, a)
         e.put(" == 0")
@@ -423,6 +428,16 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, id)
         e.put(" != 0")
     }
+}
+
+/// The vector in `extract_lane 0 v | extract_lane 1 v`, with lanes of 64 bits: whether any bit of it is set.
+priv fn both_lanes(ir: Arena, n: Node) -> Option<NodeId> {
+    if n.kind != 0x84 { return .None }
+    let (x, y) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    let lane = VECTOR | I64X2_EXTRACT_LANE
+    if !(x.kind == lane && y.kind == (lane | 1 << 16) || y.kind == lane && x.kind == (lane | 1 << 16)) { return .None }
+    let (v, w) = (ir.get(node_id(x.a)), ir.get(node_id(y.a)))
+    if v.kind == LOCAL && w.kind == LOCAL && v.a == w.a { .Some(node_id(x.a)) } else { .None }
 }
 
 @inline
@@ -711,6 +726,16 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.shuffle(ir, n)
         return
     }
+    if combined(ir, n) is .Some(c) {
+        e.put(c.name)
+        e.value(ir, c.a)
+        if c.b is .Some(b) {
+            e.put(", ")
+            e.value(ir, b)
+        }
+        e.put(")")
+        return
+    }
     let quiet = if e.strict { quiet_lanes(n.kind & 255) } else { 0u32 }
     if quiet != 0 { e.put(if quiet == 1 { "quiet_f32x4(" } else { "quiet_f64x2(" }) }
     e.put(VECTOR_NAMES[n.kind & 255])
@@ -755,26 +780,46 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     e.put(if quiet != 0 { "))" } else { ")" })
 }
 
+/// A call of a runtime function that does the work of two or three instructions.
+priv struct Combined { name: str, a: NodeId, b: Option<NodeId> }
+
+/// Sums of products of bytes, for which ARM has an instruction.
+priv fn combined(ir: Arena, n: Node) -> Option<Combined> {
+    let op = n.kind & 255
+    if op != DOT_I16X8 && op != PAIRWISE_I16X8_S && op != PAIRWISE_I16X8_U { return .None }
+    let x = ir.get(node_id(n.a))
+    if x.kind < VECTOR { return .None }
+    let inner = x.kind & 255
+    if op == DOT_I16X8 {
+        let y = ir.get(node_id(n.b))
+        if inner < EXTEND_I8X16 || inner >= EXTEND_I8X16 + 4 || y.kind != x.kind { return .None }
+        return .Some(Combined { name: DOTS[inner - EXTEND_I8X16], a: node_id(x.a), b: .Some(node_id(y.a)) })
+    }
+    let signless = op - PAIRWISE_I16X8_S
+    if inner == PAIRWISE_I8X16_S + signless {
+        .Some(Combined { name: if signless == 0 { "sums_s(" } else { "sums_u(" }, a: node_id(x.a), b: .None })
+    } else if inner >= EXTMUL_I8X16 && inner < EXTMUL_I8X16 + 4 && (inner - EXTMUL_I8X16) >> 1 == signless {
+        .Some(Combined { name: DOTS[inner - EXTMUL_I8X16], a: node_id(x.a), b: .Some(node_id(x.b)) })
+    } else {
+        .None
+    }
+}
+
+/// In the order of the opcodes for `extend` and `extmul`.
+const DOTS: [str; 4] = ["dot_low_s(", "dot_high_s(", "dot_low_u(", "dot_high_u("]
+
 /// Two items of a list of 16 bytes.
 priv fn quarters(ir: Arena, list: ListId, first: u32) -> u64 {
     ir.item(list, first).raw.to_u64() | ir.item(list, first + 1).raw.to_u64() << 32
 }
 
-/// Lane by lane: a loop over a table would only become one instruction if LLVM unrolls it early enough.
 priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
-    e.put("{ let l = std.simd.u8x16.to_array(")
+    write_shuffle_name(mut e.out, Bits { low: quarters(ir, list_id(n.c), 0), high: quarters(ir, list_id(n.c), 2) })
+    e.put("(")
     e.value(ir, node_id(n.a))
-    e.put("); let r = std.simd.u8x16.to_array(")
+    e.put(", ")
     e.value(ir, node_id(n.b))
-    e.put("); std.simd.u8x16.from_array([")
-    for i in 0u32..16u32 {
-        let lane = ir.item(list_id(n.c), i / 4).raw >> (i % 4 * 8) & 255
-        if i > 0 { e.put(", ") }
-        e.put(if lane < 16 { "l[" } else { "r[" })
-        e.number(lane & 15)
-        e.put("]")
-    }
-    e.put("]) }")
+    e.put(")")
 }
 
 priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
