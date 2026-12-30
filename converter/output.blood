@@ -310,7 +310,7 @@ fn is_notice(m: Module, wasm: [u8], import: u32) -> bool {
 
 // ---- names ----
 
-/// Keywords of Blood 0.0.26, plus `main`, which a library must not define.
+/// Keywords of Blood 0.0.27, plus `main`, which a library must not define.
 const KEYWORDS: str = " _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop main match move mut namespace needs priv prop provide pub quote race race_ok recur region requires return scope self service shareable simd struct test trait true try type view where while with_timeout "
 
 /// Bytes in an identifier: what Blood allows, and what is kept of a longer name to leave room for a number.

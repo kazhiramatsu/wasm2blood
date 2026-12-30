@@ -1,6 +1,6 @@
 //! Lets the plugin in `wasmify/` make a package for a C++ library that wasmify has wrapped, and uses it from Blood.
 //!
-//! `fixtures/simplelib.request` is what protoc sends to a plugin. Like the tests of the libraries, this needs Blood 0.0.26.
+//! `fixtures/simplelib.request` is what protoc sends to a plugin. Like the tests of the libraries, this needs Blood 0.0.27.
 
 use std::{
     env, fs,

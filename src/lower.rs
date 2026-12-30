@@ -13,7 +13,7 @@ use std::mem::take;
 
 /// Expressions deeper than this are spilled, which keeps Blood's parser well inside its nesting limit.
 const MAX_EXPR_DEPTH: u8 = 10;
-/// Stop turning jumps into nested `if`s beyond this statement depth. Blood 0.0.26 accepts 93 nested `if`s.
+/// Stop turning jumps into nested `if`s beyond this statement depth. Blood 0.0.27 accepts 93 nested `if`s.
 const MAX_IF_DEPTH: u32 = 40;
 
 pub struct Function<'f, 'b> {

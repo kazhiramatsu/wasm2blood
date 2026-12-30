@@ -14,14 +14,14 @@ use crate::{
     translate::Plan,
 };
 
-/// Blood 0.0.26 refuses a function with about 512 variables, less what is nested below them. Variables that share a
+/// Blood 0.0.27 refuses a function with about 512 variables, less what is nested below them. Variables that share a
 /// `let` count once.
 const MAX_LETS: usize = 256;
 const LET_GROUP: usize = 8;
-/// Blood 0.0.26 refuses a `match` arm with more than about 1000 values.
+/// Blood 0.0.27 refuses a `match` arm with more than about 1000 values.
 const MAX_CASES: usize = 512;
 
-/// Blood 0.0.26 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
+/// Blood 0.0.27 gives up at 93 nested `if`s or 126 nested `while`s. Costs are scaled so that both reach 372.
 const IF_COST: u32 = 4;
 const WHILE_COST: u32 = 3;
 const MATCH_COST: u32 = 6;

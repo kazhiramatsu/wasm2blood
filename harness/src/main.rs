@@ -8,6 +8,7 @@ mod kpi;
 mod measure;
 mod process;
 mod programs;
+mod release;
 mod spec;
 mod tools;
 
@@ -28,6 +29,7 @@ const USAGE: &str = "\
 usage: cargo harness COMMAND
 
   setup                          download the pinned Blood, wasm2go and sample modules into .tools
+  blood [--update]               is there a newer release of Blood? Pins it if asked to
   check                          formatting, lints and all tests
   measure [--out DIR]            measure the KPIs, judge them, add this commit to the history, draw the charts
           [--rounds N]
@@ -69,6 +71,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
     let out = option("--out").map_or(tools.root.join("target/kpi"), PathBuf::from);
     match args.first().map(String::as_str) {
         Some("setup") => tools.setup()?,
+        Some("blood") => release::check(&tools, args.iter().any(|a| a == "--update"))?,
         Some("check") => return check(&tools),
         Some("measure") => return measure(&tools, &out, option("--rounds").map_or(Ok(5), |n| n.parse())?),
         Some("record") => _ = record(&tools, &out, &read_results(Path::new(option("--results").ok_or("record needs --results FILE")?))?)?,

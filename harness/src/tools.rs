@@ -1,7 +1,7 @@
 //! Pinned outside tools and sample modules, all kept in `.tools` inside the project.
 //! Only `cargo harness setup` uses the network, and every download is checked against its SHA-256.
 
-use crate::{Result, fail};
+use crate::{Result, fail, release};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -9,7 +9,6 @@ use std::{
     process::Command,
 };
 
-const BLOOD: &str = "0.0.26";
 const WASM2GO: &str = "v0.9.1";
 /// Compared with for speed only. Linux on ARM has no download: CI builds this version from source instead.
 const WAVM: &str = "https://github.com/WAVM/WAVM/releases/download/nightly%2F2026-04-05/wavm-nightly-2026-04-05-macos-arm64.tar.gz";
@@ -124,14 +123,12 @@ impl Tools {
         fs::create_dir_all(self.dir.join("bin"))?;
         fs::create_dir_all(self.dir.join("samples"))?;
         fs::create_dir_all(self.dir.join("home"))?;
+        if self.blood_script().exists() && !output(self.blood().arg("--version"))?.starts_with(&format!("blood {} ", release::version())) {
+            fs::remove_dir_all(self.dir.join("blood"))?;
+            fs::remove_file(self.blood_script())?;
+        }
         if !self.blood_script().exists() {
-            let (platform, sha) = match (std::env::consts::OS, std::env::consts::ARCH) {
-                ("macos", "aarch64") => ("macos-arm64", "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"),
-                ("linux", "aarch64") => ("linux-arm64", "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"),
-                ("linux", "x86_64") => ("linux-x86_64", "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"),
-                (os, arch) => return fail(format!("Blood {BLOOD} has no build for {os} {arch}")),
-            };
-            let url = format!("https://github.com/anomalyco/blood/releases/download/v{BLOOD}/blood-{BLOOD}-{platform}.tar.gz");
+            let (url, sha) = release::archive()?;
             let archive = self.download(&url, sha)?;
             let unpacked = self.dir.join("unpack");
             fs::create_dir_all(&unpacked)?;

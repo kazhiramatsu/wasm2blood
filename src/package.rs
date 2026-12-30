@@ -301,7 +301,7 @@ pub fn is_notice(module: &Module, import: usize) -> bool {
 
 // ---- names ----
 
-/// Keywords of Blood 0.0.26, plus `main`, which a library must not define.
+/// Keywords of Blood 0.0.27, plus `main`, which a library must not define.
 const KEYWORDS: [&str; 66] = [
     "_",
     "all",

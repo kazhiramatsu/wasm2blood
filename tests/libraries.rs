@@ -1,7 +1,7 @@
 //! Translates real C libraries, builds them with Blood as a dependency of a small program, and compares the
 //! program's output with values computed by independent implementations (see `fixtures/README.md`).
 //!
-//! Needs Blood 0.0.26: on `PATH`, or named by the `BLOOD` environment variable.
+//! Needs Blood 0.0.27: on `PATH`, or named by the `BLOOD` environment variable.
 
 use std::{
     fs,
@@ -21,7 +21,7 @@ const fn library(fixture: &'static str) -> Library {
 
 fn output(command: &mut Command) -> String {
     let shown = format!("{command:?}");
-    let result = command.output().unwrap_or_else(|e| panic!("{shown}: {e}\nInstall Blood 0.0.26 or set BLOOD to its path."));
+    let result = command.output().unwrap_or_else(|e| panic!("{shown}: {e}\nInstall Blood 0.0.27 or set BLOOD to its path."));
     let text = String::from_utf8_lossy(&result.stdout).into_owned();
     assert!(result.status.success(), "{shown} failed\n{text}{}", String::from_utf8_lossy(&result.stderr));
     text
