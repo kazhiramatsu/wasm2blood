@@ -69,6 +69,8 @@ struct Emit<'e, 'f, 'm> {
     uses_flag: bool,
     /// The function reads or writes memory itself, so it holds its own view of it (`m`).
     uses_memory: bool,
+    /// How many calls there are.
+    calls: u32,
     /// What calls pass on: `m`, or the parameter itself if this function has no use for memory.
     memory: &'static str,
     /// Accesses compare with the current size of the memory.
@@ -108,6 +110,7 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             give_up: if flat { u32::MAX } else { MAX_COST },
             uses_flag: false,
             uses_memory: false,
+            calls: 0,
             memory: "w",
             strict: options.strict,
             piece,
@@ -158,6 +161,11 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
     out.push_str(" {");
 }
 
+/// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
+/// quadratic in the number of calls. In all others it would only be in the way: Blood inlines into another compilation unit
+/// what that calls itself, but not everything that lies one step behind.
+const MAX_DIRECT: u32 = 200;
+
 /// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
 pub fn wrapper(out: &mut String, func: u32, ty: &FuncType, asks: Needs) {
     out.push_str("@inline(always) ");
@@ -194,8 +202,7 @@ impl<'f> Emit<'_, 'f, '_> {
         self.scan_list(body);
 
         // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`,
-        // it would be the address of a copy on the stack. Calls go through `f`, which is inlined. Handing the view on by
-        // value at each call instead takes Blood's borrow checker time quadratic in the number of calls.
+        // it would be the address of a copy on the stack.
         let ty = self.module.func_type(func);
         wrapper(self.out, func, ty, self.asks);
         put!(self, if self.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" });
@@ -294,7 +301,11 @@ impl<'f> Emit<'_, 'f, '_> {
             }
             Node::Binary(_, a, b) | Node::Store(_, _, a, b) => [a, b].into_iter().for_each(|id| self.scan(id)),
             Node::Select { cond: a, yes: b, no: c } | Node::MemCopy(a, b, c) | Node::MemFill(a, b, c) => [a, b, c].into_iter().for_each(|id| self.scan(id)),
-            Node::Call(_, list) | Node::Block(_, list) | Node::Loop(_, list) | Node::Seq(list) => self.scan_list(list),
+            Node::Call(_, list) => {
+                self.calls += 1;
+                self.scan_list(list);
+            }
+            Node::Block(_, list) | Node::Loop(_, list) | Node::Seq(list) => self.scan_list(list),
             Node::CallIndirect(_, a, list) | Node::BrTable(a, list) => {
                 self.scan(a);
                 self.scan_list(list);
@@ -382,31 +393,41 @@ impl<'f> Emit<'_, 'f, '_> {
         self.value(b);
     }
 
-    /// Two functions that call each other are not inlined, not even `f`, so this hands the view on right here. Blood wants the arguments to be ready before that.
-    fn call_itself(&mut self, args: List<'f>) {
-        let (ir, ty) = (self.ir, self.module.func_type(self.func));
-        let early = self.uses_memory && !ty.params.is_empty();
+    /// Calls `x` and hands it the view of the memory, which must not be in use for the arguments any more.
+    fn call(&mut self, func: u32, args: List<'f>) {
+        let ir = self.ir;
+        let early = ir.items(args).any(|arg| self.reads_memory(arg));
         if early {
             put!(self, "{ ");
             for (i, arg) in ir.items(args).enumerate() {
                 put!(self, "let a");
                 number(self.out, i as u64);
-                put!(self, ": ", ty.params[i].name(), " = ");
+                put!(self, " = ");
                 self.value(arg);
                 put!(self, "; ");
             }
         }
         put!(self, "x");
-        number(self.out, self.func as u64);
+        number(self.out, func as u64);
         put!(self, "(move pass(mut ", self.memory, "), mut g");
         if !early {
             return self.args(args);
         }
-        for i in 0..ty.params.len() {
+        for i in 0..ir.items(args).len() {
             put!(self, ", a");
             number(self.out, i as u64);
         }
         put!(self, ") }");
+    }
+
+    fn reads_memory(&self, value: Id<'f>) -> bool {
+        match self.ir.get(value) {
+            Node::Unary(_, a) => self.reads_memory(a),
+            Node::Binary(_, a, b) => self.reads_memory(a) || self.reads_memory(b),
+            Node::Select { cond, yes, no } => [cond, yes, no].into_iter().any(|id| self.reads_memory(id)),
+            Node::I32(_) | Node::I64(_) | Node::F32(_) | Node::F64(_) | Node::Local(_) | Node::Slot(..) | Node::Global(_) | Node::MemSize => false,
+            _ => true,
+        }
     }
 
     fn args(&mut self, args: List<'f>) {
@@ -474,7 +495,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.suffix(yes, " } else { ");
                 self.suffix(no, " })");
             }
-            Node::Call(func, args) if func == self.func => self.call_itself(args),
+            Node::Call(func, args) if func == self.func || func >= self.module.imported() && self.calls <= MAX_DIRECT => self.call(func, args),
             Node::Call(func, args) => {
                 put!(self, "f");
                 number(self.out, func as u64);

@@ -219,9 +219,9 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             if p.module.funcs[e.func] != canonical { continue }
             out.push_str("    ")
             out.push_u64(e.index.to_u64())
-            out.push_str("i32 => f")
+            out.push_str(if e.func < p.module.imported() { "i32 => f" } else { "i32 => x" })
             out.push_u64(e.func.to_u64())
-            out.push_str("(mut w, mut g")
+            out.push_str(if e.func < p.module.imported() { "(mut w, mut g" } else { "(move w, mut g" })
             write_arguments(mut out, t)
             out.push_str(")\n")
         }
@@ -489,13 +489,14 @@ priv fn pack(mut out: std.bytes.Bytes, bytes: [u8]) {
 
 fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32) {
     let t = p.module.func_type(func)
+    write_wrapper(mut out, p.module, func, t, p.asks.func(func))
     out.push_str("@inline(always) ")
-    write_signature(mut out, p.module, "f", .Some(func), "mut m", "", "", t, p.asks.func(func))
+    write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
     if p.allocator == .Fast && name == "free" {
         out.push_str("}\n")
         return
     }
-    out.push_str(" heap_$name(move m, mut g")
+    out.push_str(" heap_$name(move w, mut g")
     write_arguments(mut out, t)
     out.push_str(") }\n")
 }
@@ -503,7 +504,8 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
 fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     let t = p.module.func_type(func)
     out.push_str("// Not translated: ${why.text()}\n")
-    write_signature(mut out, p.module, "f", .Some(func), "mut m", "", "", t, p.asks.func(func))
+    write_wrapper(mut out, p.module, func, t, p.asks.func(func))
+    write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
     out.push_str("\n  assert false\n")
     if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }
     out.push_str("}\n")

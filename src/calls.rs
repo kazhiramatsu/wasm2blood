@@ -153,7 +153,7 @@ impl Calls {
                     continue;
                 };
                 *next += 1;
-                // Calls of a function to itself do not go through `f`.
+                // A function that calls itself is no circle of several.
                 if to == func || !small(to) || chosen[to as usize] || chosen[func as usize] {
                     continue;
                 }

@@ -64,9 +64,9 @@ pub struct Emit {
     outlined: bool = false
     /// The services that the function needs.
     asks: Needs = Needs {}
-    /// The function being written, and the types of its parameters.
+    /// The function being written, and the first one that is no import.
     priv func: u32 = 0
-    priv params: Vec<Ty> = []
+    priv imported: u32 = 0
     /// Lists that `scan_all` still has to visit.
     priv pending: Vec<ListId> = []
     priv regions: Vec<Region> = []
@@ -88,6 +88,8 @@ pub struct Emit {
     priv uses_flag: bool = false
     /// The function reads or writes memory itself, so it holds its own view of it (`m`). Otherwise calls pass on `w`.
     priv uses_memory: bool = false
+    /// How many calls there are.
+    priv calls: u32 = 0
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     priv piece: u32 = 0
@@ -145,8 +147,13 @@ fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {
     }
 }
 
+/// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
+/// quadratic in the number of calls. In all others it would only be in the way: Blood inlines into another compilation unit
+/// what that calls itself, but not everything that lies one step behind.
+const MAX_DIRECT: u32 = 200
+
 /// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
-priv fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, asks: Needs) {
+fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, asks: Needs) {
     out.push_str("@inline(always) ")
     write_signature(mut out, m, "f", .Some(func), "mut m", "", "", t, asks)
     out.push_str(" x")
@@ -163,6 +170,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
     e.uses_memory = false
+    e.calls = 0
     e.state_count = 0
     e.ended = false
     e.locals.clear()
@@ -171,12 +179,10 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.scan_all(ir, body)
 
     // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`, it
-    // would be the address of a copy on the stack. Calls go through `f`, which is inlined. Handing the view on by value at
-    // each call instead takes Blood's borrow checker time quadratic in the number of calls.
+    // would be the address of a copy on the stack.
     let t = m.func_type(func)
     e.func = func
-    e.params.clear()
-    for i in 0..t.params { e.params.push(m.values[t.at + i]) }
+    e.imported = m.imported()
     write_wrapper(mut e.out, m, func, t, e.asks)
     e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
@@ -304,7 +310,10 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan(ir, node_id(n.b))
             e.scan(ir, node_id(n.c))
         }
-        CALL => e.scan_list(ir, list_id(n.b))
+        CALL => {
+            e.calls += 1
+            e.scan_list(ir, list_id(n.b))
+        }
         BLOCK | LOOP => e.pending.push(list_id(n.b))
         SEQ => e.pending.push(list_id(n.a))
         CALL_INDIRECT => {
@@ -413,33 +422,44 @@ priv fn Emit.unsigned(mut e: Emit, wide: bool) { e.put(if wide { ".to_u64()" } e
 @inline
 priv fn Emit.signed(mut e: Emit, wide: bool) { e.put(if wide { ".to_i64()" } else { ".to_i32()" }) }
 
-/// Two functions that call each other are not inlined, not even `f`, so this hands the view on right here. Blood wants the arguments to be ready before that.
-priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
-    let early = e.uses_memory && !e.params.is_empty()
+/// Calls `x` and hands it the view of the memory, which must not be in use for the arguments any more.
+priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
+    let count = ir.count(args)
+    let early = false
+    for i in 0..count { if reads_memory(ir, ir.item(args, i)) { early = true } }
     if early {
         e.put("{ ")
-        for i in 0..ir.count(args) {
+        for i in 0..count {
             e.put("let a")
             e.number(i)
-            e.put(": ")
-            e.put(e.params[i].name())
             e.put(" = ")
             e.value(ir, ir.item(args, i))
             e.put("; ")
         }
     }
     e.put("x")
-    e.number(e.func)
+    e.number(func)
     e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
     if !early {
         e.args(ir, args)
         return
     }
-    for i in 0..ir.count(args) {
+    for i in 0..count {
         e.put(", a")
         e.number(i)
     }
     e.put(") }")
+}
+
+priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
+    let n = ir.get(value)
+    if n.kind >= 0x45 && n.kind <= 0xc4 { return reads_memory(ir, node_id(n.a)) || SIGNATURES[n.kind].count == 2 && reads_memory(ir, node_id(n.b)) }
+    match n.kind {
+        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => reads_memory(ir, node_id(n.a))
+        SELECT => reads_memory(ir, node_id(n.a)) || reads_memory(ir, node_id(n.b)) || reads_memory(ir, node_id(n.c))
+        I32 | I64 | F32 | F64 | LOCAL | SLOT | GLOBAL | MEM_SIZE => false
+        _ => true
+    }
 }
 
 priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
@@ -611,8 +631,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(" })")
         }
         CALL => {
-            if n.a == e.func {
-                e.call_itself(ir, list_id(n.b))
+            if n.a == e.func || n.a >= e.imported && e.calls <= MAX_DIRECT {
+                e.call(ir, n.a, list_id(n.b))
                 return
             }
             e.put("f")

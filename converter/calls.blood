@@ -175,7 +175,7 @@ fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<boo
             }
             path[last].len = next + 1
             let to = g.at(start + 2 + next)
-            // Calls of a function to itself do not go through `f`.
+            // A function that calls itself is no circle of several.
             if to == func || chosen[to] || chosen[func] || !is_small(m, live, cut, to) { continue }
             if open[to] {
                 chosen[if size_of(m, func) > size_of(m, to) { func } else { to }] = true

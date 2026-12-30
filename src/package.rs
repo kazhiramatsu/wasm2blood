@@ -2,7 +2,7 @@
 
 use crate::{
     callbacks,
-    emit::signature,
+    emit::{signature, wrapper},
     module::{FuncType, Import, Module},
     services::{self, Needs},
     translate::{Allocator, Plan},
@@ -183,8 +183,9 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         signature(out, ("xci", Some(canonical)), "move w", ("", ", index: i32"), ty, asks);
         out.push_str("\n  match index {\n");
         let arguments = arguments(ty);
-        for (index, func) in module.table.iter().filter(|e| module.funcs[e.1 as usize] == canonical) {
-            writeln!(out, "    {index}i32 => f{func}(mut w, mut g{arguments})").unwrap();
+        for &(index, func) in module.table.iter().filter(|e| module.funcs[e.1 as usize] == canonical) {
+            let callee = if func < module.imported() { format!("f{func}(mut w") } else { format!("x{func}(move w") };
+            writeln!(out, "    {index}i32 => {callee}, mut g{arguments})").unwrap();
         }
         let zero = ty.result.map_or(String::new(), |t| format!("; {}", t.zero()));
         writeln!(out, "    _ => {{ assert false{zero} }}\n  }}\n}}").unwrap();
@@ -471,12 +472,13 @@ fn pack(bytes: &[u8], out: &mut String) {
 
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
+    wrapper(out, func, ty, plan.asks.func(func));
     out.push_str("@inline(always) ");
-    signature(out, ("f", Some(func)), "mut m", ("", ""), ty, plan.asks.func(func));
+    signature(out, ("x", Some(func)), "move w", ("", ""), ty, plan.asks.func(func));
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
-        writeln!(out, " heap_{name}(move m, mut g{}) }}", arguments(ty)).unwrap();
+        writeln!(out, " heap_{name}(move w, mut g{}) }}", arguments(ty)).unwrap();
     }
 }
 
@@ -485,7 +487,8 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push_str("// Not translated: ");
     out.push_str(why);
     out.push('\n');
-    signature(out, ("f", Some(func)), "mut m", ("", ""), ty, plan.asks.func(func));
+    wrapper(out, func, ty, plan.asks.func(func));
+    signature(out, ("x", Some(func)), "move w", ("", ""), ty, plan.asks.func(func));
     out.push_str("\n  assert false\n");
     if let Some(ty) = ty.result {
         out.push_str(ty.zero());
