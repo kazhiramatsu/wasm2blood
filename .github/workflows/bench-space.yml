@@ -1,0 +1,36 @@
+name: Peak memory with an independent benchmark for objects
+on: [push]
+permissions:
+  contents: read
+jobs:
+  kpi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Before
+        run: |
+          git restore --source=HEAD~2 -- harness/blood/programs.blood harness/programs/bench.blood
+          ./harness.sh extensions --rounds 7 sha256 md5 crc32 blake3 json json_small zstd sqlite matmul dot8 mandelbrot chacha20 lines blend mesh trees formulas words box2d
+      - name: Separate executables
+        if: always()
+        run: |
+          git restore --source=HEAD -- harness/blood/programs.blood harness/programs/bench.blood
+          ./harness.sh extensions --rounds 7 sha256 md5 crc32 blake3 json json_small zstd sqlite matmul dot8 mandelbrot chacha20 lines blend mesh trees formulas words box2d
+      - run: ./harness.sh check
+        if: always()
