@@ -74,6 +74,12 @@ struct Body {
     random: Random
     /// The functions that may be called.
     kinds: Vec<Shape>
+    /// The functions that may take over with a tail call, and all of them in the order of their indices from `FIRST` on.
+    heirs: Vec<u64>
+    all: Vec<Shape>
+    /// Functions that only this one may call, by one tail call each, and which ones are like that at all.
+    once: Vec<u64> = []
+    hidden: Vec<bool> = []
     /// How many of `TYPES` are in use.
     types: u64
     /// Parameters, variables and, as they turn out to be needed, one counter per loop.
@@ -147,6 +153,39 @@ fn random_module(mut random: Random, old: bool) -> Module {
         if random.below(3) == 0 { for _ in 0..1 + random.below(3) { more.push(TYPES[random.below(types)]) } }
         kinds.push(Shape { params, result: TYPES[random.below(types)], more })
     }
+    // In a third of the modules, functions with the same results make tail calls to each other, in circles too: fuel ends those. Most
+    // give what the first one does.
+    let tails = random.below(3) == 0
+    if tails {
+        for n in 1..count {
+            if random.below(4) == 0 { continue }
+            kinds[FIRST + n].result = kinds[FIRST].result
+            kinds[FIRST + n].more = kinds[FIRST].more.clone()
+        }
+    }
+    // In half of those, only one place leads to most of the functions, apart from those that this place leads to: `outer` is where it is.
+    // They have a few functions more.
+    let nests = tails && random.below(2) == 0
+    if nests {
+        for _ in 0..2 + random.below(4) {
+            let params: Vec<u8> = []
+            for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
+            kinds.push(Shape { params, result: kinds[FIRST].result, more: kinds[FIRST].more.clone() })
+            count += 1
+        }
+        // It names the types of tags, which come after those of all functions.
+        if exceptions == 2 { bodies[WHAT.to_u64()] = what(random, tags, FIRST + 2 * count) }
+    }
+    let hidden: Vec<bool> = Vec.filled(count, false)
+    let outer: Vec<u64> = Vec.filled(count, 0)
+    if nests {
+        for n in 1..count {
+            let at = random.below(n)
+            if kinds[FIRST + n].result != kinds[FIRST + at].result || kinds[FIRST + n].more != kinds[FIRST + at].more { continue }
+            hidden[n] = random.below(5) > 0
+            outer[n] = at
+        }
+    }
     // The types of tags come before those of blocks.
     let blocks: Vec<Vec<u8>> = []
     for tag in tags { blocks.push(signature(tag, [])) }
@@ -160,8 +199,20 @@ fn random_module(mut random: Random, old: bool) -> Module {
         let branchy = random.below(3) == 0
         // Only earlier functions are called, so there is no recursion.
         let callable = kinds.view_of()[0..FIRST + index].to_vec()
+        let heirs: Vec<u64> = []
+        let once: Vec<u64> = []
+        if tails {
+            for n in 0..count {
+                if hidden[n] { if outer[n] == index { once.push(FIRST + n) } } else if kinds[FIRST + n].result == kind.result && kinds[FIRST + n].more == kind.more { heirs.push(FIRST + n) }
+            }
+            let inner = index
+            while hidden[inner] {
+                heirs.push(FIRST + inner)
+                inner = outer[inner]
+            }
+        }
         let b = Body {
-            out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
+            out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
             blocks, first_block: FIRST + 2 * count, budget, branchy, tables, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
@@ -169,7 +220,8 @@ fn random_module(mut random: Random, old: bool) -> Module {
         blocks = b.blocks.clone()
     }
     // The exported functions fill the tank first.
-    for index in 0..count {
+    for n in 0..count {
+        let index = if hidden[n] { 0u64 } else { n }
         let kind = kinds[FIRST + index].clone()
         let out: Vec<u8> = [0, 0x41]
         signed(mut out, FUEL)
@@ -202,7 +254,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     exports.push([6, 'm', 'e', 'm', 'o', 'r', 'y', 2, 0])
     // Entry i calls function i. The rest of the table stays empty.
     let elements: Vec<u8> = [0, 0x41, 0, 0x0b, (FIRST + count).to_u8()]
-    for n in 0..FIRST + count { elements.push(n.to_u8()) }
+    for n in 0..FIRST + count { elements.push((if n >= FIRST && hidden[n - FIRST] { FIRST } else { n }).to_u8()) }
     let code: Vec<Vec<u8>> = []
     for b in bodies {
         let one: Vec<u8> = []
@@ -318,7 +370,7 @@ priv fn leaves() -> Vec<Vec<u8>> {
 /// x, or an exception whose values are constants but for one.
 priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     let b = Body {
-        out: [], random, kinds: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
+        out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
         budget: 0, branchy: false, tables: 0, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.out.push(0)
@@ -337,7 +389,7 @@ priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
 /// Throws the exception again to see what is in it.
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
-        out: [], random, kinds: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
+        out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
         budget: 0, branchy: false, tables: 0, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
@@ -849,6 +901,10 @@ priv fn Body.statement(mut b: Body, depth: u64) {
             return
         }
     }
+    if !b.heirs.is_empty() && b.below(if b.once.is_empty() { 8 } else { 3 }) == 0 {
+        b.tail_call()
+        return
+    }
     let nests = depth > 0 && b.branchy && b.below(2) == 0
     let what = if nests { 9 + b.below(9) } else { b.below(if depth == 0 { 9 } else { 19 }) }
     if what <= 3 {
@@ -929,6 +985,33 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.out.push(0x0f)
         b.end()
     }
+}
+
+/// Lets another function finish, or this one start again, sometimes.
+priv fn Body.tail_call(mut b: Body) {
+    b.value(I32, 2)
+    b.masked(3)
+    b.put([0x04, 0x40])
+    b.labels.push(false)
+    // What was counted so far is lost otherwise.
+    b.put([0x41])
+    let place = 4096 + 8 * b.below(13).to_i64()
+    signed(mut b.out, place)
+    b.local(0x20, b.witness)
+    b.put([0x37, 3, 0])
+    let heir = b.heirs[b.below(b.heirs.len())]
+    if !b.once.is_empty() && b.below(3) > 0 {
+        heir = b.once[b.once.len() - 1]
+        b.once.truncate(b.once.len() - 1)
+    }
+    for p in b.all[heir - FIRST].params.clone() { b.value(p, 2) }
+    if b.hidden[heir - FIRST] || b.below(3) > 0 {
+        b.put([0x12, heir.to_u8()])
+    } else {
+        if b.below(40) == 0 { b.value(I32, 0) } else { b.put([0x41, heir.to_u8()]) }
+        b.put([0x13, heir.to_u8(), 0])
+    }
+    b.end()
 }
 
 /// Blocks in blocks, each with code after it.
@@ -1369,7 +1452,7 @@ priv fn Body.table_value(mut b: Body, depth: u64) {
 
 priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
     let all: Vec<u64> = []
-    for n in 0..b.kinds.len() { if b.kinds[n].result == ty && n != WHAT.to_u64() { all.push(n) } }
+    for n in 0..b.kinds.len() { if b.kinds[n].result == ty && n != WHAT.to_u64() && !(n >= FIRST && b.hidden[n - FIRST]) { all.push(n) } }
     if all.is_empty() {
         b.binary(ty, depth)
         return

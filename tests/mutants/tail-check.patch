@@ -1,0 +1,11 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -301,7 +301,7 @@ fn Lower.indirect_tail_call(mut w: Lower, m: Module, ty: u32, table: u32) fails
+             let shifted = w.ir.node(Node { kind: 0x6a, a: next.raw, b: shift.raw })
+             w.assign(NEXT, shifted)
+         }
+-    } else if w.group.checks {
++    } else if false {
+         let end = w.number(w.group.shift)
+         let none = w.number(0xffff_ffff)
+         let fits = w.ir.node(Node { kind: 0x49, a: next.raw, b: end.raw })

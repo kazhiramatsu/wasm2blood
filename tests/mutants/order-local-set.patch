@@ -1,8 +1,8 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -472,8 +472,6 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
+@@ -621,8 +621,6 @@ fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<In
  
- priv fn Lower.set_local(mut w: Lower, local: u32) {
+ fn Lower.set_local(mut w: Lower, local: u32) {
      let value = w.pop().id
 -    let mask = bit(local)
 -    for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }

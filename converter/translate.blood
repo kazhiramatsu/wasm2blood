@@ -110,6 +110,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     part.calls.inits = v.inits
     part.calls.exceptions = v.exceptions
     part.calls.shields.append_copy(v.shields)
+    part.calls.tails.append_copy(v.tails)
     part.calls.written.append_copy(v.written)
     part.calls.read.append_copy(v.read)
     part.calls.references.append_copy(v.references)
@@ -160,6 +161,12 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let through_f = find_through_f(g, m, live.funcs, choice.family.funcs())
     let comparing = Vec.filled(m.funcs.len(), false)
     for func in g.comparing { comparing[func] = true }
+    let groups = find_groups(g, mut m, live.funcs, choice.family.funcs())
+    // A parameter goes on to the next member, which may compare it.
+    for group in groups.all {
+        let all = group.functions()
+        if std.slice.any<u32>(all, { func => comparing[func] }) { for func in all { comparing[func] = true } }
+    }
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     // The same order and no repetitions, however many threads there were.
     let shuffles = g.shuffles.clone()
@@ -171,7 +178,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
         vectors: g.vectors || has_vector(m), inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports
+        state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports, groups
     }
 }
 
@@ -225,7 +232,7 @@ priv fn all_jobs(p: Plan, wasm: [u8]) -> Jobs {
 }
 
 @derive(Copy)
-priv struct Skipped { func: u32, why: Reason }
+pub struct Skipped { func: u32, why: Reason }
 
 /// What one thread did.
 priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, allocations: u64 }
@@ -285,21 +292,31 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
             write_allocator_call(mut emit.out, p, role, func)
             continue
         }
+        let writing = p.groups.writing(func)
+        if writing is .Nested { continue }
+        if writing is .Member(group) {
+            let g = p.groups.all[group]
+            if g.members[0] == func {
+                let body = lower.hub(p.module, wasm, g, mut skipped)
+                emit.hub = .Some(g.t)
+                emit.outlined = true
+                emit.through_f = false
+                emit.asks = p.asks.func(func)
+                write_body(mut lower, mut emit, p, func, body)
+                emit.hub = .None
+            }
+            write_member(mut emit.out, p, g, func)
+            continue
+        }
         try {
-            let body = lower.function(p.module, wasm, func)?
+            let group: Option<Group> = if writing is .Loop(index) { .Some(p.groups.all[index].clone()) } else { .None }
+            let body = lower.function(p.module, wasm, func, group)?
+            for s in lower.skipped { skipped.push(s) }
             emit.outlined = p.outlined[func]
-            emit.inlined = p.inlined[func]
+            emit.inlined = p.inlined[func] && (group is .None || group is .Some(g) && g.nested.is_empty())
             emit.through_f = p.through_f[func]
             emit.asks = p.asks.func(func)
-            emit.reads_zeros = lower.reads_zeros
-            let as_is = !p.state_machines && !p.restructure
-            if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { continue }
-            // Too deep for Blood. If even the rebuilt nesting is, a state machine always works.
-            if lower.restructure(body) is .Some(better) {
-                if !p.state_machines && emit.function(lower.ir, p.module, func, lower.locals, better, false) { continue }
-                body = better
-            }
-            let _ = emit.function(lower.ir, p.module, func, lower.locals, body, true)
+            write_body(mut lower, mut emit, p, func, body)
         } catch {
             Unsupported { why } => {
                 write_trap(mut emit.out, p, func, why)
@@ -309,6 +326,20 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
             _ => { assert false }
         }
     }
+}
+
+/// Writes what `lower` has made, in a form that is not too deep for Blood.
+priv fn write_body(mut lower: Lower, mut emit: Emit, p: Plan, func: u32, body: ListId) {
+    emit.reads_zeros = lower.reads_zeros
+    let as_is = !p.state_machines && !p.restructure
+    if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { return }
+    let last = body
+    // If even the rebuilt nesting is too deep, a state machine always works.
+    if lower.restructure(body) is .Some(better) {
+        if !p.state_machines && emit.function(lower.ir, p.module, func, lower.locals, better, false) { return }
+        last = better
+    }
+    let _ = emit.function(lower.ir, p.module, func, lower.locals, last, true)
 }
 
 /// Translates `wasm` and writes the package into `dir`, which must be empty.

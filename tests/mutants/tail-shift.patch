@@ -1,0 +1,11 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -483,7 +483,7 @@ priv fn Lower.outside(mut w: Lower, m: Module, way: u32) -> NodeId {
+     let index = w.variable(NEXT)
+     if way & 1 != 0 && w.group.shift > 0 {
+         let shift = w.number(w.group.shift)
+-        index = w.ir.node(Node { kind: 0x6b, a: index.raw, b: shift.raw })
++        index = w.ir.node(Node { kind: 0x6a, a: index.raw, b: shift.raw })
+     }
+     let call = w.ir.node(Node { kind: CALL_INDIRECT, a: way, b: index.raw, c: list.raw })
+     if t.results > 0 { return w.ir.node(Node { kind: RETURN, a: call.raw }) }

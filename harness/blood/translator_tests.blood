@@ -151,7 +151,8 @@ test "unsupported functions are named" {
     provide { Machine } {
         let t = tools()
         let wasm = t.assemble("${t.scratch("unsupported")?}/m", r#"(module
-            (func (export "bad") (return_call $good)) (func $good (export "good")))"#)?
+            (type $t (func)) (elem declare func $good)
+            (func (export "bad") (call_ref $t (ref.func $good))) (func $good (export "good")))"#)?
         let refused = t.translate(wasm, [])?
         assert !refused.ok && refused.err.contains("1 function(s)") && refused.err.contains("bad")
         assert count(t.translate(wasm, ["--allow-unsupported"])?.err, "traps when called: function #") == 1
@@ -372,6 +373,47 @@ test "circles of small functions are broken" {
             (call_indirect (type $two) (local.get 0) (local.get 0) (i32.const 1)))
           (func $d (type $two)))"#)?, [])?.file("lib.blood")
         assert library.contains("@inline(never) priv fn xci0(") && library.contains("\npriv fn xci1(")
+    }
+}
+
+// How a function is written that others hand over to: `$b` is only called from `$a`, `$c` from both, and `$d` from outside too.
+test "tail calls become loops" {
+    provide { Machine } {
+        let t = tools()
+        let inside = t.code("tail-inside", r#"(module
+          (func $a (export "a") (param i32) (result i32)
+            (if (i32.eqz (local.get 0)) (then (return (i32.const 7))))
+            (return_call $b (i32.sub (local.get 0) (i32.const 1))))
+          (func $b (param i32) (result i32) (return_call $a (local.get 0))))"#, [])?
+        assert count(inside, "priv fn x") == 1 && count(inside, "while true") == 1 && !inside.contains("match") && !inside.contains("priv fn t")
+        let several = t.code("tail-several", r#"(module
+          (func $a (export "a") (param i32) (result i32)
+            (if (i32.eqz (local.get 0)) (then (return_call $c (local.get 0))))
+            (return_call $b (i32.sub (local.get 0) (i32.const 1))))
+          (func $b (param i32) (result i32)
+            (if (i32.and (local.get 0) (i32.const 1)) (then (return_call $c (local.get 0))))
+            (return_call $a (local.get 0)))
+          (func $c (param i32) (result i32)
+            (if (i32.eqz (local.get 0)) (then (return (i32.const 7))))
+            (return_call $a (i32.sub (local.get 0) (i32.const 1)))))"#, [])?
+        assert count(several, "priv fn t") == 1 && count(several, "priv fn x") == 2 && count(several, "match v0") == 1
+    }
+}
+
+// A circle of more functions than one function of Blood may hold stays as it is, but those that start again are loops all the same.
+test "huge circles of tail calls stay calls" {
+    provide { Machine } {
+        let parts: Vec<str> = []
+        for n in 0..1001 {
+            let next = if n == 1000 { 0 } else { n + 1 }
+            // Twice, so that no function goes inside another.
+            parts.push("(func $$f$n (param i32) (if (i32.eqz (local.get 0)) (then (return)))
+              (if (i32.and (local.get 0) (i32.const 1)) (then (return_call $$f$next (i32.sub (local.get 0) (i32.const 1)))))
+              ${if n == 5 { "(if (i32.and (local.get 0) (i32.const 2)) (then (return_call $$f5 (i32.sub (local.get 0) (i32.const 1)))))" } else { "" }}
+              (return_call $$f$next (i32.sub (local.get 0) (i32.const 2))))")
+        }
+        let code = tools().code("tail-huge", "(module ${std.text.join(parts, " ")} (export \"f\" (func $$f0)))", [])?
+        assert !code.contains("priv fn t") && count(code, "priv fn x") == 1001 && count(code, "while true") == 1
     }
 }
 

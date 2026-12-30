@@ -1,0 +1,11 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -421,7 +421,7 @@ fn Lower.tail_call(mut w: Lower, m: Module, wasm: [u8], callee: u32) fails { Uns
+     while at > 0 {
+         at -= 1
+         if w.open[at].func != callee { continue }
+-        let (label, places) = (w.open[at].label, w.open[at].params.clone())
++        let (label, places) = (w.open[0].label, w.open[at].params.clone())
+         w.hand_over(m, ty, places)
+         w.open[at].starts_again = true
+         w.stmt(Node { kind: BR, a: label }, 0)
