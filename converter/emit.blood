@@ -1478,30 +1478,36 @@ priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
     (stop, accesses)
 }
 
+/// A group cannot leave the current state. Return the index of the first
+/// statement left to write, unchanged if there is no group here.
+priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
+    if e.cost + GROUP_COST > MAX_COST { return first }
+    let (stop, accesses) = lock_until(ir, list, first)
+    if accesses < 2 { return first }
+    let lock = e.groups[accesses] > 0
+    if lock {
+        e.groups[accesses] -= 1
+        e.line()
+        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+        e.open(GROUP_COST)
+        e.held = true
+    }
+    for j in first..stop { e.stmt(ir, ir.item(list, j)) }
+    if lock {
+        e.held = false
+        e.close(GROUP_COST)
+        e.put(" }")
+    }
+    stop
+}
+
 priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = false) {
     let i = 0u32
     while i < ir.count(list) {
         if e.max_cost > e.give_up { return }
-        if e.shared && e.cost + GROUP_COST <= MAX_COST {
-            let (stop, accesses) = lock_until(ir, list, i)
-            if accesses >= 2 {
-                let lock = e.groups[accesses] > 0
-                if lock {
-                    e.groups[accesses] -= 1
-                    e.line()
-                    e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
-                    e.open(GROUP_COST)
-                    e.held = true
-                }
-                for j in i..stop { e.stmt(ir, ir.item(list, j)) }
-                if lock {
-                    e.held = false
-                    e.close(GROUP_COST)
-                    e.put(" }")
-                }
-                i = stop
-                continue
-            }
+        if e.shared {
+            let stop = e.group(ir, list, i)
+            if stop > i { i = stop; continue }
         }
         let id = ir.item(list, i)
         if function_end && i + 1 == ir.count(list) && ir.get(id).kind == RETURN {
@@ -1857,6 +1863,14 @@ priv fn Emit.state_machine(mut e: Emit, ir: Arena, body: ListId, returns: bool) 
         match task {
             .Items { list, index } => {
                 if index == ir.count(list) { continue }
+                if e.shared {
+                    let stop = e.group(ir, list, index)
+                    if stop > index {
+                        e.ended = false
+                        e.tasks.push(.Items { list, index: stop })
+                        continue
+                    }
+                }
                 e.tasks.push(.Items { list, index: index + 1 })
                 e.flat_stmt(ir, ir.item(list, index))
             }

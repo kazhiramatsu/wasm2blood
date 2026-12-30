@@ -195,6 +195,8 @@ Use `--shared` only when workers need to see the same bytes. Locking still costs
 
 In a [second comparison on the same CPU model](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52846783831/job/163594041761), we included atomic updates in these groups. The median for the two workers updating the counter fell from 19.44 to 8.32 ms over 18 runs. The number of instructions fell from 38.69 to 18.17 million. The median for the 4,096 messages changed little, from 66.35 to 66.10 ms.
 
+With [`--state-machines` on a Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52847766083/job/163597411546), grouping accesses within each state reduced the median time for the counter from 59.10 to 9.59 ms over 18 runs and the instruction count from 103.66 to 17.51 million. The lock is released before changing states.
+
 Without `--shared`, an instance runs on one thread with its own memory. All atomic instructions are available without locking. A notification returns 0. A wait returns 1 on mismatch or 2 immediately for a finite timeout. An indefinite wait on a matching value traps.
 
 ### WASI
