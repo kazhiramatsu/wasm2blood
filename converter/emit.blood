@@ -755,6 +755,11 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.put("u64, ")
         e.out.push_u64(quarters(ir, list_id(n.a), 2))
         e.put("u64")
+    } else if n.kind & 255 == V128_XOR {
+        e.put("(")
+        e.flipped(ir, node_id(n.a))
+        e.put(", ")
+        e.flipped(ir, node_id(n.b))
     } else {
         e.put("(")
         e.value(ir, node_id(n.a))
@@ -778,6 +783,19 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     }
     if accesses && e.strict { e.put(", g.pages") }
     e.put(if quiet != 0 { "))" } else { ")" })
+}
+
+/// An operand of `v128.xor`.
+priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    let equal = match n.kind { NE_I16X8 => "not_equal(i16x8_eq(", NE_I32X4 => "not_equal(i32x4_eq(", NE_I64X2 => "not_equal(i64x2_eq(", _ => "" }
+    if equal.is_empty() {
+        e.value(ir, id)
+        return
+    }
+    e.put(equal)
+    e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+    e.put("))")
 }
 
 /// A call of a runtime function that does the work of two or three instructions.

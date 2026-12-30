@@ -146,9 +146,15 @@ const VECTOR_NAMES: [str; 256] = [
 
 /// Opcodes that the converter looks for. Of the last two, there are four each: low and high with signs, low and high without.
 const I64X2_EXTRACT_LANE: u32 = 29
+const V128_XOR: u32 = 81
 const PAIRWISE_I8X16_S: u32 = 124
 const PAIRWISE_I16X8_S: u32 = 126
 const PAIRWISE_I16X8_U: u32 = 127
 const DOT_I16X8: u32 = 186
 const EXTEND_I8X16: u32 = 135
 const EXTMUL_I8X16: u32 = 156
+
+/// Kinds of nodes: `ne` for lanes of integers with more than 8 bits.
+const NE_I16X8: u32 = 0x12e
+const NE_I32X4: u32 = 0x138
+const NE_I64X2: u32 = 0x1d7

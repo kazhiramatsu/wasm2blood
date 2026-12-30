@@ -511,7 +511,7 @@ const SIMD: str = r##"
 @inline(always) @overflow(wrap) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
   let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
   let y: [i8; 16] = std.simd.i8x16.to_array(i8s(b))
-  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[9], x[8], 0i8, 0i8, x[10], x[11], 0i8, 0i8, x[12], x[13], 0i8, 0i8, x[14], x[15], 0i8, 0i8])
+  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[8], x[9], 0i8, 0i8, x[10], x[11], 0i8, 0i8, x[12], x[13], 0i8, 0i8, x[14], x[15], 0i8, 0i8])
   let q: simd<i8, 16> = std.simd.i8x16.from_array([y[8], y[9], y[8], y[9], y[10], y[11], y[10], y[11], y[12], y[13], y[12], y[13], y[14], y[15], y[14], y[15]])
   of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), p, q))
 }
@@ -531,6 +531,8 @@ const SIMD: str = r##"
   let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))
   x[0] == 0u64 && x[1] == 0u64
 }
+/// For `x ^ (a != b)`. LLVM makes that `!(x ^ (a == b))`, where the result has to wait for `x` one step longer.
+@inline(always) priv fn not_equal(e: simd<u8, 16>) -> simd<u8, 16> { i8x16_eq(e, v128_const(0u64, 0u64)) }
 /// (a * b + 0x4000) >> 15, but at most 32767.
 @inline(always) @overflow(wrap) priv fn i16x8_q15mulr_sat_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
   let p: simd<i32, 8> = whole32(a) * whole32(b)

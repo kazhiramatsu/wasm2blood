@@ -174,14 +174,14 @@ The damage never spreads beyond the linear memory of that instance. The rest of 
 
 ## What works
 
-- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy` and `memory.fill`.
-- **Not supported**: SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, and files in WASI.
+- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy`, `memory.fill`, and fixed-width SIMD (`v128`).
+- **Not supported**: relaxed SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, and files in WASI.
 
 If a module needs something that is not supported, wasm2blood stops and lists the functions concerned. With `--allow-unsupported`, it translates the rest, and those functions trap when called.
 
 ### Official test suite
 
-Without SIMD, the [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0 contain 26,798 assertions. With `--strict`, wasm2blood runs more than 22,900 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, contain 52,313 assertions. With `--strict`, wasm2blood runs 47,937 of them and passes them all. The others are out of scope because they
 
 - use features listed above as not supported,
 - link several modules together,
@@ -193,7 +193,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 ### Known limits
 
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
-- **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. `--strict` prevents this.
+- **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
@@ -221,7 +221,7 @@ Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, w
 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
-- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
+- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
 There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.

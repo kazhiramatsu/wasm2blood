@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -478,7 +478,7 @@
+@@ -480,7 +480,7 @@
    let q: simd<u8, 16> = of_f64(std.simd.f64x2.select(x > y, x, y))
    of_f64(f64s(r | q) - f64s(r ^ q))
  }

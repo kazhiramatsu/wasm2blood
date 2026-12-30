@@ -4,11 +4,11 @@ const WORKLOADS: [str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json",
 /// Programs that use SIMD, in `tests/fixtures/src/simd.c`.
 const SIMD: [str; 7] = ["matmul", "dot8", "mandelbrot", "chacha20", "lines", "blend", "mesh"]
 /// A loop for each kind of SIMD instruction, in `tests/fixtures/src/simd_ops.c`. Together they have all of them.
-const LOOPS: [str; 39] = [
+const LOOPS: [str; 40] = [
     "bitwise", "add_int", "mul_small", "mul_i64", "saturate", "abs_neg", "popcnt", "avgr", "minmax_int", "shift"
     "shift_fixed", "compare_small", "compare_large", "compare_float", "masks", "shuffle", "swizzle", "extend", "narrow"
     "extmul_small", "extmul_large", "pairwise", "dot", "q15mulr", "arith_f32", "arith_f64", "muladd_f32", "minmax_f32"
-    "minmax_f64", "pminmax", "round", "to_float", "to_int", "load_wide", "load_one", "store_lane", "splat", "lanes_int"
+    "minmax_f64", "pminmax", "round", "nearest", "to_float", "to_int", "load_wide", "load_one", "store_lane", "splat", "lanes_int"
     "lanes_float"
 ]
 /// Programs and loops in which Blood itself, not the translation, keeps wasm2blood from being the fastest, and why. They do not

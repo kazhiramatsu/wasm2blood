@@ -222,7 +222,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "simd.covered", title: "SIMD programs and loops", kind: .Record, limit: .AtLeast(46.0), noise: 0.0
-            how: "Number of programs (of 7) and loops (of 39) that the KPIs for SIMD cover. The others are left out because Blood itself makes it impossible to be the fastest; the report names them. When the number changes, these KPIs are not compared with the previous commit"
+            how: "Number of programs (of 7) and loops (of 40) that the KPIs for SIMD cover. The others are left out because Blood itself makes it impossible to be the fastest; the report names them. When the number changes, these KPIs are not compared with the previous commit"
             value: .Covered
         }
         Kpi {

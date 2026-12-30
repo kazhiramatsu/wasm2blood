@@ -209,6 +209,8 @@
   let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))
   x[0] == 0u64 && x[1] == 0u64
 }
+/// For `x ^ (a != b)`. LLVM makes that `!(x ^ (a == b))`, where the result has to wait for `x` one step longer.
+@inline(always) priv fn not_equal(e: simd<u8, 16>) -> simd<u8, 16> { i8x16_eq(e, v128_const(0u64, 0u64)) }
 /// (a * b + 0x4000) >> 15, but at most 32767.
 @inline(always) @overflow(wrap) priv fn i16x8_q15mulr_sat_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
   let p: simd<i32, 8> = whole32(a) * whole32(b)

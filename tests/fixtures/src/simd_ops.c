@@ -100,8 +100,9 @@ LOOP(muladd_f32, 1, x = wasm_f32x4_add(wasm_f32x4_mul(x, wasm_f32x4_splat(0.5f))
 LOOP(minmax_f32, 1, x = wasm_f32x4_max(wasm_f32x4_min(a, b), wasm_f32x4_sub(a, b)); x = wasm_f32x4_min(x, a))
 LOOP(minmax_f64, 2, x = wasm_f64x2_max(wasm_f64x2_min(a, b), wasm_f64x2_sub(a, b)); x = wasm_f64x2_min(x, a))
 LOOP(pminmax, 1, v128_t y = wasm_f32x4_pmax(wasm_f32x4_pmin(a, b), wasm_f32x4_sub(a, b)); v128_t z = wasm_f64x2_pmax(wasm_f64x2_pmin(a, b), wasm_f64x2_sub(a, b)); x = wasm_v128_xor(y, z))
-LOOP(round, 1, v128_t y = wasm_f32x4_add(wasm_f32x4_ceil(a), wasm_f32x4_floor(b)); y = wasm_f32x4_add(y, wasm_f32x4_trunc(a)); XOR(wasm_f32x4_add(y, wasm_f32x4_nearest(b)));
-     v128_t z = wasm_f64x2_add(wasm_f64x2_ceil(a), wasm_f64x2_floor(b)); z = wasm_f64x2_add(z, wasm_f64x2_trunc(a)); XOR(wasm_f64x2_add(z, wasm_f64x2_nearest(b))))
+LOOP(round, 1, XOR(wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_ceil(a), wasm_f32x4_floor(b)), wasm_f32x4_trunc(a)));
+     XOR(wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_ceil(a), wasm_f64x2_floor(b)), wasm_f64x2_trunc(a))))
+LOOP(nearest, 1, XOR(wasm_f32x4_nearest(a)); XOR(wasm_f64x2_nearest(b)))
 LOOP(to_float, 0, XOR(wasm_f32x4_convert_i32x4(a)); XOR(wasm_f32x4_convert_u32x4(b)); XOR(wasm_f64x2_convert_low_i32x4(a)); XOR(wasm_f64x2_convert_low_u32x4(b));
      XOR(wasm_f64x2_promote_low_f32x4(wasm_f32x4_convert_i32x4(b))); XOR(wasm_f32x4_demote_f64x2_zero(wasm_f64x2_convert_low_i32x4(b))))
 LOOP(to_int, 1, XOR(wasm_i32x4_trunc_sat_f32x4(a)); XOR(wasm_u32x4_trunc_sat_f32x4(b)); XOR(wasm_i32x4_trunc_sat_f64x2_zero(a)); XOR(wasm_u32x4_trunc_sat_f64x2_zero(b)))

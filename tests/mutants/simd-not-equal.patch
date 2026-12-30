@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -788,7 +788,7 @@
+ /// An operand of `v128.xor`.
+ priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
+     let n = ir.get(id)
+-    let equal = match n.kind { NE_I16X8 => "not_equal(i16x8_eq(", NE_I32X4 => "not_equal(i32x4_eq(", NE_I64X2 => "not_equal(i64x2_eq(", _ => "" }
++    let equal = match n.kind { NE_I16X8 => "not_equal(i16x8_eq(", NE_I32X4 => "not_equal(i16x8_eq(", NE_I64X2 => "not_equal(i64x2_eq(", _ => "" }
+     if equal.is_empty() {
+         e.value(ir, id)
+         return
