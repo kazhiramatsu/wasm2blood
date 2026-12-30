@@ -349,17 +349,17 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "object.wasmtime.time.worst", title: "Garbage collection: run time vs Wasmtime (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
-            how: "Worst time ratio of three programs: binary trees that live shortly, formulas as objects with methods, and a hash table with strings. Wasmer has no garbage collection"
+            how: "Worst time ratio of four programs: binary trees that live shortly, formulas as objects with methods, a hash table with strings, and Box2D, a physics engine in Java. Wasmer has no garbage collection"
             value: .Worst { group: "object", base: "wasmtime", what: "ms" }
         }
         Kpi {
             id: "object.wasmtime.memory.worst", title: "Garbage collection: peak memory vs Wasmtime (worst)", kind: .Goal, limit: .Below(1.0), noise: MEMORY
-            how: "Worst ratio of the resident memory of the same three"
+            how: "Worst ratio of the resident memory of the same four"
             value: .Worst { group: "object", base: "wasmtime", what: "peak_mb" }
         }
         Kpi {
             id: "object.native.mean", title: "Garbage collection: run time vs native (mean)", kind: .Record, limit: .AtMost(1.0), noise: TIME
-            how: "Geometric mean of the ratios to the same programs in C, built with `clang -O3`, which give memory back by hand"
+            how: "Geometric mean of the ratios to the first three in C, built with `clang -O3`, which give memory back by hand"
             value: .Mean { group: "object", base: "native", what: "ms" }
         }
         Kpi {
@@ -468,8 +468,9 @@ fn Results.ratio(r: Results, group: str, tool: str, base: str, name: str, what: 
 
 priv fn Results.quotient(r: Results, over: str, under: str) -> Option<f64> { .Some(r.number(over)? / r.number(under)?) }
 
-/// What a group of KPIs covers. There is no native SQLite: only the module is at hand, not the source it was made from.
+/// What a group of KPIs covers.
 priv fn covered(group: str, base: str) -> Vec<str> {
+    if base == "native" { return covered(group, "").filter({ name => !WITHOUT_SOURCE.to_vec().contains(name) }) }
     if group == "convert" { return CONVERTED.to_vec() }
     if group == "simd" { return SIMD.to_vec() }
     if group == "throw" { return THROWING.to_vec() }
@@ -477,7 +478,7 @@ priv fn covered(group: str, base: str) -> Vec<str> {
     if group == "wide" { return WIDE.to_vec() }
     if group == "object" { return OBJECTS.to_vec() }
     if group == "loop" { return loops_for(base) }
-    if base == "native" { WORKLOADS[0..7].to_vec() } else { WORKLOADS.to_vec() }
+    WORKLOADS.to_vec()
 }
 
 priv fn Results.pairs(r: Results, group: str, base: str, what: str) -> Vec<(str, str)> {
@@ -659,6 +660,11 @@ fn extensions(r: Results) -> str {
     for name in TAILS { names.push(name.clone()) }
     for name in WIDE { names.push(name.clone()) }
     for name in OBJECTS { names.push(name.clone()) }
+    "${programs(r, names)}${loops(r)}"
+}
+
+/// Some programs, and how they compare.
+fn programs(r: Results, names: Vec<str>) -> str {
     let (out, ratios) = (side_by_side(r, names.clone()), "")
     for name in names {
         for engine in ["wasmer", "wasmtime", "wavm", "go", "goasm", "native"] {
@@ -667,7 +673,6 @@ fn extensions(r: Results) -> str {
         out.push("\n$name:$ratios\n")
         ratios = ""
     }
-    out.push(loops(r))
     out
 }
 

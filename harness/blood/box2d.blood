@@ -1,0 +1,84 @@
+namespace harness
+
+// Box2D, a physics engine, in Java, as J2CL compiles it to WebAssembly with garbage collection. JetStream, a benchmark for browsers, has
+// it with 28 functions, 36 strings and a tag for the host to provide, of which it uses only the sine, and it keeps the result to
+// itself. This puts all of that into the module, so that every engine runs the same code, and adds what the other programs have.
+
+/// Where the source of the module changes.
+priv const IMPORT: str = "  (import \""
+
+/// The sine of 0 to 2 pi, from its series.
+priv const SINE: str = r#"(local $y f64) (local $term f64) (local $sum f64) (local $n f64)
+    (local.set $y (select (f64.sub (local.get 0) (f64.const 6.283185307179586)) (local.get 0) (f64.gt (local.get 0) (f64.const 3.141592653589793))))
+    (local.set $term (local.get $y))
+    (local.set $sum (local.get $y))
+    (local.set $n (f64.const 1))
+    (loop $more
+      (local.set $term (f64.div
+        (f64.mul (f64.neg (local.get $term)) (f64.mul (local.get $y) (local.get $y)))
+        (f64.mul (f64.add (local.get $n) (f64.const 1)) (f64.add (local.get $n) (f64.const 2)))))
+      (local.set $sum (f64.add (local.get $sum) (local.get $term)))
+      (br_if $more (f64.lt (local.tee $n (f64.add (local.get $n) (f64.const 2))) (f64.const 25))))
+    (local.get $sum)"#
+
+/// `Box2dBenchmark.run`, function 253, lets a pile of boxes fall for some steps and returns the `World`, type 4. This leaves the
+/// velocity and the place of each `Body`, type 13, of its list in memory.
+priv const RUN: str = r#"
+  (memory (export "memory") 5)
+  (func (export "_initialize"))
+  (func (export "prepare"))
+  (func (export "output") (result i32) (i32.const 65536))
+  (func $add (param $at i32) (param $v (ref 12)) (result i32)
+    (f32.store (local.get $at) (struct.get 12 2 (local.get $v)))
+    (f32.store offset=4 (local.get $at) (struct.get 12 3 (local.get $v)))
+    (i32.add (local.get $at) (i32.const 8)))
+  (func (export "box2d")
+    (local $body (ref null 13)) (local $at i32)
+    (local.set $at (i32.const 65536))
+    (local.set $body (struct.get 4 8 (call 253)))
+    (block $end (loop $next
+      (br_if $end (ref.is_null (local.get $body)))
+      (local.set $at (call $add (local.get $at) (struct.get 13 13 (local.get $body))))
+      (local.set $at (call $add (local.get $at) (struct.get 5 0 (struct.get 13 20 (local.get $body)))))
+      (local.set $at (call $add (local.get $at) (struct.get 5 1 (struct.get 13 20 (local.get $body)))))
+      (local.set $body (struct.get 13 15 (local.get $body)))
+      (br $next))))
+)
+"#
+
+/// A definition in place of the import in this line: `  (import "MODULE" "NAME" (KIND (;INDEX;) TYPE))`.
+priv fn defined(line: str) -> Option<str> {
+    let name = line.split("\"")[3].clone()
+    let rest = cut(line, "\" (")?.1
+    let (kind, rest) = cut(rest, " (;")?
+    let (index, ty) = cut(rest, ";) ")?
+    // Without the parentheses around it and around the import.
+    if !ty.ends_with("))") { return .None }
+    let ty = ty[..ty.len() - 2].clone()
+    match kind {
+        "global" => .Some("  (global $ty (extern.convert_any (ref.i31 (i32.const $index))))")
+        "tag" => .Some("  (tag $ty)")
+        "func" => .Some("  (func $ty ${if name == "Math.sin" { SINE.clone() } else { "unreachable" }})")
+        _ => .None
+    }
+}
+
+/// Makes the module `box2d` for the measurements.
+fn Tools.build_box2d(t: Tools) needs { Machine } fails { Failure } {
+    let source = output(t.wasm_tools(["print", t.sample("box2d")])?)?
+    let (out, changed) = ("", 0u64)
+    for line in source.trim_end().lines() {
+        if line == ")" { break }
+        if line.starts_with(IMPORT) {
+            let .Some(new) = defined(line) else { fail Failure { message: "Box2D: unexpected import: $line" } }
+            out.push(new)
+            changed += 1
+        } else { out.push(line) }
+        out.push("\n")
+    }
+    if changed != 65 { fail Failure { message: "Box2D: $changed imports instead of 65" } }
+    out.push(RUN)
+    let path = t.programs("box2d")
+    write_text("$path.wat", out)?
+    run(t.wasm_tools(["parse", "$path.wat", "-o", "$path.wasm"])?)?
+}

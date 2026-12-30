@@ -71,7 +71,7 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
 }
 
 /// Some programs, once on every engine that knows their instructions.
-priv fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Machine } fails { Failure } {
+fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Machine } fails { Failure } {
     let answers: Map<str, str> = Map.new()
     for workload in names {
         for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }

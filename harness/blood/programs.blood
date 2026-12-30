@@ -25,6 +25,7 @@ priv fn packages() -> Vec<Package> {
         Package { name: "tails", module: "tails", options: [] }
         Package { name: "wide", module: "wide", options: [] }
         Package { name: "objects", module: "objects", options: [] }
+        Package { name: "box2d", module: "box2d", options: [] }
         Package { name: "heap_stress", module: "heap_stress", options: [] }
         Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
     ]
@@ -56,8 +57,7 @@ fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fa
         if name == "wasmer" && (WIDE.to_vec().contains(workload) || OBJECTS.to_vec().contains(workload)) { continue }
         if t.runtime(name)?.is_some() { all.push(Engine { name: name.clone(), program: t.bench("$name-bench") }) }
     }
-    // Of SQLite, only the module is at hand, not the source it was made from.
-    if workload != "sqlite" {
+    if !WITHOUT_SOURCE.to_vec().contains(workload) {
         all.push(Engine { name: "native", program: t.bench("native/${native_program(workload)}") })
     }
     all
@@ -74,6 +74,7 @@ priv fn native_program(workload: str) -> str {
 }
 
 fn Tools.build_programs(t: Tools) needs { Machine } fails { Failure } {
+    t.build_box2d()?
     t.build_usage()?
     t.build_native()?
     t.write_data(t.programs("data"), t.programs("native/zstd"))?
@@ -144,7 +145,7 @@ priv fn bench_source(template: str) -> str {
                 out.push(block.replace("NAME", name).replace("RELEASE", release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" }))
             }
         } else if kind == "PROGRAMS" {
-            for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec()), ("tails", TAILS.to_vec()), ("wide", WIDE.to_vec()), ("objects", OBJECTS.to_vec())] {
+            for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec()), ("tails", TAILS.to_vec()), ("wide", WIDE.to_vec()), ("objects", OBJECTS[0..3].to_vec()), ("box2d", ["box2d"])] {
                 // Whatever the program throws, it catches.
                 let caught = if module == "errors" { " catch { _ => { assert false } }" } else { "" }
                 let runs = ""
@@ -207,9 +208,9 @@ priv fn Tools.build_runtime(t: Tools, name: str, dir: str) needs { Machine } fai
         "-Wl,-rpath,$dir/lib", "-o", "$bench"
     ]))?
     let modules = MODULES.to_vec()
-    for name in ["relaxed_ops", "errors", "tails", "wide", "objects"] { modules.push(name.clone()) }
+    for name in ["relaxed_ops", "errors", "tails", "wide", "objects", "box2d"] { modules.push(name.clone()) }
     for module in modules {
-        if name == "wasmer" && (module == "wide" || module == "objects") { continue }
+        if name == "wasmer" && (module == "wide" || module == "objects" || module == "box2d") { continue }
         let (from, to) = (t.module(module), "$code/$module.bin")
         if name == "wasmer" {
             // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.

@@ -218,6 +218,17 @@ test "the stub of an import says what the module calls it" {
     }
 }
 
+test "a program that a compiler for Java has made" {
+    provide { Machine } {
+        let t = tools()
+        // As it is, it needs 28 functions, 36 strings and a tag. The one for the measurements needs nothing.
+        assert t.translate(t.sample("box2d"), [])?.out.contains("imports: 64 to provide")
+        t.build_box2d()?
+        let made = t.translate(t.programs("box2d.wasm"), [])?
+        assert made.ok && !made.files.contains("imports.blood")
+    }
+}
+
 test "only what comes to WASI needs the service" {
     provide { Machine } {
         let t = tools()

@@ -24,7 +24,7 @@ const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]
 
 pub struct Sample { name: str, url: str, sha: str, inside: str }
 
-/// Sample modules for the converter, from npm.
+/// Sample modules for the converter, from npm and from JetStream. `inside` says where in the archive, if it is one.
 priv fn samples() -> Vec<Sample> {
     [
         Sample {
@@ -34,6 +34,11 @@ priv fn samples() -> Vec<Sample> {
         Sample {
             name: "sqlite", url: "https://registry.npmjs.org/sql.js/-/sql.js-1.17.0.tgz"
             sha: "0764479cba502816fe07510a9499a941899fe3bd71c51ccf56bb8a7afdc293bc", inside: "package/dist/sql-wasm-debug.wasm"
+        }
+        Sample {
+            name: "box2d"
+            url: "https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads/j2cl-box2d-wasm/build/Box2dBenchmark_j2wasm_binary.wasm"
+            sha: "dc0072d28afdea429cf2ba98655ce8731701d15f69807259bc9f075d82a5c40e", inside: ""
         }
     ]
 }
@@ -53,7 +58,9 @@ fn Tools.sample(t: Tools, name: str) -> str { t.at(".tools/samples/$name.wasm") 
 /// A module by name, wherever it comes from.
 fn Tools.module(t: Tools, name: str) -> str needs { std.sys.Fs } {
     let fixture = t.fixture("$name.wasm")
-    if exists(fixture) { fixture } else { t.sample(name) }
+    // What is made of a sample for the measurements has the same name.
+    let made = t.programs("$name.wasm")
+    if exists(fixture) { fixture } else if exists(made) { made } else { t.sample(name) }
 }
 
 /// The folders with the official tests, and single files.
@@ -174,6 +181,10 @@ fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
     for s in samples() {
         if exists(t.sample(s.name)) { continue }
         let archive = t.download(s.url, s.sha)?
+        if s.inside.is_empty() {
+            rename(archive, t.sample(s.name))?
+            continue
+        }
         let dir = t.at(".tools/unpack")
         remove(dir)?
         make_dir(dir)?
