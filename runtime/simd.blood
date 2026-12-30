@@ -460,8 +460,10 @@
   let q: simd<u8, 16> = of_f32(std.simd.f32x4.select(x > y, x, y))
   of_f32(f32s(r | q) - f32s(r ^ q))
 }
-@inline(always) priv fn f32x4_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(b) < f32s(a), f32s(b), f32s(a))) }
-@inline(always) priv fn f32x4_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(a) < f32s(b), f32s(b), f32s(a))) }
+// Select the bits of the lanes. When inlining reveals a constant, LLVM on ARM can turn a floating-point
+// selection into fminnm or fmaxnm, which can lose the sign of the first zero or pick a signaling NaN.
+@inline(always) priv fn f32x4_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f32x4_lt(b, a)) }
+@inline(always) priv fn f32x4_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f32x4_lt(a, b)) }
 // The same with a constant for `a`, and with the next number below or above it for `c`: see `converter/compare.blood`.
 @inline(always) priv fn f32x4_pmin_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(b) <= f32s(c), f32s(b), f32s(a))) }
 @inline(always) priv fn f32x4_pmax_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(c) <= f32s(b), f32s(b), f32s(a))) }
@@ -494,8 +496,8 @@
   let q: simd<u8, 16> = of_f64(std.simd.f64x2.select(x > y, x, y))
   of_f64(f64s(r | q) - f64s(r ^ q))
 }
-@inline(always) priv fn f64x2_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(b) < f64s(a), f64s(b), f64s(a))) }
-@inline(always) priv fn f64x2_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(a) < f64s(b), f64s(b), f64s(a))) }
+@inline(always) priv fn f64x2_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f64x2_lt(b, a)) }
+@inline(always) priv fn f64x2_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f64x2_lt(a, b)) }
 @inline(always) priv fn f64x2_pmin_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(b) <= f64s(c), f64s(b), f64s(a))) }
 @inline(always) priv fn f64x2_pmax_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(c) <= f64s(b), f64s(b), f64s(a))) }
 @inline(always) priv fn f64x2_ceil(a: simd<u8, 16>) -> simd<u8, 16> {

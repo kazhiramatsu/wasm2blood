@@ -1,0 +1,11 @@
+--- a/runtime/simd.blood
++++ b/runtime/simd.blood
+@@ -463,7 +463,7 @@
+ // Select the bits of the lanes. When inlining reveals a constant, LLVM on ARM can turn a floating-point
+ // selection into fminnm or fmaxnm, which can lose the sign of the first zero or pick a signaling NaN.
+ @inline(always) priv fn f32x4_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f32x4_lt(b, a)) }
+-@inline(always) priv fn f32x4_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(b, a, f32x4_lt(a, b)) }
++@inline(always) priv fn f32x4_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(a) < f32s(b), f32s(b), f32s(a))) }
+ // The same with a constant for `a`, and with the next number below or above it for `c`: see `converter/compare.blood`.
+ @inline(always) priv fn f32x4_pmin_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(b) <= f32s(c), f32s(b), f32s(a))) }
+ @inline(always) priv fn f32x4_pmax_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(c) <= f32s(b), f32s(b), f32s(a))) }
