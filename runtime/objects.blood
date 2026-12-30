@@ -23,6 +23,9 @@ priv const CHUNK: u32 = 65536u32
 priv const LARGE: u32 = 8192u32
 /// Bytes that are allocated between two collections, at least.
 priv const LEAST: u64 = 4194304u64
+/// For tests: collects before every allocation, up to a heap that takes too long for that.
+priv const OFTEN: bool = false
+priv const SMALL_HEAP: u32 = 393216u32
 
 @inline(always) @overflow(wrap)
 priv fn field32(m: [u8], r: i32, offset: u64) -> i32 { std.bytes.load_u32_le(m[r.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32() }
@@ -81,7 +84,7 @@ priv fn to_any(mut m: [u8], mut g: G, sp: i32, x: i64) -> i32 {
 
 /// Whether an object of `size` bytes, a multiple of 8, fits in the lines that are being filled.
 @inline(always) @overflow(wrap)
-priv fn has_room(g: G, size: i32) -> bool { g.limit.to_u32() - g.top.to_u32() >= size.to_u32() }
+priv fn has_room(g: G, size: i32) -> bool { (!OFTEN || g.high.to_u32() > SMALL_HEAP) && g.limit.to_u32() - g.top.to_u32() >= size.to_u32() }
 
 /// How many bytes an array of `count` elements takes that have `1 << shift` each.
 @inline(always) @overflow(wrap)
@@ -112,7 +115,7 @@ priv fn make_array(mut m: [u8], mut g: G, sp: i32, type: i32, count: i32, shift:
 @cold @overflow(wrap)
 priv fn find_room(move w: [u8], mut g: G, sp: i32, size: i32) -> i32 {
   let m: [u8] = own(mut w)
-  let r: i32 = next_room(mut m, mut g, size.to_u32())
+  let r: i32 = if OFTEN && g.high.to_u32() <= SMALL_HEAP { 0i32 } else { next_room(mut m, mut g, size.to_u32()) }
   if r != 0i32 { return r }
   if sp != 0i32 {
     collect(mut m, mut g, sp)

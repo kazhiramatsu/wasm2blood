@@ -883,7 +883,7 @@ pub fn release(mut i: Instance, object: i32) {
 
 /// The runtime for objects, with what is known about their types.
 fn write_objects(mut out: std.bytes.Bytes, p: Plan) {
-    out.push_str(OBJECTS)
+    out.push_str(if p.collect_often { OBJECTS.replace("OFTEN: bool = false", "OFTEN: bool = true") } else { OBJECTS })
     if p.vectors { out.push_str(OBJECTS_SIMD) }
 }
 
