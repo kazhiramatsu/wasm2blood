@@ -65,6 +65,8 @@ pub struct Emit {
     /// Accesses compare with the current size of the memory.
     strict: bool
     shared: bool = false
+    priv held: bool = false
+    priv groups: [u32; 33] = [0u32; 33]
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
     /// Do not let Blood inline the next function.
@@ -208,6 +210,7 @@ fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, as
 priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) {
     e.indent = 0
     e.cost = 0
+    if e.shared { e.groups = [0u32; 33] }
     e.max_cost = 0
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
@@ -228,6 +231,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.takes_lanes = false
     e.floats.reset()
     e.scan_all(ir, body)
+    if e.shared { e.limit_groups() }
     // Without a separate object heap all accesses go through the shared handle.
     if e.shared && e.shift == 0 { e.uses_memory = false }
     e.halves.clear()
@@ -252,21 +256,8 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     }
     e.declare_variables(locals, t.params)
     let after_lets = e.out.len()
-    let count = ir.count(body)
-    if flat {
-        e.state_machine(ir, body, t.results != 0)
-    } else {
-        for i in 0..count {
-            let id = ir.item(body, i)
-            let node = ir.get(id)
-            if node.kind == RETURN && i + 1 == count {
-                e.line()
-                e.value(ir, node_id(node.a))
-            } else {
-                e.stmt(ir, id)
-            }
-        }
-    }
+    if flat { e.state_machine(ir, body, t.results != 0) }
+    else { e.stmts(ir, body, true) }
     if t.results > 0 {
         let returns = last_node(ir, body) is .Some(last) && last.kind == RETURN
         if flat || !returns {
@@ -345,6 +336,7 @@ priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
 }
 
 priv fn Emit.scan_list(mut e: Emit, ir: Arena, list: ListId) {
+    if e.shared { e.count_groups(ir, list) }
     for i in 0..ir.count(list) { e.scan(ir, ir.item(list, i)) }
 }
 
@@ -754,7 +746,7 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.arithmetic(ir, id, n)
     } else if op >= 0x28 && op <= 0x35 {
         e.put(LOADS[op - 0x28])
-        e.put(if e.strict { "_in(" } else { "(" })
+        e.put(if e.held { "_held(" } else if e.strict { "_in(" } else { "(" })
         e.address(ir, node_id(n.b), n.a)
         e.end_access(ir, node_id(n.b))
     } else if op >= VECTOR {
@@ -1261,7 +1253,7 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
 /// A shared store takes a handle. The helper holds the lock only while
 /// checking and accessing memory, after evaluation of all operands.
 fn Emit.start_store(mut e: Emit) {
-    e.put(if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
+    e.put(if e.held { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
 }
 
 /// The memory, the address and the offset of an access.
@@ -1279,7 +1271,7 @@ fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
 
 /// The end of an access, which comes with the size of the memory in strict mode.
 fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
-    if e.strict && !e.shared {
+    if e.held { e.put(", pages") } else if e.strict && !e.shared {
         e.put(", ")
         e.pages(ir.memory_of(address))
     }
@@ -1289,6 +1281,7 @@ fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
 /// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
+    if e.held { e.put("ram"); return }
     if e.shared { e.put("g.shared"); return }
     e.put(if memory == 0 { "m" } else { "g.m" })
     if memory > 0 { e.number(memory - e.shift) }
@@ -1401,11 +1394,97 @@ priv fn is_safe_divisor(n: Node) -> bool {
 
 // ---- statements ----
 
-priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId) {
-    for i in 0..ir.count(list) {
-        // Too deep already, so all this will be written again in another way.
+// Keep room for Blood to expand the two blocks. For large functions
+// the scan reserves blocks for the groups that save the most locks.
+priv const GROUP_LIMIT: u32 = 96
+priv const GROUP_LENGTH: u32 = 32
+priv const GROUP_COST: u32 = 15 * IF_COST
+
+priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
+    let i = 0u32
+    while i < ir.count(list) {
+        let (stop, accesses) = lock_until(ir, list, i)
+        if accesses < 2 { i += 1; continue }
+        e.groups[accesses] += 1
+        i = stop
+    }
+}
+
+priv fn Emit.limit_groups(mut e: Emit) {
+    let remaining = GROUP_LIMIT
+    let size = GROUP_LENGTH
+    while size >= 2 {
+        e.groups[size] = std.num.min(remaining, e.groups[size])
+        remaining -= e.groups[size]
+        size -= 1
+    }
+}
+
+// Lower spills the operands of a shared access before the operation. Keep
+// small straight-line groups together, ending before calls, control flow,
+// waits, changes of the page count or any other use of the shared handle.
+priv fn scalar_operand(ir: Arena, id: NodeId) -> bool {
+    let n = ir.get(id)
+    if n.kind >= 0x45 && n.kind <= 0xc4 {
+        return scalar_operand(ir, node_id(n.a)) && (SIGNATURES[n.kind].count != 2 || scalar_operand(ir, node_id(n.b)))
+    }
+    match n.kind {
+        LOCAL | SLOT | I32 | I64 | F32 | F64 => true
+        ALIGN | IN_MEMORY | FAR => scalar_operand(ir, node_id(n.a))
+        _ => false
+    }
+}
+
+priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
+    let (stop, accesses) = (first, 0u32)
+    for i in first..first + std.num.min(ir.count(list) - first, GROUP_LENGTH) {
+        let n = ir.get(ir.item(list, i))
+        if n.kind >= 0x36 && n.kind <= 0x3e {
+            if !scalar_operand(ir, node_id(n.b)) || !scalar_operand(ir, node_id(n.c)) { break }
+            stop = i + 1
+            accesses += 1
+        } else if n.kind == SET_SLOT || n.kind == SET_LOCAL {
+            let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
+            let v = ir.get(value)
+            if v.kind >= 0x28 && v.kind <= 0x35 && scalar_operand(ir, node_id(v.b)) { stop = i + 1; accesses += 1 }
+            else if first == i || !scalar_operand(ir, value) { break }
+        } else { break }
+    }
+    (stop, accesses)
+}
+
+priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = false) {
+    let i = 0u32
+    while i < ir.count(list) {
         if e.max_cost > e.give_up { return }
-        e.stmt(ir, ir.item(list, i))
+        if e.shared && e.cost + GROUP_COST <= MAX_COST {
+            let (stop, accesses) = lock_until(ir, list, i)
+            if accesses >= 2 {
+                if e.groups[accesses] == 0 {
+                    while i < stop { e.stmt(ir, ir.item(list, i)); i += 1 }
+                    continue
+                }
+                e.line()
+                e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+                e.open(GROUP_COST)
+                e.held = true
+                e.groups[accesses] -= 1
+                while i < stop {
+                    e.stmt(ir, ir.item(list, i))
+                    i += 1
+                }
+                e.held = false
+                e.close(GROUP_COST)
+                e.put(" }")
+                continue
+            }
+        }
+        let id = ir.item(list, i)
+        if function_end && i + 1 == ir.count(list) && ir.get(id).kind == RETURN {
+            e.line()
+            e.value(ir, node_id(ir.get(id).a))
+        } else { e.stmt(ir, id) }
+        i += 1
     }
 }
 
