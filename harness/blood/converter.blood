@@ -127,7 +127,7 @@ priv fn Tools.is_behind_foreign_code(t: Tools, path: str, all: Finished) -> bool
 
 /// What the converter says about valid modules that it does not take: only functions can be imported, and what cannot be in the
 /// memory or the table from the beginning is refused instead of stopping the program later.
-const LIMITS: [str; 5] = ["support", "cannot be translated", "--fast", "is not a function", "does not fit in the"]
+const LIMITS: [str; 4] = ["support", "cannot be translated", "--fast", "does not fit in the"]
 
 priv fn is_limit(message: str) -> bool {
     for l in LIMITS { if message.contains(l) { return true } }

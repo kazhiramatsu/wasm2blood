@@ -83,8 +83,9 @@ const MEM_GROW: u32 = 0x40
 const TABLE_GET: u32 = 0x25
 /// `c`: table.
 const TABLE_SIZE: u32 = 0xef
-/// `a`: list of value and count, `b`: how large it may get, `c`: table.
+/// `a`: list of value and count, `b`: how large it may get, or `HOST_LIMIT` if only the host knows, `c`: table.
 const TABLE_GROW: u32 = 0xf0
+const HOST_LIMIT: u32 = 0xffff_ffff
 /// `a` and `b`: the bits.
 const I32: u32 = 0x41
 const I64: u32 = 0x42

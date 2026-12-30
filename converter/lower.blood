@@ -803,7 +803,7 @@ priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Uns
             w.spill_memory(w.stack.len())
             let operands = w.popped(2)
             let slot = w.stack.len().to_u32()
-            let grow = w.ir.node(Node { kind: TABLE_GROW, a: operands.raw, b: m.tables[first].max.to_u32(), c: first })
+            let grow = w.ir.node(Node { kind: TABLE_GROW, a: operands.raw, b: if m.tables[first].host { HOST_LIMIT } else { m.tables[first].max.to_u32() }, c: first })
             w.set_slot(slot, .I32, grow)
             w.push_slot(slot, .I32)
         }

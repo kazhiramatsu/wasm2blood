@@ -17,9 +17,8 @@ fn FuncType.results_span(t: FuncType) -> Span { Span { at: t.at + t.params, len:
 @derive(Copy)
 pub struct Import { from: Span, name: Span }
 
-/// `init` holds the raw bits of the initial value.
 @derive(Copy)
-pub struct Global { ty: Ty, mutable: bool, init: Bits }
+pub struct Global { ty: Ty, mutable: bool, init: Init }
 
 /// The raw bits of a value. Only a `v128` has more than `low`.
 @derive(Copy, Eq, Ord)
@@ -31,9 +30,12 @@ fn Bits.lane(b: Bits, i: u64) -> u64 { (if i < 8 { b.low } else { b.high }) >> (
 @derive(Copy)
 pub struct Export { name: Span, func: u32 }
 
-/// What a table holds, how many it holds at the start, and at most.
 @derive(Copy)
-pub struct Table { ty: Ty, size: u64, max: u64 }
+pub struct GlobalExport { name: Span, global: u32 }
+
+/// What a table holds, how many it holds at the start, and at most. If it is an import (`host`), it may be larger at the start.
+@derive(Copy)
+pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false }
 
 /// More than this no table grows to, nor in other implementations.
 const MAX_TABLE: u64 = 10_000_000
@@ -41,16 +43,17 @@ const MAX_TABLE: u64 = 10_000_000
 @derive(Copy, Eq)
 pub enum Mode { Active, Passive, Declared }
 
-/// `items` are functions plus one, or 0 for null. Active ones belong into `table` from `at` on.
+/// `items` are functions plus one, or 0 for null. Active ones belong into `table` from `at` on, or from what `base` gives.
 @derive(Copy)
-pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 0 }
+pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 0, base: Option<Span> = .None }
 
 @derive(Copy)
 pub struct Entry { index: u32, func: u32 }
 
+/// `at` is the place in memory, unless the expression `base` gives that. For passive ones, it is the place in `G.passive`, which has
+/// them all.
 @derive(Copy)
-/// `at` is the place in memory, or for passive ones the place in `G.passive`, which has them all.
-pub struct Data { at: u32, bytes: Span, passive: bool = false }
+pub struct Data { at: u32, bytes: Span, passive: bool = false, base: Option<Span> = .None }
 
 @derive(Copy)
 pub struct FuncName { func: u32, name: Span }
@@ -66,10 +69,14 @@ pub struct Module {
     /// Canonical type of every function, imports first.
     funcs: Vec<u32> = []
     imports: Vec<Import> = []
+    /// The imports that are no functions.
+    hosts: Vec<Host> = []
     globals: Vec<Global> = []
     bodies: Vec<Span> = []
     tables: Vec<Table> = []
     memories: u32 = 0
+    /// The memory is an import, so that it may have more than `pages` at the start.
+    host_memory: bool = false
     tags: u32 = 0
     pages: u64 = 0
     max_pages: Option<u64> = .None
@@ -86,10 +93,13 @@ pub struct Module {
     kept: Vec<bool> = []
     keeps: bool = false
     data: Vec<Data> = []
+    /// Where the last one of the active ones ends whose place is known.
+    data_end: u64 = 0
     /// The size of all passive ones.
     passive_size: u64 = 0
     data_count: Option<u32> = .None
     exports: Vec<Export> = []
+    global_exports: Vec<GlobalExport> = []
     start: Option<u32> = .None
     /// From the name section, if the module has one.
     names: Vec<FuncName> = []
@@ -177,10 +187,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
             12 => { m.data_count = .Some(r.u32()?) }
             // Functions that use a tag cannot be translated, but the others can.
             _ => {
-                for _ in 0..r.u32()? {
-                    if r.byte()? != 0 || r.u32()? >= m.canonical.len().to_u32() { fail Fault.Type }
-                    m.tags += 1
-                }
+                for _ in 0..r.u32()? { m.read_tag(mut r)? }
             }
         }
         if !r.is_empty() { fail Fault.SectionSize }
@@ -249,12 +256,52 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let from = r.name()?
         let name = r.name()?
-        if r.byte()? != 0 {
-            fail Error { message: "import ${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is not a function" }
+        let kind = r.byte()?
+        if kind == 0 {
+            m.read_function(mut r)?
+            m.imports.push(Import { from, name })
+            continue
         }
-        m.read_function(mut r)?
-        m.imports.push(Import { from, name })
+        let item: Item = match kind {
+            1 => {
+                m.read_table(mut r, true)?
+                .Table(m.tables.len().to_u32() - 1)
+            }
+            2 => {
+                m.read_memory(mut r)?
+                m.host_memory = true
+                .Memory
+            }
+            3 => {
+                let (ty, mutable) = m.global_type(mut r)?
+                m.globals.push(Global { ty, mutable, init: .Import })
+                .Global(m.globals.len().to_u32() - 1)
+            }
+            4 => {
+                m.read_tag(mut r)?
+                continue
+            }
+            _ => fail Fault.Type
+        }
+        // Whoever imports something twice expects that a change of one shows in the other.
+        for h in m.hosts {
+            let same = match (h.item, item) {
+                (.Memory, .Memory) => true
+                (.Table(_), .Table(_)) => true
+                (.Global(_), .Global(index)) => m.globals[index].mutable
+                _ => false
+            }
+            if same && std.slice.eq<u8>(h.from.of(r.bytes), from.of(r.bytes)) && std.slice.eq<u8>(h.name.of(r.bytes), name.of(r.bytes)) {
+                fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is imported twice, but sharing it is not supported" }
+            }
+        }
+        m.hosts.push(Host { from, name, item })
     }
+}
+
+priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {
+    if r.byte()? != 0 || r.u32()? >= m.canonical.len().to_u32() { fail Fault.Type }
+    m.tags += 1
 }
 
 fn Module.read_functions(mut m: Module, mut r: Reader) fails { Fault } {
@@ -277,75 +324,44 @@ fn Reader.limits(mut r: Reader, has_max: bool, most: u64) -> (u64, Option<u64>) 
     (min, .Some(max))
 }
 
-fn Module.read_tables(mut m: Module, mut r: Reader) fails { Fault, Error } {
-    for _ in 0..r.u32()? {
-        let ty = r.value_type(m.types.len())?
-        if !ty.is_reference() { fail Fault.Type }
-        let flags = r.byte()?
-        if flags > 1 { fail Error { message: "64-bit and shared tables are not supported" } }
-        let (size, max) = r.limits(flags == 1, 0xffff_ffff)?
-        m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE) })
-    }
+fn Module.read_tables(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_table(mut r, false)? } }
+
+priv fn Module.read_table(mut m: Module, mut r: Reader, host: bool) fails { Fault, Error } {
+    let ty = r.value_type(m.types.len())?
+    if !ty.is_reference() { fail Fault.Type }
+    let flags = r.byte()?
+    if flags > 1 { fail Error { message: "64-bit and shared tables are not supported" } }
+    let (size, max) = r.limits(flags == 1, 0xffff_ffff)?
+    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host })
 }
 
-fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } {
-    for _ in 0..r.u32()? {
-        let flags = r.byte()?
-        if flags > 1 { fail Error { message: "64-bit and shared memories are not supported" } }
-        let (min, max) = r.limits(flags == 1, 65536)?
-        m.pages = min
-        m.max_pages = max
-        m.memories += 1
-    }
+fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r)? } }
+
+priv fn Module.read_memory(mut m: Module, mut r: Reader) fails { Fault, Error } {
+    let flags = r.byte()?
+    if flags > 1 { fail Error { message: "64-bit and shared memories are not supported" } }
+    let (min, max) = r.limits(flags == 1, 65536)?
+    m.pages = min
+    m.max_pages = max
+    m.memories += 1
 }
 
 fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
-        let ty = r.value_type(m.types.len())?
-        let mutable = r.byte()?
-        if mutable > 3 { fail Fault.Type }
-        if mutable > 1 { fail Error { message: "shared globals are not supported" } }
-        if !ty.is_known() { fail Error { message: "global of an unsupported type" } }
+        let (ty, mutable) = m.global_type(mut r)?
         let init = m.constant(mut r, ty)?
-        m.globals.push(Global { ty, mutable: mutable == 1, init })
+        m.globals.push(Global { ty, mutable, init })
     }
 }
 
-/// The raw bits of a constant expression of type `want`.
-fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Bits fails { Fault, Error } {
-    let op = r.byte()?
-    let (ty, value): (Ty, Bits) = match op {
-        0x41 => (.I32, Bits { low: r.signed(32)?.to_u32().to_u64() })
-        0x42 => (.I64, Bits { low: r.signed(64)?.to_u64() })
-        0x43 => (.F32, Bits { low: r.fixed32()?.to_u64() })
-        0x44 => (.F64, Bits { low: r.fixed64()? })
-        0xfd => {
-            if r.u32()? != V128_CONST { fail Fault.Constant }
-            (.V128, r.bits()?)
-        }
-        0x23 => {
-            let index = r.u32()?
-            if index >= m.globals.len() { fail Fault.Index }
-            let global = m.globals[index]
-            if global.mutable { fail Fault.Constant }
-            (global.ty, global.init)
-        }
-        0xd0 => (r.heap_type(m.types.len())?, Bits { low: 0 })
-        0xd2 => {
-            let func = r.u32()?
-            if func >= m.funcs.len() { fail Fault.Index }
-            m.referenced.push(func)
-            m.targets.push(func)
-            m.declare(func)
-            (.FuncRef, Bits { low: func.to_u64() + 1 })
-        }
-        0x0b => fail Fault.Mismatch
-        0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => fail Error { message: "unsupported constant expression" }
-        _ => fail Fault.Constant
-    }
-    if !ty.fits(want) { fail Fault.Mismatch }
-    if r.byte()? != 0x0b { fail Error { message: "unsupported constant expression" } }
-    value
+/// The type, and whether it can change.
+priv fn Module.global_type(m: Module, mut r: Reader) -> (Ty, bool) fails { Fault, Error } {
+    let ty = r.value_type(m.types.len())?
+    let mutable = r.byte()?
+    if mutable > 3 { fail Fault.Type }
+    if mutable > 1 { fail Error { message: "shared globals are not supported" } }
+    if !ty.is_known() { fail Error { message: "global of an unsupported type" } }
+    (ty, mutable == 1)
 }
 
 fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
@@ -368,6 +384,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             m.exports.push(Export { name, func: index })
             m.declare(index)
         }
+        if kind == 3 { m.global_exports.push(GlobalExport { name, global: index }) }
     }
 }
 
@@ -393,7 +410,11 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if s.mode == .Active {
             if flags & 2 != 0 { s.table = r.u32()? }
             if s.table >= m.tables.len() { fail Fault.Index }
-            s.at = m.constant(mut r, .I32)?.low.to_u32()
+            match m.constant(mut r, .I32)? {
+                .Known(bits) => { s.at = bits.low.to_u32() }
+                .Code(code) => { s.base = .Some(code) }
+                .Import => ()
+            }
         }
         let expressions = flags & 4 != 0
         if flags & 3 != 0 {
@@ -408,8 +429,9 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         s.items = Span { at: m.items.len().to_u32(), len: r.u32()? }
         for _ in 0..s.items.len {
             if expressions {
-                let item = m.constant(mut r, s.ty)?.low.to_u32()
-                m.items.push(item)
+                let item = m.constant(mut r, s.ty)?
+                let .Known(bits) = item else { fail Error { message: "an element that is an import is not supported" } }
+                m.items.push(bits.low.to_u32())
                 continue
             }
             let func = r.u32()?
@@ -418,7 +440,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
             m.declare(func)
             m.items.push(func + 1)
         }
-        if s.mode == .Active && s.at.to_u64() + s.items.len.to_u64() > m.tables[s.table].size {
+        if s.mode == .Active && s.base is .None && !m.tables[s.table].host && s.at.to_u64() + s.items.len.to_u64() > m.tables[s.table].size {
             fail Error { message: "an element segment does not fit in the table" }
         }
         m.elements.push(s)
@@ -429,7 +451,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
 /// What the first table has in it at the start.
 fn Module.fill_table(mut m: Module) {
     for s in m.elements {
-        if s.mode != .Active || s.table != 0 || s.ty != .FuncRef { continue }
+        if s.mode != .Active || s.table != 0 || s.ty != .FuncRef || s.base is .Some(_) { continue }
         for i in 0..s.items.len { m.table.push(Entry { index: s.at + i, func: m.items[s.items.at + i].wrapping_sub(1) }) }
     }
     m.sort_table()
@@ -438,13 +460,19 @@ fn Module.fill_table(mut m: Module) {
 /// Decides which tables there are while the module runs, once all functions are read.
 fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
     m.kept = Vec.filled(m.tables.len(), false)
+    m.fixed = m.tables.is_empty() || !c.written[0]
+    // Segments whose place is not known yet.
+    for s in m.elements {
+        if s.mode != .Active || s.base is .None { continue }
+        m.kept[s.table] = true
+        if s.table == 0 { m.fixed = false }
+    }
     for i in 0..m.tables.len() {
-        if !c.written[i] && !c.read[i] { continue }
+        if !c.written[i] && !c.read[i] && !m.kept[i] { continue }
         if m.tables[i].size > MAX_TABLE { fail Error { message: "a table is too large" } }
         m.kept[i] = true
         m.keeps = true
     }
-    m.fixed = m.tables.is_empty() || !c.written[0]
     if !m.keeps { return }
     m.targets.append_copy(c.references)
     for s in m.elements {
@@ -505,10 +533,18 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
         }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
         if memory >= m.memories { fail Fault.NoMemory }
-        let at = m.constant(mut r, .I32)?.low
+        let init = m.constant(mut r, .I32)?
         let bytes = r.span()?
-        if at + bytes.len.to_u64() > m.pages << 16 { fail Error { message: "a data segment does not fit in the initial memory" } }
-        m.data.push(Data { at: at.to_u32(), bytes })
+        match init {
+            .Known(bits) => {
+                let end = bits.low + bytes.len.to_u64()
+                if end > m.pages << 16 && !m.host_memory { fail Error { message: "a data segment does not fit in the initial memory" } }
+                m.data_end = std.num.max(m.data_end, end)
+                m.data.push(Data { at: bits.low.to_u32(), bytes })
+            }
+            .Code(code) => m.data.push(Data { at: 0, bytes, base: .Some(code) })
+            .Import => ()
+        }
     }
 }
 

@@ -22,7 +22,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     // What the converter does not do.
     for off in [
         "exceptions", "gc", "memory64", "relaxed-simd", "tail-call", "threads"
-        "wide-arithmetic", "extended-const", "custom-page-sizes", "shared-everything-threads"
+        "wide-arithmetic", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
         all.push("false")
@@ -31,6 +31,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let references = r.below(2) == 0
     let numbers = [
         ("--reference-types-enabled", "$references"), ("--max-tables", if references { "3" } else { "1" }), ("--table-max-size-required", "true")
+        ("--extended-const-enabled", "${r.below(2) == 0}")
         ("--simd-enabled", "${r.below(3) > 0}")
         ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${references || r.below(3) == 0}"), ("--canonicalize-nans", "true")
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")

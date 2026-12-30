@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -949,7 +949,7 @@
+@@ -955,7 +955,7 @@
      if !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
      let summands: Vec<NodeId> = []
      summands_of(ir, n, VECTOR | op, mut summands)

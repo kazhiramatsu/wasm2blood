@@ -1,0 +1,193 @@
+namespace wasm2blood
+
+// Constant expressions, and what a module imports besides functions. The value of such an import is only known when an instance is
+// made, and so is that of an expression with one.
+
+@derive(Copy)
+pub enum Init {
+    /// The raw bits.
+    Known(Bits)
+    /// What the host gives.
+    Import
+    /// Where the expression is in the file. It depends on an import.
+    Code(Span)
+}
+
+@derive(Copy)
+pub enum Item { Memory, Table(u32), Global(u32) }
+
+/// An import that is no function. `item` holds its number among those of its kind.
+@derive(Copy)
+pub struct Host { from: Span, name: Span, item: Item }
+
+/// A value on the stack of an expression.
+@derive(Copy)
+priv struct Term { ty: Ty, bits: Bits, known: bool }
+
+/// Reads an expression of type `want`.
+fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault, Error } {
+    let start = r.at
+    let top: Option<Term> = .None
+    // Nearly all expressions have only one instruction, and need nothing here.
+    let below: Vec<Term> = []
+    while true {
+        let op = r.byte()?
+        if op == 0x0b { break }
+        let next: Term = match op {
+            0x41 => Term { ty: .I32, bits: Bits { low: r.signed(32)?.to_u32().to_u64() }, known: true }
+            0x42 => Term { ty: .I64, bits: Bits { low: r.signed(64)?.to_u64() }, known: true }
+            0x43 => Term { ty: .F32, bits: Bits { low: r.fixed32()?.to_u64() }, known: true }
+            0x44 => Term { ty: .F64, bits: Bits { low: r.fixed64()? }, known: true }
+            0xfd => {
+                if r.u32()? != V128_CONST { fail Fault.Constant }
+                Term { ty: .V128, bits: r.bits()?, known: true }
+            }
+            0x23 => {
+                let index = r.u32()?
+                if index >= m.globals.len() { fail Fault.Index }
+                let global = m.globals[index]
+                if global.mutable { fail Fault.Constant }
+                match global.init {
+                    .Known(bits) => Term { ty: global.ty, bits, known: true }
+                    _ => Term { ty: global.ty, bits: Bits { low: 0 }, known: false }
+                }
+            }
+            0xd0 => Term { ty: r.heap_type(m.types.len())?, bits: Bits { low: 0 }, known: true }
+            0xd2 => {
+                let func = r.u32()?
+                if func >= m.funcs.len() { fail Fault.Index }
+                m.referenced.push(func)
+                m.targets.push(func)
+                m.declare(func)
+                Term { ty: .FuncRef, bits: Bits { low: func.to_u64() + 1 }, known: true }
+            }
+            0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => {
+                if below.is_empty() { fail Fault.StackEmpty }
+                let a = below[below.len() - 1]
+                below.truncate(below.len() - 1)
+                let b = top ?? a
+                top = .None
+                let ty: Ty = if op < 0x70 { .I32 } else { .I64 }
+                if a.ty != ty || b.ty != ty { fail Fault.Mismatch }
+                let (x, y) = (a.bits.low, b.bits.low)
+                let value = match op { 0x6a | 0x7c => x.wrapping_add(y), 0x6b | 0x7d => x.wrapping_sub(y), _ => x.wrapping_mul(y) }
+                Term { ty, bits: Bits { low: if ty == .I32 { value & 0xffff_ffff } else { value } }, known: a.known && b.known }
+            }
+            0xfb => fail Error { message: "unsupported constant expression" }
+            _ => fail Fault.Constant
+        }
+        if top is .Some(t) { below.push(t) }
+        top = .Some(next)
+    }
+    let .Some(result) = top else { fail Fault.Mismatch }
+    if !below.is_empty() || !result.ty.fits(want) { fail Fault.Mismatch }
+    if result.known { .Known(result.bits) } else { .Code(Span { at: start.to_u32(), len: (r.at - start).to_u32() }) }
+}
+
+fn literal(ty: Ty, bits: Bits) -> str {
+    match ty {
+        .I64 | .ExternRef => "${bits.low}u64.to_i64()"
+        .F32 => "std.f32.from_bits(${bits.low}u32)"
+        .F64 => "std.f64.from_bits(${bits.low}u64)"
+        .V128 => "v128_const(${bits.low}u64, ${bits.high}u64)"
+        _ => "${bits.low}u32.to_i32()"
+    }
+}
+
+/// The value of a global variable in `new`, where those that depend on imports have variables of their own.
+fn Module.global_text(m: Module, index: u32) -> str {
+    let global = m.globals[index]
+    match global.init {
+        .Known(bits) => literal(global.ty, bits)
+        _ => if global.ty == .V128 { "g$index.clone()" } else { "g$index" }
+    }
+}
+
+/// The expression in Blood. It is valid, as [[Module.constant]] has read it.
+fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
+    let r = Reader.over(wasm, code)
+    let stack: Vec<str> = []
+    try {
+        while true {
+            let op = r.byte()?
+            match op {
+                0x0b => { break }
+                0x41 => stack.push(literal(.I32, Bits { low: r.signed(32)?.to_u32().to_u64() }))
+                0x42 => stack.push(literal(.I64, Bits { low: r.signed(64)?.to_u64() }))
+                0x23 => stack.push(m.global_text(r.u32()?))
+                _ => {
+                    let b = stack[stack.len() - 1].clone()
+                    let a = stack[stack.len() - 2].clone()
+                    stack.truncate(stack.len() - 2)
+                    let name = match op { 0x6a | 0x7c => "add", 0x6b | 0x7d => "sub", _ => "mul" }
+                    stack.push("$a.wrapping_$name($b)")
+                }
+            }
+        }
+    } catch {
+        _ => { assert false }
+    }
+    stack[0].clone()
+}
+
+// ---- output ----
+
+/// The function in `imports.blood` for an import that is none itself.
+priv fn Module.host_name(m: Module, names: Vec<str>, table: Option<u64>) -> str {
+    for i in 0..m.hosts.len() {
+        let found = match (m.hosts[i].item, table) {
+            (.Memory, .None) => true
+            (.Table(index), .Some(t)) => index.to_u64() == t
+            _ => false
+        }
+        if found { return names[m.imports.len() + i].clone() }
+    }
+    ""
+}
+
+/// The start of `new`: everything that the values in `G` depend on.
+fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8]) {
+    if m.hosts.is_empty() { return }
+    let names = import_names(m, wasm)
+    if m.host_memory {
+        out.push_str("  let (pages, most): (i32, i32) = ${m.host_name(names, .None)}()\n  assert pages >= ${m.pages}i32 && pages <= most && most <= ${m.max_pages ?? 65536}i32\n")
+        if m.data_end > m.pages << 16 { out.push_str("  assert pages.to_u32().to_u64() << 16u64 >= ${m.data_end}u64\n") }
+    }
+    for i in 0..m.tables.len() {
+        let table = m.tables[i]
+        if !table.host { continue }
+        out.push_str("  let (n$i, most$i): (i32, i32) = ${m.host_name(names, .Some(i))}()\n  assert n$i >= ${table.size.to_u32().to_i32()}i32 && n$i <= most$i && most$i <= ${table.max}i32\n")
+        let end: u64 = 0
+        for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
+        if end > table.size { out.push_str("  assert n$i.to_u64() >= ${end}u64\n") }
+    }
+    for h in 0..m.hosts.len() {
+        if m.hosts[h].item is .Global(index) { out.push_str("  let g$index: ${m.globals[index].ty.name()} = ${names[m.imports.len() + h]}()\n") }
+    }
+    for i in 0..m.globals.len() {
+        if m.globals[i].init is .Code(code) { out.push_str("  let g$i: ${m.globals[i].ty.name()} = ${m.code_text(wasm, code)}\n") }
+    }
+}
+
+/// The stubs for these imports.
+fn write_host_imports(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
+    let seen: Set<str> = Set.new()
+    for i in 0..m.hosts.len() {
+        let name = names[m.imports.len() + i].clone()
+        if !seen.insert(name.clone()) { continue }
+        match m.hosts[i].item {
+            .Memory => {
+                let max = m.max_pages ?? 65536
+                out.push_str("\n/// How many pages of 64 KiB the memory has at the start, at least ${m.pages}, and how many it may get, at most $max.\npriv fn $name() -> (i32, i32) { (${m.pages}i32, ${max}i32) }\n")
+            }
+            .Table(index) => {
+                let table = m.tables[index]
+                out.push_str("\n/// How many entries the table has at the start, at least ${table.size}, and how many it may get, at most ${table.max}.\npriv fn $name() -> (i32, i32) { (${table.size}i32, ${table.max}i32) }\n")
+            }
+            .Global(index) => {
+                let ty = m.globals[index].ty
+                out.push_str("\n/// The value of the global variable at the start.\npriv fn $name() -> ${ty.name()} {\n  assert false\n  ${ty.zero()}\n}\n")
+            }
+        }
+    }
+}
