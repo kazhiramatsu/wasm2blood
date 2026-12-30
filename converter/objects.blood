@@ -814,7 +814,7 @@ fn Emit.new_object(mut e: Emit, ir: Arena, n: Node) {
             e.number(info.c)
             e.put("i32")
         }
-        e.put("; let n: i32 = g.top; if has_room(g, z) { g.top = n + z } else { ")
+        e.put("; let n: i32 = g.top; if has_room(g, sp, z) { g.top = n + z } else { ")
         for i in 0..ir.count(saves) {
             e.save(ir, ir.get(ir.item(saves, i)))
             e.put("; ")
