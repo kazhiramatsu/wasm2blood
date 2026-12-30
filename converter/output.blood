@@ -118,7 +118,9 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
     if p.shared {
         if p.shared_with is .None {
-            out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.memories[0].max}i32\npriv const SHARED_WIDE: bool = $wide\n")
+            // A client can create a fresh memory with different limits. Check
+            // each module's own limits when it actually attaches in new_in.
+            out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.reserved() >> 16}i32\npriv const SHARED_WIDE: bool = $wide\n")
             write_copies(mut out, SHARING, wide, ["address", "at"])
         }
         write_copies(mut out, ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["at", "len"])

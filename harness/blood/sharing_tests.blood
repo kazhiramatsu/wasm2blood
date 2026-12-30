@@ -518,7 +518,8 @@ test "independently translated packages share one handle, growth and wait queue"
             (memory (export "shared") 1 2 shared)
             (data (i32.const 8) "A"))"#)?
         let reader = t.assemble("$dir/reader", r#"(module
-            (memory (import "vault" "shared") 1 2 shared)
+            (memory (import "vault" "shared") 1 3 shared)
+            (func (export "expand") (result i32) (memory.grow (i32.const 2)))
             (func (export "await_word") (result i32)
                 (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 5000000000)))
             (func (export "end_word") (result i32) (i32.load16_u (i32.const 131070)))
@@ -540,6 +541,11 @@ test "independently translated packages share one handle, growth and wait queue"
         run(program(t.converter(), [writer, "--shared-with", "vault", "-o", "$dir/writer"]))?
         let body = r#"namespace app
 pub fn main() {
+  // A private new() here can grow to three pages. The handle we share
+  // below has a smaller limit, which an import may accept.
+  let separate = reader.new()
+  assert reader.expand(mut separate) == 1 && reader.memory_pages(separate) == 3
+  reader.close_instance(move separate)
   let first = vault.new()
   let memory = vault.memory_handle(first)
   vault.close_instance(move first)
@@ -549,6 +555,7 @@ pub fn main() {
         let i = reader.new_in(memory)
         assert reader.await_word(mut i) == 0
         assert reader.memory_pages(i) == 2 && reader.read_bytes(i, 8, 2) == b"AB"
+        assert reader.expand(mut i) == -1
         assert reader.end_word(mut i) == 0xcafe && reader.end_lane(mut i) == 0xcafe
         let answer = reader.value(mut i)
         reader.close_instance(move i)
