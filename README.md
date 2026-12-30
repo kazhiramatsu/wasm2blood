@@ -199,7 +199,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 
 The source is in `converter/`.
 
-1. **Read** (`module.blood`, `validate.blood`, `calls.blood`): validate all functions in parallel, record which function calls which, and drop functions that nothing uses.
+1. **Read** (`module.blood`, `validate.blood`, `calls.blood`): validate all functions in parallel, record which function calls which, drop functions that nothing uses, and choose small functions for Blood to inline.
 2. **Build the IR** (`lower.blood`, `ir.blood`): turn each function into 16-byte nodes with 32-bit ids. They live in a bump arena that is emptied after every function.
 3. **Rebuild deep nesting** (`structure.blood`): see below.
 4. **Write** (`emit.blood`, `output.blood`): each output file is a job, and every thread takes the next one as soon as it is free. The output is the same for any number of threads.

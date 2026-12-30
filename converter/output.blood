@@ -34,6 +34,8 @@ pub struct Plan {
     outlined: Vec<bool>
     /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
+    /// Functions to inline wherever they are called; see [[find_inlined]].
+    inlined: Vec<bool>
     /// Functions that need an `f`; see [[find_through_f]].
     through_f: Vec<bool>
     /// The services that functions need.

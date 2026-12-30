@@ -13,6 +13,8 @@ pub struct Calls {
     types: Vec<u32>,
     /// Functions with more than [`MAX_DIRECT`] calls.
     busy: Vec<u32>,
+    /// How many calls of each function there are.
+    sites: Vec<u32>,
 }
 
 /// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
@@ -36,7 +38,8 @@ fn sort_from(list: &mut Vec<u32>, start: usize) -> Range<u32> {
 impl Calls {
     pub fn collect(module: &Module) -> Self {
         let count = module.funcs.len();
-        let mut calls = Calls { direct: vec![0..0; count], callees: Vec::with_capacity(count * 4), indirect: vec![0..0; count], ..Calls::default() };
+        let mut calls =
+            Calls { direct: vec![0..0; count], callees: Vec::with_capacity(count * 4), indirect: vec![0..0; count], sites: vec![0; count], ..Calls::default() };
         for func in module.imported()..module.funcs.len() as u32 {
             let (direct, indirect) = (calls.callees.len(), calls.types.len());
             // Lowering reports what cannot be read; the calls seen up to that point are enough here.
@@ -44,6 +47,7 @@ impl Calls {
             if calls.callees.len() - direct > MAX_DIRECT {
                 calls.busy.push(func);
             }
+            calls.callees[direct..].iter().for_each(|&to| calls.sites[to as usize] += 1);
             calls.direct[func as usize] = sort_from(&mut calls.callees, direct);
             calls.indirect[func as usize] = sort_from(&mut calls.types, indirect);
         }
@@ -55,8 +59,9 @@ impl Calls {
         &self.callees[range.start as usize..range.end as usize]
     }
 
-    /// Forgets what a function calls.
+    /// Forgets what a function calls, and that it is called.
     pub fn cut(&mut self, func: u32) {
+        self.sites[func as usize] = 0;
         self.direct[func as usize] = 0..0;
         self.indirect[func as usize] = 0..0;
     }
@@ -199,6 +204,48 @@ impl Calls {
             (0..live.len()).map(|i| live[i] && i.checked_sub(module.imports.len()).is_some_and(|i| module.bodies[i].len() <= SMALL)).collect();
         let targets = (0..small.len()).filter(|&i| small[i] && !self.indirect[i].is_empty()).map(|i| i as u32).collect();
         self.leading_to(module, &small, targets).1
+    }
+}
+
+/// Bytes that a function to inline has at most, together with all that is inlined into it.
+const INLINED: usize = 600;
+/// Bytes that all copies of one function may add.
+const COPIES: usize = 600;
+
+impl Calls {
+    /// Functions that Blood is to inline wherever they are called.
+    ///
+    /// Blood compiles a package in several units, and what it inlines from one into another it decides by the size of the
+    /// source, function by function. This decides for the whole module, from the innermost functions outwards.
+    pub fn inlined(&self, module: &Module, live: &[bool], outlined: &[bool]) -> Vec<bool> {
+        let mut chosen = vec![false; live.len()];
+        let mut sizes = vec![0; live.len()];
+        let mut seen = vec![false; live.len()];
+        let mut path: Vec<(u32, u32)> = vec![];
+        let first = module.imported();
+        for root in (first..live.len() as u32).filter(|&func| live[func as usize]) {
+            if !std::mem::replace(&mut seen[root as usize], true) {
+                path.push((root, 0));
+            }
+            while let Some((func, next)) = path.last_mut() {
+                let (func, callees) = (*func, self.callees(*func));
+                if let Some(&to) = callees.get(*next as usize) {
+                    *next += 1;
+                    if to >= first && !std::mem::replace(&mut seen[to as usize], true) {
+                        path.push((to, 0));
+                    }
+                    continue;
+                }
+                path.pop();
+                let copied = callees.iter().filter(|&&to| chosen[to as usize]).map(|&to| sizes[to as usize]);
+                let size = module.bodies[(func - first) as usize].len() + copied.sum::<usize>();
+                let (func, calls_itself) = (func as usize, callees.contains(&func));
+                sizes[func] = size;
+                let more = (self.sites[func] as usize).checked_sub(1);
+                chosen[func] = !outlined[func] && !calls_itself && size <= INLINED && more.is_some_and(|more| size * more <= COPIES);
+            }
+        }
+        chosen
     }
 }
 

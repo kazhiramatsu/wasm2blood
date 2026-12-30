@@ -57,8 +57,8 @@ struct Emit<'e, 'f, 'm> {
     plan: &'e Plan<'m>,
     module: &'e Module<'m>,
     func: u32,
-    /// Do not let Blood inline the function.
-    outlined: bool,
+    /// What Blood is told about inlining the function.
+    inline: &'static str,
     /// The services that the function needs.
     asks: Needs,
     out: &'e mut String,
@@ -103,7 +103,11 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             plan,
             module: plan.module,
             func,
-            outlined: plan.outlined[func as usize],
+            inline: match (plan.outlined[func as usize], plan.inlined[func as usize]) {
+                (true, _) => "@inline(never) ",
+                (_, true) => "@inline(always) ",
+                _ => "",
+            },
             asks: plan.asks.func(func),
             out,
             buffers,
@@ -207,7 +211,7 @@ impl<'f> Emit<'_, 'f, '_> {
         // it would be the address of a copy on the stack.
         let ty = self.module.func_type(func);
         wrapper(self.plan, func, self.out);
-        put!(self, if self.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" });
+        put!(self, self.inline, "@overflow(wrap)\n");
         signature(self.out, ("x", Some(func)), "move w", ("", ""), ty, self.asks);
         self.indent = 1;
         if self.uses_memory {

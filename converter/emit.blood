@@ -62,6 +62,8 @@ pub struct Emit {
     state_machines: bool
     /// Do not let Blood inline the next function.
     outlined: bool = false
+    /// It is to be inlined wherever it is called.
+    inlined: bool = false
     /// The next function needs an `f`.
     through_f: bool = false
     /// The services that the function needs.
@@ -181,7 +183,8 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.func = func
     e.imported = m.imported()
     if e.through_f { write_wrapper(mut e.out, m, func, t, e.asks) }
-    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
+    e.put(if e.outlined { "@inline(never) " } else if e.inlined { "@inline(always) " } else { "" })
+    e.put("@overflow(wrap)\n")
     write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {

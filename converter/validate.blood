@@ -91,6 +91,8 @@ pub struct Validator {
     indirect: Vec<u32> = []
     /// How many direct calls the last body has.
     calls: u32 = 0
+    /// How many calls of each function there are in all bodies so far.
+    sites: Vec<u32> = []
     /// For each function, the last body in which a call of it was seen, plus one.
     priv seen: Vec<u32> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
@@ -112,7 +114,10 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.indirect.clear()
     v.calls = 0
     v.scanning = true
-    if v.seen.len() != m.funcs.len() { v.seen = Vec.filled(m.funcs.len(), 0u32) }
+    if v.seen.len() != m.funcs.len() {
+        v.seen = Vec.filled(m.funcs.len(), 0u32)
+        v.sites = Vec.filled(m.funcs.len(), 0u32)
+    }
     for ty in m.params(t) { v.locals.push(ty) }
     for _ in 0..r.u32()? {
         let count = r.u32()?.to_u64()
@@ -308,6 +313,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             if callee >= m.funcs.len() { fail Fault.Index }
             if v.scanning {
                 v.calls += 1
+                v.sites[callee] += 1
                 if v.seen[callee] != func + 1 {
                     v.seen[callee] = func + 1
                     v.callees.push(callee)
