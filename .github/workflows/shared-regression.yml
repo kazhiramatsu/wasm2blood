@@ -1,0 +1,58 @@
+name: Verify shared access groups and SIMD min and max together
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/tools
+      - name: Check the original harness and all zero and NaN cases
+        run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh spec zeros extremes simd_f32x4_pmin_pmax simd_f64x2_pmin_pmax
+      - name: Check whether signed-zero tests detect both ARM errors
+        if: runner.arch == 'ARM64'
+        run: |
+          for name in simd-pmax-inline x64-pmin-forward; do
+            git apply "tests/mutants/$name.patch"
+            ./harness.sh spec --mode x64 zeros > "$name.log" 2>&1 || true
+            git apply -R "tests/mutants/$name.patch"
+            grep '^FAILED .* gave ' "$name.log" | grep -v ' gave crash:'
+            echo "$name detected"
+          done
+      - name: Replay seed 100 in all six configurations
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --seed 100
+      - name: Check type safety, lint, worker and converter tests
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+  cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 7
+      - uses: ./.github/actions/tools
+      - name: Set up counters
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Compare the masked and native selections on identical input
+        run: |
+          git restore --source=HEAD~5 -- converter runtime
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter runtime
+          ./harness.sh build-mask after
+          ./harness.sh compare-mask
+
