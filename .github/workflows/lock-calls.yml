@@ -1,0 +1,45 @@
+name: Compare inline and out-of-line shared accesses
+on: [push]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Exercise five memory operations and a producer and consumer
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          for version in before after; do
+            if [ "$version" = before ]; then
+              git restore --source=HEAD~2 -- converter/output.blood
+            else
+              git restore --source=HEAD -- converter/output.blood
+            fi
+            ./harness.sh build-handshake "loop_$version"
+            ./harness.sh build-handshake "ping_$version"
+          done
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits ping
+      - name: Time the same four WASI builds after the converter is built
+        if: ${{ !cancelled() }}
+        run: |
+          for version in before after; do
+            if [ "$version" = before ]; then
+              git restore --source=HEAD~2 -- converter/output.blood
+            else
+              git restore --source=HEAD -- converter/output.blood
+            fi
+            ./harness.sh converter
+            echo "WASI $version"
+            ./harness.sh time "$PWD/harness.sh" wasi --shared c-clock_getres c-clock_time_get
+          done
