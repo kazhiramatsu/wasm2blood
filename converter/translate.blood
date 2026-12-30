@@ -120,7 +120,6 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     part.calls.exceptions = v.exceptions
     part.calls.objects = v.objects
     part.calls.takes_items = v.takes_items
-    part.calls.mixes = v.mixes
     part.calls.tests.append_copy(v.tests)
     part.calls.shields.append_copy(v.shields)
     part.calls.tails.append_copy(v.tails)

@@ -163,7 +163,6 @@ pub struct Validator {
     allocates: bool = false
     objects: bool = false
     takes_items: bool = false
-    mixes: bool = false
     tests: Vec<u32> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
     priv scanning: bool = false
