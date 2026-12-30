@@ -148,7 +148,7 @@ The black marks show how much room is left. They stand for the same C source com
 
 ### SIMD
 
-Seven small programs written with SIMD instructions, and 40 loops that each repeat one kind of them, measure how well `v128` code is translated. Together, the loops use all 236 instructions.
+Seven small programs written with SIMD instructions, and 50 loops that each repeat one kind of them, measure how well `v128` code is translated. Together, the loops use all 256 instructions, including the 20 of relaxed SIMD.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/simd-dark.svg">
@@ -209,7 +209,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Multiple results | Wasm 2.0 | ✅ works | of functions and blocks, also parameters of blocks |
 | Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
-| Relaxed SIMD | Wasm 3.0 | next | among others, multiplication and addition in one step |
+| Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
 | Threads | own proposal | later | shared memory and atomic instructions |
 | Tail calls | Wasm 3.0 | later | |

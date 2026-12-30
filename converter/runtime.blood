@@ -640,6 +640,28 @@ const SIMD: str = r##"
   of_i16(std.simd.i16x8.from_array([x[0].to_i16(), x[1].to_i16(), x[2].to_i16(), x[3].to_i16(), x[4].to_i16(), x[5].to_i16(), x[6].to_i16(), x[7].to_i16()]))
 }
 
+// Relaxed SIMD, as far as other instructions do not do the same.
+/// The products of lanes of 8 bits, two of them added.
+@inline(always) @overflow(wrap) priv fn i16x8_relaxed_dot(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i16; 8] = std.simd.i16x8.to_array(i16s(i16x8_extmul_low_i8x16_s(a, b)))
+  let y: [i16; 8] = std.simd.i16x8.to_array(i16s(i16x8_extmul_high_i8x16_s(a, b)))
+  of_i16(std.simd.i16x8.from_array([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]) + std.simd.i16x8.from_array([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]))
+}
+/// The products of lanes of 8 bits, four of them added to a lane of `c`.
+@inline(always) priv fn i32x4_relaxed_dot_add(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i8x16.sdot(i32s(c), i8s(a), i8s(b))) }
+/// The same, but the sums of two have 16 bits. That only differs if all four numbers of such a sum are -128.
+@inline(always) priv fn i32x4_relaxed_dot_add_exact(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { i32x4_add(i32x4_extadd_pairwise_i16x8_s(i16x8_relaxed_dot(a, b)), c) }
+/// (a * b + 0x4000) >> 15, which is -32768 if both are -32768.
+@inline(always) @overflow(wrap) priv fn i16x8_relaxed_q15mulr(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i32; 8] = std.simd.i32x8.to_array((whole32(a) * whole32(b) + std.simd.i32x8.splat(16384i32)) >> std.simd.i32x8.splat(15i32))
+  of_i16(std.simd.i16x8.from_array([x[0].to_i16(), x[1].to_i16(), x[2].to_i16(), x[3].to_i16(), x[4].to_i16(), x[5].to_i16(), x[6].to_i16(), x[7].to_i16()]))
+}
+/// a * b + c, and c - a * b, rounded once.
+@inline(always) priv fn f32x4_relaxed_madd(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.fma(f32s(a), f32s(b), f32s(c))) }
+@inline(always) priv fn f32x4_relaxed_nmadd(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.fma(-f32s(a), f32s(b), f32s(c))) }
+@inline(always) priv fn f64x2_relaxed_madd(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.fma(f64s(a), f64s(b), f64s(c))) }
+@inline(always) priv fn f64x2_relaxed_nmadd(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.fma(-f64s(a), f64s(b), f64s(c))) }
+
 // Shifts, by a number of bits modulo the size of the lane.
 @inline(always) @overflow(wrap) priv fn i8x16_shl(a: simd<u8, 16>, n: i32) -> simd<u8, 16> { a << std.simd.u8x16.splat((n & 7i32).to_u8()) }
 @inline(always) @overflow(wrap) priv fn i8x16_shr_s(a: simd<u8, 16>, n: i32) -> simd<u8, 16> { of_i8(i8s(a) >> std.simd.i8x16.splat((n & 7i32).to_i8())) }

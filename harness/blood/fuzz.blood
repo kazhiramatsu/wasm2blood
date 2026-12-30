@@ -19,7 +19,7 @@ const ODD: [u64; 12] = [
 /// The arguments for a module that `wasm-tools smith` makes from the bytes in the file `seed`.
 priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
-    // What the converter does not do.
+    // What the converter does not do. Of relaxed SIMD, several results are right: [[Body.relaxed]] has what gives only one.
     for off in [
         "exceptions", "gc", "memory64", "relaxed-simd", "tail-call", "threads"
         "wide-arithmetic", "custom-page-sizes", "shared-everything-threads"

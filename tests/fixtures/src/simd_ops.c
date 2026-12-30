@@ -1,46 +1,6 @@
 // One small loop for each kind of SIMD instruction, to find out which of them an engine translates badly. Together they
 // contain every instruction of the fixed-width SIMD extension; a test in the harness checks that.
-#include <wasm_simd128.h>
-
-#define SIZE 8192
-static _Alignas(16) uint8_t A[SIZE], B[SIZE], C[SIZE];
-
-// Small numbers for the loops that need real floating-point values, any bytes for the others.
-static __attribute__((noinline)) void fill(int kind) {
-  uint32_t s = 0x9e3779b9;
-  for (int i = 0; i < SIZE; i += 4) {
-    for (int k = 0; k < 2; ++k) {
-      s ^= s << 13, s ^= s >> 17, s ^= s << 5;
-      uint8_t *to = (k ? B : A) + i;
-      if (kind == 1) *(float *)to = (float)(int32_t)(s % 200001) / 100.0f - 1000.0f;
-      else if (kind == 2) { if (i % 8 == 0) *(double *)to = (double)(int32_t)(s % 200001) / 100.0 - 1000.0; }
-      else *(uint32_t *)to = s;
-    }
-  }
-}
-__attribute__((export_name("output"))) void *output(void) { return C; }
-
-// With 0 rounds, a loop prepares its input. `a` and `b` come from memory, `x` is the last result: so most of the time goes into the instructions themselves.
-#define LOOP(NAME, KIND, ...)                                                                                                    \
-  __attribute__((export_name(#NAME))) void NAME(int rounds) {                                                                   \
-    if (!rounds) fill(KIND);                                                                                                     \
-    for (int r = 0; r < rounds; ++r) {                                                                                           \
-      v128_t x = wasm_v128_load(C);                                                                                              \
-      for (int i = 0; i < SIZE; i += 16) {                                                                                       \
-        const uint8_t *p = A + i, *q = B + i;                                                                                    \
-        uint8_t *c = C + i;                                                                                                      \
-        v128_t a = wasm_v128_load(p), b = wasm_v128_load(q);                                                                     \
-        (void)a, (void)b;                                                                                                        \
-        __VA_ARGS__;                                                                                                             \
-        wasm_v128_store(c, x);                                                                                                   \
-      }                                                                                                                          \
-    }                                                                                                                            \
-  }
-// The C compiler would choose other instructions for some of these.
-#define RAW1(OP, T, V) ({ T o; __asm__("local.get %1\n" OP "\nlocal.set %0" : "=r"(o) : "r"(V)); o; })
-#define RAW2(OP, V, W) ({ v128_t o; __asm__("local.get %1\nlocal.get %2\n" OP "\nlocal.set %0" : "=r"(o) : "r"(V), "r"(W)); o; })
-#define LOAD(OP, P) RAW1(OP " 0", v128_t, P)
-#define XOR(...) x = wasm_v128_xor(x, __VA_ARGS__)
+#include "loops.h"
 
 LOOP(bitwise, 0, x = wasm_v128_or(wasm_v128_and(x, a), RAW2("v128.andnot", b, x)); x = wasm_v128_xor(x, wasm_v128_not(a)); x = wasm_v128_bitselect(x, a, b))
 LOOP(add_int, 0, x = wasm_i8x16_add(x, a); x = wasm_i16x8_add(x, b); x = wasm_i32x4_add(x, a); x = wasm_i64x2_add(x, b); x = wasm_i8x16_sub(x, b);

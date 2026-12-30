@@ -449,7 +449,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             v.stack.push(.FuncRef)
         }
         0xfc => return v.prefixed(m, mut r)?
-        0xfd => return v.vector(m, mut r)?
+        0xfd => v.vector(m, mut r)?
         // The other proposals. A function that uses one is replaced or refused, never translated.
         0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x12 | 0x13 | 0x14 | 0x15 | 0x18 | 0x19 | 0x1f | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfe => return false
         _ => fail Fault.Opcode
@@ -558,13 +558,9 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
     true
 }
 
-/// Instructions for vectors. Those of relaxed SIMD are not supported.
-fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) -> bool fails { Fault } {
-    let op = r.u32()?
-    if op > LAST_RELAXED { fail Fault.Opcode }
-    if op > 255 { return false }
+fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) fails { Fault } {
+    let .Some(op) = vector_number(r.u32()?, false) else { fail Fault.Opcode }
     let s = SHAPES[op]
-    if s.form == .Unknown { fail Fault.Opcode }
     v.vectors = true
     if s.form is .Load | .Store | .LoadLane | .StoreLane { v.memory_argument(m, mut r, s.align)? }
     if s.form is .Lane | .LoadLane | .StoreLane && r.byte()? >= s.lanes { fail Fault.Lane }
@@ -579,7 +575,6 @@ fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) -> bool fails { 
     if s.count > 1 { v.pop(s.b)? }
     if s.count > 0 { v.pop(s.a)? }
     if !(s.form is .Store | .StoreLane) { v.stack.push(s.out) }
-    true
 }
 
 fn Validator.pop_numbers(mut v: Validator, count: u32) fails { Fault } {

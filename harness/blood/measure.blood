@@ -76,7 +76,10 @@ fn Tools.run_vectors(t: Tools, mut r: Results) needs { Machine } fails { Failure
     for workload in SIMD {
         for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
     }
-    for engine in t.engines("sqlite")? { run_loops(engine, mut answers, mut r)? }
+    for engine in t.engines("sqlite")? {
+        run_loops(engine, "simd_ops", LOOPS.to_vec(), mut answers, mut r)?
+        if loops_for(engine.name).len() > LOOPS.len() { run_loops(engine, "relaxed_ops", RELAXED_LOOPS.to_vec(), mut answers, mut r)? }
+    }
 }
 
 /// What a benchmark program prints: its time, its answer and the pages of linear memory.
@@ -106,10 +109,10 @@ priv fn Tools.run_workload(t: Tools, e: Engine, workload: str, mut answers: Map<
     if many.minstr is .Some(m) && once.minstr is .Some(o) { r.least("$key.minstr", (m - o) / (REPEAT - 1).to_f64()) }
 }
 
-/// The same for the loops, which are quick and so share one process.
-priv fn run_loops(e: Engine, mut answers: Map<str, str>, mut r: Results) needs { Machine } fails { Failure } {
-    let lines = output(e.program.clone().with(["loops", "$REPEAT"]).with(LOOPS.to_vec()))?.lines()
-    if lines.len() != LOOPS.len() { fail Failure { message: "${e.name}: ${lines.len()} loops" } }
+/// The same for the loops in a module, which are quick and so share one process.
+priv fn run_loops(e: Engine, module: str, names: Vec<str>, mut answers: Map<str, str>, mut r: Results) needs { Machine } fails { Failure } {
+    let lines = output(e.program.clone().with(["loops", module.clone(), "$REPEAT"]).with(names))?.lines()
+    if lines.len() != names.len() { fail Failure { message: "${e.name}: ${lines.len()} loops" } }
     for line in lines {
         let words = line.split(" ")
         let name = words[0].clone()

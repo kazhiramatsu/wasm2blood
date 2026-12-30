@@ -8,6 +8,7 @@
 | `heap_stress.wasm` | `src/heap_stress.c` | this repository |
 | `simd.wasm` | `src/simd.c`, `src/meshoptimizer/vertexcodec.cpp` (1.3, unmodified) | this repository; `src/meshoptimizer/LICENSE.md` |
 | `simd_ops.wasm` | `src/simd_ops.c` | this repository |
+| `relaxed_ops.wasm` | `src/relaxed_ops.c` | this repository |
 | `simplelib.wasm` | wasmify, `testdata/simplelib_proto`, commit 7578e43 | `LICENSE.wasmify` |
 | `simplelib.request` | what protoc 29.3 sends to a plugin for `simplelib.proto` from there | `LICENSE.wasmify` |
 | `wasi.wat`, `callbacks.wat` | written by hand | this repository |

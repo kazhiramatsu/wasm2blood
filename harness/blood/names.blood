@@ -11,6 +11,19 @@ const LOOPS: [str; 40] = [
     "minmax_f64", "pminmax", "round", "nearest", "to_float", "to_int", "load_wide", "load_one", "store_lane", "splat", "lanes_int"
     "lanes_float"
 ]
+/// The same for relaxed SIMD, in `tests/fixtures/src/relaxed_ops.c`. WAVM and wasm2go do not know its instructions.
+const RELAXED_LOOPS: [str; 10] = [
+    "relaxed_madd_f32", "relaxed_madd_f64", "relaxed_minmax_f32", "relaxed_minmax_f64", "relaxed_select", "relaxed_swizzle", "relaxed_to_int"
+    "relaxed_q15mulr", "relaxed_dot", "relaxed_dot_add"
+]
+
+/// All loops that an engine can run.
+fn loops_for(engine: str) -> Vec<str> {
+    let all = LOOPS.to_vec()
+    if engine == "blood" || RUNTIMES.to_vec().contains(engine) { for name in RELAXED_LOOPS { all.push(name.clone()) } }
+    all
+}
+
 /// Loops in which Blood itself, not the translation, keeps wasm2blood from being the fastest, and why. `loop.slower` leaves them
 /// out, but they are part of every mean and each report names them. Each new release of Blood is a reason to try them again.
 const SKIPPED: [(str, str); 7] = [

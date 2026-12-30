@@ -71,6 +71,7 @@ priv struct Case { depth: u32, value: u32 }
 /// Translates one function after the other into `ir`.
 pub struct Lower {
     ir: Arena = Arena {}
+    strict: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
     /// Some instruction may read a local with a floating-point number that nothing has been assigned to.
@@ -830,8 +831,7 @@ priv fn Lower.popped(mut w: Lower, count: u32) -> ListId {
 }
 
 priv fn Lower.vector(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
-    let op = r.u32()?
-    if op > 255 { fail Unsupported { why: .Simd } }
+    let .Some(op) = vector_number(r.u32()?, w.strict) else { fail Unsupported { why: .Opcode } }
     let s = SHAPES[op]
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
     let offset = if accesses { r.offset()? } else { 0u32 }
@@ -942,9 +942,8 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             }
         }
         0xfd => {
-            let more = r.u32()?
-            if more > 255 { fail Unsupported { why: .Simd } }
-            let form = SHAPES[more].form
+            let .Some(op) = vector_number(r.u32()?, false) else { fail Unsupported { why: .Opcode } }
+            let form = SHAPES[op].form
             if form is .Load | .Store | .LoadLane | .StoreLane { let _ = r.offset()? }
             if form is .Lane | .LoadLane | .StoreLane { let _ = r.byte()? }
             if form is .Const | .Shuffle { let _ = r.bits()? }
