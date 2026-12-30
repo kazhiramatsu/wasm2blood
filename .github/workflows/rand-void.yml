@@ -1,0 +1,26 @@
+name: Roots at the end of functions
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 222, 225, 226]
+    runs-on: ${{ matrix.seed == 225 && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Compare all answers in every mode
+        run: ./harness.sh fuzz --seed ${{ matrix.seed }} --count 288
+      - name: Check whether missing roots are observable in random modules
+        if: matrix.seed == 1
+        run: |
+          git apply tests/mutants/object-end.patch
+          ./harness.sh fuzz --again --mode strict > random.log 2>&1 || true
+          found=$(grep -c '^FAILED .* gave ' random.log || true)
+          echo "Detected $found wrong answers"
+          grep -m 2 '^FAILED .* gave ' random.log
+          test "$found" -ge 10
