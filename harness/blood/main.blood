@@ -9,7 +9,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   converter                      build the converter
   check                          types, lints and all tests but the following two
   spec [--mode MODE] [FILE...]   run the official WebAssembly tests and those in tests/scripts, or only the named files
-  wasi [NAME...]                 run the official tests for WASI, or those with such a part in their name
+  wasi [--shared] [NAME...]      run the WASI tests, optionally with shared memories, for all or matching names
   fuzz [--seed N] [--count N]    run random modules and compare with Wasmtime
        [--again] [--mode MODE]     the modules of the last run; only one way of translating
   modules [WASM...]              translate all test modules and thousands of damaged ones, or the given files:
@@ -77,7 +77,9 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         }
         "wasi" => {
             t.build_converter()?
-            return if t.wasi_tests(line.words)? { 0 } else { 1 }
+            let names: Vec<str> = []
+            for word in rest { if word != "--shared" { names.push(word.clone()) } }
+            return if t.wasi_tests(names, line.words.contains("--shared"))? { 0 } else { 1 }
         }
         "fuzz" => {
             t.build_converter()?
