@@ -3455,34 +3455,32 @@ priv fn shared_wait64(m: SharedMemory, address: i32, offset: u64, expected: i64,
 }
 
 priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
-  let id = std.sync.next_unique_id()
-  let signal = std.sync.Shared.new(std.sync.Latch.new(1))
   // Compare and register together. Even an immediate notification before
-  // gate.wait will be seen. A timeout of zero still compares the value.
-  let status = m.state.with_mutex { mut ram =>
+  // gate.wait will be seen. Only an actual wait needs a latch and an id.
+  let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
     let at = within(address, offset, if wide { 8u64 } else { 4u64 }, ram.pages)
     let found = if wide { ld64(ram.bytes, at, 0u64) } else { ld32(ram.bytes, at, 0u64).to_i64() }
-    if found != expected { 1i32 }
-    else if limit == 0 { 2i32 }
+    if found != expected { .Err(1i32) }
+    else if limit == 0 { .Err(2i32) }
     else {
-      ram.waiters.push(Registration { at: at.to_u32().to_u64(), id, gate: signal.share() })
-      0i32
+      let line = Registration { at: at.to_u32().to_u64(), id: std.sync.next_unique_id(), gate: std.sync.Shared.new(std.sync.Latch.new(1)) }
+      ram.waiters.push(Registration { at: line.at, id: line.id, gate: line.gate.share() })
+      .Ok(move line)
     }
   }
-  if status == 0 {
-    signal.with { gate =>
-      if limit < 0 { gate.wait() }
-      else { let _ = gate.wait_timeout(std.time.Duration { ns: limit }) }
-    }
-    // Resolve a race with a notification under the same lock, then leave the queue.
-    status = m.state.with_mutex { mut ram =>
-      let i = 0u64
-      while i < ram.waiters.len() && ram.waiters[i].id != id { i += 1 }
-      if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
-      if signal.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
-    }
+  let line = match move registered { .Err(status) => return status, .Ok(item) => move item }
+  line.gate.with { gate =>
+    if limit < 0 { gate.wait() }
+    else { let _ = gate.wait_timeout(std.time.Duration { ns: limit }) }
   }
-  std.sync.Shared.release(move signal)
+  // Resolve a race with a notification under the same lock, then leave the queue.
+  let status = m.state.with_mutex { mut ram =>
+    let i = 0u64
+    while i < ram.waiters.len() && ram.waiters[i].id != line.id { i += 1 }
+    if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
+    if line.gate.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
+  }
+  forget_wait(move line)
   status
 }
 "##
