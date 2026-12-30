@@ -1,0 +1,31 @@
+name: Compare synchronized SIMD operations with separate and grouped locks
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Prepare ordinary and shared SIMD packages from the same binary
+        run: |
+          ./harness.sh build-shared-simd reference
+          git restore --source=HEAD~2 -- converter/emit.blood converter/halves.blood converter/output.blood
+          ./harness.sh build-shared-simd before
+          git restore --source=HEAD -- converter/emit.blood converter/halves.blood converter/output.blood
+          ./harness.sh build-shared-simd after
+          for d in before after; do
+            echo "$d"
+            grep -hc 'g.shared.state.with_mutex' target/harness/tests/vector_$d/simd/code_*.blood || true
+            grep -hc 'v128_.*_held(' target/harness/tests/vector_$d/simd/code_*.blood || true
+          done
+      - name: Compare all seven programs and check each output against strict mode
+        run: ./harness.sh time-shared-simd
+
