@@ -130,24 +130,25 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
     write(ir, body, true);
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: the
-/// services that it needs.
-pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType, asks: Needs) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` is the start of the first parameter. `first` and `last`
+/// are more parameters, before and after those of `ty`. `asks`: the services that it needs.
+pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, (first, last): (&str, &str), ty: &FuncType, asks: Needs) {
     out.push_str("priv fn ");
     out.push_str(name);
     if let Some(index) = index {
         number(out, index as u64);
     }
-    out.push_str("(mut ");
+    out.push('(');
     out.push_str(memory);
     out.push_str(": [u8], mut g: G");
-    out.push_str(extra);
+    out.push_str(first);
     for (i, param) in ty.params.iter().enumerate() {
         out.push_str(", p");
         number(out, i as u64);
         out.push_str(": ");
         out.push_str(param.name());
     }
+    out.push_str(last);
     out.push(')');
     if let Some(result) = ty.result {
         out.push_str(" -> ");
@@ -155,6 +156,20 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
     }
     out.push_str(asks.clause());
     out.push_str(" {");
+}
+
+/// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
+pub fn wrapper(out: &mut String, func: u32, ty: &FuncType, asks: Needs) {
+    out.push_str("@inline(always) ");
+    signature(out, ("f", Some(func)), "mut m", ("", ""), ty, asks);
+    out.push_str(" x");
+    number(out, func as u64);
+    out.push_str("(move m, mut g");
+    for i in 0..ty.params.len() {
+        out.push_str(", p");
+        number(out, i as u64);
+    }
+    out.push_str(") }\n");
 }
 
 pub fn number(out: &mut String, mut value: u64) {
@@ -178,22 +193,13 @@ impl<'f> Emit<'_, 'f, '_> {
         self.buffers.slots.clear();
         self.scan_list(body);
 
-        // `w` is passed as a pointer to an address and a length, and the compiler reloads and rechecks both after
-        // every store and call. A local copy stays in registers, as long as its own address is never passed on.
-        // So calls go through `f`, which is inlined and hands `x` a fresh copy. Making that copy at each call
-        // instead takes Blood's borrow checker time quadratic in the number of calls.
+        // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`,
+        // it would be the address of a copy on the stack. Calls go through `f`, which is inlined. Handing the view on by
+        // value at each call instead takes Blood's borrow checker time quadratic in the number of calls.
         let ty = self.module.func_type(func);
-        self.out.push_str("@inline(always) ");
-        signature(self.out, ("f", Some(func)), "m", "", ty, self.asks);
-        put!(self, " x");
-        number(self.out, func as u64);
-        put!(self, "(mut m[0..LEN], mut g");
-        for i in 0..ty.params.len() {
-            put!(self, ", p");
-            number(self.out, i as u64);
-        }
-        put!(self, if self.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" });
-        signature(self.out, ("x", Some(func)), "w", "", ty, self.asks);
+        wrapper(self.out, func, ty, self.asks);
+        put!(self, if self.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" });
+        signature(self.out, ("x", Some(func)), "move w", ("", ""), ty, self.asks);
         self.indent = 1;
         if self.uses_memory {
             self.memory = "m";
@@ -376,8 +382,7 @@ impl<'f> Emit<'_, 'f, '_> {
         self.value(b);
     }
 
-    /// Two functions that call each other are not inlined, not even `f`, so this passes the fresh copy of the view on
-    /// right here. Blood wants the arguments to be ready before that.
+    /// Two functions that call each other are not inlined, not even `f`, so this hands the view on right here. Blood wants the arguments to be ready before that.
     fn call_itself(&mut self, args: List<'f>) {
         let (ir, ty) = (self.ir, self.module.func_type(self.func));
         let early = self.uses_memory && !ty.params.is_empty();
@@ -393,7 +398,7 @@ impl<'f> Emit<'_, 'f, '_> {
         }
         put!(self, "x");
         number(self.out, self.func as u64);
-        put!(self, if self.uses_memory { "(mut m[0..LEN], mut g" } else { "(mut w, mut g" });
+        put!(self, "(move pass(mut ", self.memory, "), mut g");
         if !early {
             return self.args(args);
         }

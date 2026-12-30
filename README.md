@@ -191,7 +191,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. `--strict` prevents this.
-- **Endless recursion**: Blood may compile a function that calls itself into a loop. Endless recursion then runs forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
+- **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
 
@@ -212,7 +212,7 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 ### Memory
 
-Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
+Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice, in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
 ### The reference in Rust
 

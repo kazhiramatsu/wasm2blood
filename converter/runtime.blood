@@ -7,12 +7,17 @@ const MEMORY: str = r##"// Linear memory. LEN covers every 32-bit address plus a
 // the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
 priv const LEN: u64 = 4311744512u64
 
-/// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
+/// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
   if w.len() != LEN { assert false }
   w
 }
+
+/// The same view, to be handed on. Functions that are not inlined take it with `move`: then its address and length are in two
+/// registers, while `mut` would pass the address of a copy on the stack.
+@inline(always)
+priv fn pass(mut w: [u8]) -> [u8] from { w } { w }
 
 // Every access first cuts the view at the dynamic address and then adds the constant offset. Code that reaches for
 // many fields of one struct or stack frame then keeps a single base pointer, instead of one pointer per offset.
@@ -127,14 +132,13 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
   old
 }
 
-// Like every function that is not inlined, these get a fresh copy of the caller's view: see `own`.
-@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(mut m[0..LEN], d, s, n) }
-@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(mut m[0..LEN], d, v, n) }
+@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(move m, d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(move m, d, v, n) }
 
 // Up to 16 bytes, and the odd end of more, are read before anything is written, so it does not matter how they overlap.
 // No access needs a check of its own once the first line has made sure that no address wraps around.
 @inline(never) @overflow(wrap)
-priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+priv fn copy_all(move w: [u8], d: i32, s: i32, n: i32) {
   let m: [u8] = own(mut w)
   let size: u32 = n.to_u32()
   let last: u64 = 4294967296u64 - size.to_u64()
@@ -191,7 +195,7 @@ priv fn copy16(mut m: [u8], d: i32, s: i32) {
   st64(mut m, d, 0u64, x)
   st64(mut m, d, 8u64, y)
 }
-priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {
+priv fn fill_all(move w: [u8], d: i32, v: i32, n: i32) {
   let m: [u8] = own(mut w)
   let a: u64 = d.to_u32().to_u64()
   std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
@@ -330,25 +334,27 @@ priv fn live_add(mut m: [u8], a: i32, t: i32) {
   st32(mut m, c, 0u64, ld32(m, c, 0u64) + t)
 }
 @inline(always) @overflow(wrap)
-priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
-  if n.to_u32() > 32000u32 { return heap_run(mut m[0..LEN], mut g, n) }
+priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if n.to_u32() > 32000u32 { return heap_run(move pass(mut m), mut g, n) }
   let t: i32 = (n + 23i32) & (-16i32)
   let a: i32 = g.bump
-  if (a + t).to_u32() > g.end.to_u32() { return heap_refill(mut m[0..LEN], mut g, t) }
+  if (a + t).to_u32() > g.end.to_u32() { return heap_refill(move pass(mut m), mut g, t) }
   g.bump = a + t
   live_add(mut m, a, t)
   st32(mut m, a, 0u64, t)
   a + 8i32
 }
 @inline(always) @overflow(wrap)
-priv fn heap_free(mut m: [u8], mut g: G, p: i32) {
+priv fn heap_free(move w: [u8], mut g: G, p: i32) {
+  let m: [u8] = own(mut w)
   if p == 0i32 { return }
   let h: i32 = ld32(m, p - 8i32, 0u64)
   st32(mut m, p - 8i32, 0u64, h | 2i32)
   let c: i32 = p & (-65536i32)
   let v: i32 = ld32(m, c, 0u64) - (h & (-16i32))
   st32(mut m, c, 0u64, v)
-  if v == 0i32 { chunk_release(mut m[0..LEN], mut g, c) }
+  if v == 0i32 { chunk_release(move pass(mut m), mut g, c) }
 }
 @inline(always) @overflow(wrap)
 priv fn chunk_index(a: i32) -> i32 { a >> 16i32 & 65535i32 }
@@ -360,7 +366,7 @@ priv fn chunks_free(mut m: [u8], mut g: G, i: i32, k: i32) {
   if i < g.low { g.low = i }
 }
 @inline(never) @overflow(wrap)
-priv fn chunk_release(mut w: [u8], mut g: G, c: i32) {
+priv fn chunk_release(move w: [u8], mut g: G, c: i32) {
   let m: [u8] = own(mut w)
   let h: i32 = ld32(m, c, 8u64)
   if (h & 1i32) != 0i32 { chunks_free(mut m, mut g, chunk_index(c), h >> 4i32); return }
@@ -459,16 +465,16 @@ priv fn swap_holes(mut g: G) {
 }
 // Larger blocks have a hole of their own. One of them would otherwise discard many small holes that it does not fit.
 @inline(never) @overflow(wrap)
-priv fn heap_refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+priv fn heap_refill(move w: [u8], mut g: G, t: i32) -> i32 {
   let m: [u8] = own(mut w)
-  if t <= 1024i32 { return refill(mut m[0..LEN], mut g, t) }
+  if t <= 1024i32 { return refill(move pass(mut m), mut g, t) }
   swap_holes(mut g)
-  let p: i32 = if (g.bump + t).to_u32() <= g.end.to_u32() { bump_take(mut m, mut g, t) } else { refill(mut m[0..LEN], mut g, t) }
+  let p: i32 = if (g.bump + t).to_u32() <= g.end.to_u32() { bump_take(mut m, mut g, t) } else { refill(move pass(mut m), mut g, t) }
   swap_holes(mut g)
   p
 }
 @inline(never) @overflow(wrap)
-priv fn refill(mut w: [u8], mut g: G, t: i32) -> i32 {
+priv fn refill(move w: [u8], mut g: G, t: i32) -> i32 {
   let m: [u8] = own(mut w)
   if g.end != 0i32 {
     let o: i32 = (g.end - 1i32) & (-65536i32)
@@ -508,7 +514,7 @@ priv fn run_header(mut m: [u8], p: i32, k: i32) {
   st32(mut m, p - 8i32, 0u64, (k << 4i32) | 1i32)
 }
 @inline(never) @overflow(wrap)
-priv fn heap_run(mut w: [u8], mut g: G, n: i32) -> i32 {
+priv fn heap_run(move w: [u8], mut g: G, n: i32) -> i32 {
   let m: [u8] = own(mut w)
   let k: i32 = run_chunks(n)
   let c: i32 = chunks_take(mut m, mut g, k)
@@ -531,18 +537,18 @@ priv fn run_resize(mut m: [u8], mut g: G, p: i32, old: i32, k: i32) -> bool {
   true
 }
 @overflow(wrap)
-priv fn heap_calloc(mut w: [u8], mut g: G, a: i32, b: i32) -> i32 {
+priv fn heap_calloc(move w: [u8], mut g: G, a: i32, b: i32) -> i32 {
   let m: [u8] = own(mut w)
   let n: u64 = a.to_u32().to_u64() * b.to_u32().to_u64()
   if n > 4294900000u64 { return 0i32 }
-  let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n.to_i32())
   if p != 0i32 && (n <= 32000u64 || g.clean == 0i32) { fill(mut m, p, 0i32, n.to_i32()) }
   p
 }
 @overflow(wrap)
-priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   let m: [u8] = own(mut w)
-  if p == 0i32 { return heap_malloc(mut m, mut g, n) }
+  if p == 0i32 { return heap_malloc(move pass(mut m), mut g, n) }
   let h: i32 = ld32(m, p - 8i32, 0u64)
   let cap: i32 = h - 8i32
   if (h & 1i32) != 0i32 {
@@ -555,10 +561,10 @@ priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
     let t: i32 = (n + 23i32) & (-16i32)
     if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; live_add(mut m, p - 8i32, t - h); st32(mut m, p - 8i32, 0u64, t); return p }
   }
-  let q: i32 = heap_malloc(mut m, mut g, n)
+  let q: i32 = heap_malloc(move pass(mut m), mut g, n)
   if q == 0i32 { return 0i32 }
   copy(mut m, q, p, cap)
-  heap_free(mut m, mut g, p)
+  heap_free(move pass(mut m), mut g, p)
   q
 }
 "##
@@ -589,7 +595,8 @@ priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
 }
 
 @inline(always) @overflow(wrap)
-priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
+priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
   if n < 0i32 { return 0i32 }
   let size: i32 = (n + 23i32) & (-16i32)
   if g.bump.to_u32().to_u64() + size.to_u32().to_u64() > g.end.to_u32().to_u64() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
@@ -600,19 +607,19 @@ priv fn heap_malloc(mut m: [u8], mut g: G, n: i32) -> i32 {
 }
 
 @overflow(wrap)
-priv fn heap_calloc(mut w: [u8], mut g: G, count: i32, size: i32) -> i32 {
+priv fn heap_calloc(move w: [u8], mut g: G, count: i32, size: i32) -> i32 {
   let m: [u8] = own(mut w)
   let n: u64 = count.to_u32().to_u64() * size.to_u32().to_u64()
   if n > 2147483647u64 { return 0i32 }
-  let p: i32 = heap_malloc(mut m, mut g, n.to_i32())
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n.to_i32())
   if p != 0i32 { fill(mut m, p, 0i32, n.to_i32()) }
   p
 }
 
 @overflow(wrap)
-priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   let m: [u8] = own(mut w)
-  if p == 0i32 { return heap_malloc(mut m, mut g, n) }
+  if p == 0i32 { return heap_malloc(move pass(mut m), mut g, n) }
   if n < 0i32 { return 0i32 }
   let old: i32 = ld32(m, p - 8i32, 0u64)
   if n <= old { return p }
@@ -623,7 +630,7 @@ priv fn heap_realloc(mut w: [u8], mut g: G, p: i32, n: i32) -> i32 {
     st32(mut m, p - 8i32, 0u64, n)
     return p
   }
-  let q: i32 = heap_malloc(mut m, mut g, n)
+  let q: i32 = heap_malloc(move pass(mut m), mut g, n)
   if q != 0i32 { copy(mut m, q, p, old) }
   q
 }
