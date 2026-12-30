@@ -1,0 +1,17 @@
+name: Trace the failing module
+on: [push]
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh fuzz --seed 222 --mode strict
+      - name: Generated source
+        if: always()
+        run: |
+          sed -n '170,305p' target/harness/spec/strict/new/m222/code_0.blood
+          grep -n -A3 'fn x5(' target/harness/spec/strict/new/m222/code_0.blood
