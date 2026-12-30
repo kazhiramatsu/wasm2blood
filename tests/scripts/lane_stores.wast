@@ -1,0 +1,32 @@
+;; A whole vector read immediately after several partial writes.
+(module
+  (memory 1)
+  (func (export "overlap") (param $p i32) (param $x v128) (result v128)
+    (v128.store (local.get $p) (v128.const i32x4 0 0 0 0))
+    (v128.store64_lane offset=7 1 (local.get $p) (local.get $x))
+    (v128.store32_lane offset=3 1 (local.get $p) (local.get $x))
+    (v128.store16_lane offset=7 0 (local.get $p) (local.get $x))
+    (v128.store8_lane offset=10 7 (local.get $p) (local.get $x))
+    (v128.load (local.get $p)))
+  (func (export "named address") (param $p i32) (result v128)
+    (local $x v128) (local $a i32)
+    (local.set $x (v128.const i32x4 17 18 19 20))
+    (v128.store32_lane 2 (i32.add (local.get $p) (i32.const 44)) (local.get $x))
+    (v128.store32_lane 0 (i32.add (local.get $p) (i32.const 40)) (local.get $x))
+    (v128.store32_lane 3 (i32.add (local.get $p) (i32.const 32)) (local.get $x))
+    (v128.load (local.tee $a (i32.add (local.get $p) (i32.const 32)))))
+  (func (export "different sources") (param $p i32) (param $x v128) (param $y v128) (result v128)
+    (v128.store32_lane offset=4 0 (local.get $p) (local.get $x))
+    (v128.store32_lane offset=8 1 (local.get $p) (local.get $y))
+    (v128.store32_lane offset=12 2 (local.get $p) (local.get $x))
+    (v128.load (local.get $p))))
+
+(assert_return
+  (invoke "overlap" (i32.const 7) (v128.const i8x16 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))
+  (v128.const i8x16 0 0 0 5 6 7 8 1 2 11 8 13 14 15 16 0))
+(assert_return (invoke "named address" (i32.const 4)) (v128.const i32x4 20 0 17 19))
+(assert_return (invoke "named address" (i32.const -32)) (v128.const i32x4 20 0 17 19))
+(assert_return
+  (invoke "different sources" (i32.const 100) (v128.const i32x4 1 2 3 4) (v128.const i32x4 5 6 7 8))
+  (v128.const i32x4 0 1 6 3))
+(assert_trap (invoke "named address" (i32.const 65489)) "out of bounds memory access")
