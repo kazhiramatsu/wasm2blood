@@ -206,6 +206,18 @@ test "different imports never share a host function" {
     }
 }
 
+test "the stub of an import says what the module calls it" {
+    provide { Machine } {
+        let t = tools()
+        let made = t.translate(t.assemble("${t.scratch("real_names")?}/m", r#"(module
+            (import "strings" "line 1\nfn f() {} \"\u{3042}" (global $s externref)) (import "Math" "a-b" (func $f)) (import "a" "b" (func $g))
+            (func (export "f") (result externref) (call $f) (call $g) (global.get $s)))"#)?, [])?
+        let stubs = made.file("imports.blood")
+        assert stubs.contains("// \"line 1\\nfn f() {} \\\"\\u{3042}\" of \"strings\"\n/// The value of the global variable at the start.\npriv fn import_strings_line_1_fn_f")
+        assert stubs.contains("// \"a-b\" of \"Math\"\npriv fn import_Math_a_b(") && !stubs.contains("\"a\"")
+    }
+}
+
 test "only what comes to WASI needs the service" {
     provide { Machine } {
         let t = tools()
