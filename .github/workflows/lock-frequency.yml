@@ -1,0 +1,12 @@
+name: Count where a single zstd worker takes the lock
+on: [push]
+permissions:
+  contents: read
+jobs:
+  frequency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh count-locks
