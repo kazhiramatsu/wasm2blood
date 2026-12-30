@@ -894,7 +894,12 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
             0x18 => w.delegate(m, r.u32()?, true)
             _ => {
                 if w.frames.len() == 1 { return true }
+                // A jump to a loop restarts it. A block with no jumps to its end
+                // cannot bring control back either. Blood still checks dead code
+                // after a break and can give a call the type of its argument.
+                let frame = w.frames[w.frames.len() - 1]
                 w.end(m, true)
+                if frame.kind == .Loop || frame.kind == .Block && frame.uses == 0 { continue }
             }
         }
         return false
