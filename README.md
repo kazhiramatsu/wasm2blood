@@ -365,6 +365,8 @@ The [official tests](https://github.com/WebAssembly/spec/tree/wg-3.0/test/core) 
 
 CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so, and those for SIMD with `--x64`. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
 
+Separately, [the twelve multithreaded scripts](https://github.com/WebAssembly/threads/tree/cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0/test/core/threads) run with [`--shared` and `--shared-with`](#threads). Each module becomes a separate Blood package. The [test harness](harness/blood/threads_tests.blood) starts and joins the workers, checks 11 return assertions and handles four expected failures to resolve an import in a thread's local registry. These checks are outside the count above.
+
 ### Known limits
 
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.

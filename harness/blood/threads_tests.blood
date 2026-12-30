@@ -1,0 +1,150 @@
+namespace harness
+
+// The pinned thread scripts use one named, shared memory, a fresh registry
+// on each thread, and calls without arguments. Keep the general spec runner
+// independent of these nested commands.
+@derive(std.Json)
+priv struct ThreadStep {
+    @std.Json(rename: "type")
+    kind: str
+    name: Option<str>
+    @std.Json(rename: "as")
+    known_as: Option<str>
+    shared_module: Option<str>
+    thread: Option<str>
+    filename: Option<str>
+    action: Option<Action>
+    expected: Vec<Constant> = []
+    text: str = ""
+    commands: Vec<ThreadStep> = []
+}
+
+@derive(std.Json)
+priv struct ThreadScript { commands: Vec<ThreadStep> }
+
+priv struct Workers {
+    packages: Vec<str> = []
+    builds: Vec<Program> = []
+    body: str = ""
+    checks: u64 = 0
+    links: u64 = 0
+    forks: u64 = 0
+}
+
+/// The registry belongs to the thread. Even a thread with access to $Mem
+/// cannot import its memory by name until it registers the module itself.
+priv fn Workers.commands(mut w: Workers, t: Tools, dir: str, steps: Vec<ThreadStep>, shared: bool) needs { std.sys.Fs } fails { Failure } {
+    let registered: Set<str> = Set.new()
+    let tasks: Map<str, u64> = Map.new()
+    let last: Option<str> = .None
+    let number = 0u64
+    let waits = 0u64
+    for s in steps {
+        match s.kind {
+            "register" => {
+                let .Some(name) = s.known_as else { fail Failure { message: "missing registry name" } }
+                assert shared && (s.name ?? last ?? "") == "Mem"
+                let _ = registered.insert(name.clone())
+            }
+            "module" | "assert_unlinkable" => {
+                let .Some(file) = s.filename else { fail Failure { message: "missing thread module" } }
+                let path = "$dir/$file"
+                let module = outline(read_bytes(path)?)?
+                let known = true
+                for imp in module.imports {
+                    assert imp.item == .Memory && imp.name == "shared"
+                    if !registered.contains(imp.module) { known = false }
+                }
+                if s.kind == "assert_unlinkable" {
+                    assert !known && s.text == "unknown import"
+                    w.links += 1
+                    continue
+                }
+                assert known
+                number = w.packages.len()
+                let package = "unit$number"
+                w.packages.push(package.clone())
+                let build = program(t.converter(), [path, "-o", "$dir/$package"])
+                if number == 0 {
+                    assert module.imports.is_empty() && s.name == .Some("Mem")
+                    w.builds.push(build.with(["--shared"]))
+                    w.body.push("  let i0 = unit0.new()\n  let memory = unit0.memory_handle(i0)\n  defer memory.release()\n")
+                } else {
+                    assert module.imports.len() == 1
+                    w.builds.push(build.with(["--shared-with", "unit0"]))
+                    w.body.push("  let i$number = $package.new_in(memory)\n")
+                }
+                w.body.push("  defer $package.close_instance(move i$number)\n")
+                last = s.name.clone()
+            }
+            "thread" => {
+                let .Some(name) = s.name else { fail Failure { message: "missing thread name" } }
+                let share = s.shared_module == .Some("Mem")
+                assert !share || shared
+                let k = w.forks
+                w.forks += 1
+                tasks.insert(name.clone(), k)
+                w.body.push("  let worker$k = fork { scope {\n")
+                w.commands(t, dir, s.commands, share)?
+                w.body.push("    ()\n  } }\n")
+            }
+            "wait" => {
+                let .Some(name) = s.thread else { fail Failure { message: "missing thread to wait for" } }
+                let .Some(k) = tasks.lookup(name) else { fail Failure { message: "unknown thread $name" } }
+                w.body.push("  std.tasks.Task.join_ok(move worker$k)\n")
+                waits += 1
+            }
+            "action" | "assert_return" => {
+                let .Some(a) = s.action else { fail Failure { message: "missing thread action" } }
+                assert a.args.is_empty() && a.kind == "invoke" && (a.module.is_none() || a.module == last)
+                let call = "unit$number.${a.field.replace("-", "_")}(mut i$number)"
+                if s.kind == "assert_return" { w.checks += 1 }
+                if s.expected.is_empty() { w.body.push("  $call\n"); continue }
+                assert s.expected.len() == 1 && s.expected[0].ty() == "i32"
+                let .Some(patterns) = s.expected[0].patterns() else { fail Failure { message: "unexpected thread result" } }
+                let allowed: Vec<str> = []
+                for p in patterns {
+                    assert p.mask.low == 0xffff_ffff
+                    allowed.push("got == ${p.want.low.to_i32()}i32")
+                }
+                w.body.push("  {\n    let got = $call\n    assert ${std.text.join(allowed, " || ")}\n  }\n")
+            }
+            _ => fail Failure { message: "unknown thread command ${s.kind}" }
+        }
+    }
+    assert waits == tasks.len()
+}
+
+priv fn Tools.run_threads(t: Tools, name: str) -> (u64, u64) needs { Machine } fails { Failure } {
+    let dir = t.scratch("threads_$name")?
+    let script = t.at(".tools/spec/$THREADS_TESTS/$THREAD_SCRIPTS/$name.wast")
+    run(t.wasm_tools(["json-from-wast", script, "-o", "$dir/actions.json", "--wasm-dir", dir.clone()])?)?
+    let text = read_text("$dir/actions.json")?
+    let parsed = std.json.decode<ThreadScript>(text) catch {
+        e => fail Failure { message: "$name: expected ${e.expected}, found ${e.found}" }
+    }
+    let w = Workers {}
+    w.commands(t, dir, parsed.commands, true)?
+    assert w.forks > 0
+    for done in t.batch(w.builds, LIMIT)? {
+        if !done.ok { fail Failure { message: "$name: ${done.err}" } }
+    }
+    let source = "namespace app\npub fn main() {\n  provide { std.tasks.PoolTasks } { scope {\n${w.body}  } }\n}\n"
+    let app = t.build_workspace(dir, w.packages, source)?
+    let done = t.batch([program(app, [])], LIMIT)?
+    if !done[0].ok { fail Failure { message: "$name: thread program failed or timed out. ${done[0].err}" } }
+    (w.checks, w.links)
+}
+
+test "all twelve multi-thread scripts of the threads proposal" {
+    provide { Machine } {
+        let t = tools()
+        let (checks, links) = (0u64, 0u64)
+        for name in ["simple", "wait_notify", "LB", "LB_atomic", "MP", "MP_atomic", "SB", "SB_atomic", "nested", "deeply_nested", "thread", "unlinkable"] {
+            let (returns, missing) = t.run_threads(name)?
+            checks += returns
+            links += missing
+        }
+        assert checks == 11 && links == 4
+    }
+}
