@@ -24,6 +24,7 @@ priv fn packages() -> Vec<Package> {
         Package { name: "errors", module: "errors", options: [] }
         Package { name: "tails", module: "tails", options: [] }
         Package { name: "wide", module: "wide", options: [] }
+        Package { name: "objects", module: "objects", options: [] }
         Package { name: "heap_stress", module: "heap_stress", options: [] }
         Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
     ]
@@ -48,11 +49,11 @@ struct Engine { name: str, program: Program }
 
 fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fails { Failure } {
     let all: Vec<Engine> = [Engine { name: "blood", program: t.bench("blood/app/bench") }]
-    let is_new = THROWING.to_vec().contains(workload) || TAILS.to_vec().contains(workload) || WIDE.to_vec().contains(workload)
+    let is_new = THROWING.to_vec().contains(workload) || TAILS.to_vec().contains(workload) || WIDE.to_vec().contains(workload) || OBJECTS.to_vec().contains(workload)
     if !is_new { for mode in go_modes() { all.push(Engine { name: mode.name.clone(), program: t.bench("${mode.name}/bench") }) } }
     if !is_new && t.wavm().is_some() { all.push(Engine { name: "wavm", program: t.bench("wavm-bench") }) }
     for name in RUNTIMES {
-        if name == "wasmer" && WIDE.to_vec().contains(workload) { continue }
+        if name == "wasmer" && (WIDE.to_vec().contains(workload) || OBJECTS.to_vec().contains(workload)) { continue }
         if t.runtime(name)?.is_some() { all.push(Engine { name: name.clone(), program: t.bench("$name-bench") }) }
     }
     // Of SQLite, only the module is at hand, not the source it was made from.
@@ -68,6 +69,7 @@ priv fn native_program(workload: str) -> str {
     if THROWING.to_vec().contains(workload) { return "errors" }
     if TAILS.to_vec().contains(workload) { return "tails" }
     if WIDE.to_vec().contains(workload) { return "wide" }
+    if OBJECTS.to_vec().contains(workload) { return "objects" }
     if workload == "json_small" { "json" } else { workload.clone() }
 }
 
@@ -142,7 +144,7 @@ priv fn bench_source(template: str) -> str {
                 out.push(block.replace("NAME", name).replace("RELEASE", release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" }))
             }
         } else if kind == "PROGRAMS" {
-            for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec()), ("tails", TAILS.to_vec()), ("wide", WIDE.to_vec())] {
+            for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec()), ("tails", TAILS.to_vec()), ("wide", WIDE.to_vec()), ("objects", OBJECTS.to_vec())] {
                 // Whatever the program throws, it catches.
                 let caught = if module == "errors" { " catch { _ => { assert false } }" } else { "" }
                 let runs = ""
@@ -205,9 +207,9 @@ priv fn Tools.build_runtime(t: Tools, name: str, dir: str) needs { Machine } fai
         "-Wl,-rpath,$dir/lib", "-o", "$bench"
     ]))?
     let modules = MODULES.to_vec()
-    for name in ["relaxed_ops", "errors", "tails", "wide"] { modules.push(name.clone()) }
+    for name in ["relaxed_ops", "errors", "tails", "wide", "objects"] { modules.push(name.clone()) }
     for module in modules {
-        if name == "wasmer" && module == "wide" { continue }
+        if name == "wasmer" && (module == "wide" || module == "objects") { continue }
         let (from, to) = (t.module(module), "$code/$module.bin")
         if name == "wasmer" {
             // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
@@ -236,7 +238,7 @@ fn Tools.build_native(t: Tools) needs { Machine } fails { Failure } {
     run(program("clang", ["-O3", "-ffp-contract=off", "-DNDEBUG", "-c", "$sources/simd.c", "-o", "$dir/simd.o"]))?
     run(program("clang++", ["-O3", "-DNDEBUG", "$dir/simd.o", "$sources/meshoptimizer/vertexcodec.cpp", "-o", "$dir/simd"]))?
     run(program("clang++", ["-O3", "-std=c++17", "$sources/errors.cpp", "-o", "$dir/errors"]))?
-    for name in ["tails", "wide"] { run(program("clang", ["-O3", "$sources/$name.c", "-o", "$dir/$name"]))? }
+    for name in ["tails", "wide", "objects"] { run(program("clang", ["-O3", "$sources/$name.c", "-o", "$dir/$name"]))? }
     let zstd = "${t.fetched("zstd")?}/lib"
     let files: Vec<str> = []
     for part in ["common", "compress", "decompress"] {
