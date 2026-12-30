@@ -3416,9 +3416,13 @@ priv fn shared_len(ram: SharedBytes) -> u64 { ram.pages.to_u32().to_u64() << 16u
 
 /// A borrowed slice could outlive the lock. Return a copy instead.
 pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
+  shared_read(i.g.shared, at, len)
+}
+
+priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
   let from = at.to_u32().to_u64()
   let to = from + len.to_u32().to_u64()
-  i.g.shared.state.with_mutex { mut ram =>
+  m.state.with_mutex { mut ram =>
     assert to <= shared_len(ram)
     ram.bytes[from..to].to_vec()
   }

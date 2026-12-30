@@ -331,6 +331,44 @@ layer Source(memory: streams.SharedMemory): streams.Wasi needs { std.tasks.Tasks
     }
 }
 
+test "a callback can replace the shared request while the host reads its private copy" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_callbacks")?
+        let wat = read_text(t.fixture("callbacks.wat"))?
+            .replace("(memory (export \"memory\") 1)", "(memory (export \"memory\") 1 2 shared)")
+            .replace(r"(local.set 1 (global.get $top))", r"(i32.store (i32.const 32) (local.get 0)) (local.set 1 (global.get $top))")
+        let _ = t.assemble("$dir/requests", wat)?
+        let source = r#"
+layer Respond(memory: requests.SharedMemory): requests.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    let other = requests.new_in(memory)
+    requests.write_bytes(mut other, 16, b"changed")
+    requests.close_instance(move other)
+    assert object == 1 && method == 2 && request == b"request"
+    request.to_vec()
+  }
+}
+"#
+        let body = r#"
+  let i = requests.new()
+  let memory = requests.memory_handle(i)
+  provide { requests.Callbacks.Nothing } { assert requests.ask(mut i, 1, 2) == 0 }
+  provide { Respond(memory) } {
+    assert requests.ask(mut i, 1, 2) == (1024i64 << 32 | 7i64)
+    assert requests.read_bytes(i, 16, 7) == b"changed"
+    assert requests.read_bytes(i, 32, 1) == [7u8]
+    assert requests.read_bytes(i, 1024, 7) == b"request"
+    assert requests.used(mut i) == 7
+  }
+  memory.release()
+  requests.close_instance(move i)
+"#
+        let lib = Library { module: "requests", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
