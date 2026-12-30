@@ -314,7 +314,7 @@ priv fn Call.printing(c: Call, id: u64, code: str) -> str {
 }
 
 /// Reads the steps of one test, for whose modules there are `jobs`.
-priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Finished], current: Set<str>) needs { std.sys.Fs } fails { Failure } {
+priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Finished]) needs { std.sys.Fs } fails { Failure } {
     let o = Outcome.new()
     let modules: Vec<Loaded> = []
     let (named, registered): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
@@ -369,8 +369,6 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
         }
         if kind == "assert_invalid" || kind == "assert_malformed" {
             if !mine { o.skip("text format") }
-            // The converter takes modules by the current rules, which allow more than those of version 2.0.
-            else if current.contains(jobs[job - 1].wasm) { o.skip("valid since WebAssembly 3.0") }
             else {
                 // Its check of what it does not support is not complete.
                 let missing: Vec<str> = []
@@ -385,7 +383,8 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             if target is .Some(t) { registered.insert(step.known_as ?? "", t) }
             continue
         }
-        if kind == "assert_unlinkable" {
+        // The last two make several instances of one module, to link them.
+        if kind == "assert_unlinkable" || kind == "module_definition" || kind == "module_instance" {
             o.skip(LINKED)
             continue
         }
@@ -834,7 +833,7 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
     let work = t.programs("spec/${mode.name}")
     remove(work)?
     make_dir("$work/new")?
-    let (jobs, commands, checks, doubtful): (Vec<Job>, Vec<Program>, Vec<Program>, Vec<str>) = ([], [], [], [])
+    let (jobs, commands): (Vec<Job>, Vec<Program>) = ([], [])
     for at in 0..tests.len() {
         for n in 0..tests[at].steps.len() {
             let step = tests[at].steps[n].clone()
@@ -844,16 +843,9 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
             commands.push(program(t.converter(), [
                 wasm.clone(), "-o", package.clone(), "--keep-malloc", "--allow-unsupported", "-j", "1"
             ]).with(mode.arguments))
-            if step.kind == "assert_invalid" || step.kind == "assert_malformed" {
-                checks.push(t.wasm_tools(["validate", "--features", "wasm3", wasm.clone()])?)
-                doubtful.push(wasm.clone())
-            }
             jobs.push(Job { file: at, step: n, wasm, package })
         }
     }
-    let current: Set<str> = Set.new()
-    let valid = t.batch(checks, 0)?
-    for n in 0..valid.len() { if valid[n].ok { let _ = current.insert(doubtful[n].clone()) } }
     let made = t.batch(commands, LIMIT)?
 
     let s = Suite { units: [], outcomes: [] }
@@ -861,7 +853,7 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
     for at in 0..tests.len() {
         let end = start
         while end < jobs.len() && jobs[end].file == at { end += 1 }
-        s.read(at, tests[at], jobs.view_of()[start..end], made.view_of()[start..end], current)?
+        s.read(at, tests[at], jobs.view_of()[start..end], made.view_of()[start..end])?
         start = end
     }
     let groups = t.build_units(mut s, work)?
