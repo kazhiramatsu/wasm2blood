@@ -1,11 +1,5 @@
-name: Mutants
-
-# Do fuzzing and our own tests find mistakes? Puts known ones into the converter, one at a time.
-on:
-  push:
-    paths: ["tests/mutants/**", "harness/blood/fuzz.blood", "harness/blood/random.blood", "harness/blood/random_objects.blood", "tests/scripts/**", ".github/workflows/mutants.yml"]
-  workflow_dispatch:
-
+name: Check all known mistakes
+on: [push]
 permissions:
   contents: read
 
