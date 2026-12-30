@@ -1,0 +1,29 @@
+name: Isolate and print the seed 100 program on x64
+on: [push]
+permissions:
+  contents: read
+jobs:
+  state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh inspect-100
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: state-input-x64
+          path: |
+            target/harness/defect.*
+            target/harness/spec/*/g0/m0/*.blood
+            target/harness/spec/state_machines/g0/app/main.blood
+            target/harness/m156/*/*.blood
+          retention-days: 3
+      - name: Emit with the previous converter
+        run: |
+          git restore --source=HEAD~3 -- converter/emit.blood converter/output.blood
+          ./harness.sh inspect-100 --again --previous
+          diff -rq target/harness/m156/flat target/harness/m156/previous
