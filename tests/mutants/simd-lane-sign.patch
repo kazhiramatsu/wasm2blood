@@ -1,0 +1,11 @@
+--- a/runtime/simd.blood
++++ b/runtime/simd.blood
+@@ -344,7 +344,7 @@
+ @inline(always) priv fn i64x2_splat(x: i64) -> simd<u8, 16> { of_u64(std.simd.u64x2.splat(x.to_u64())) }
+ @inline(always) priv fn f32x4_splat(x: f32) -> simd<u8, 16> { of_f32(std.simd.f32x4.splat(x)) }
+ @inline(always) priv fn f64x2_splat(x: f64) -> simd<u8, 16> { of_f64(std.simd.f64x2.splat(x)) }
+-@inline(always) priv fn i8x16_extract_lane_s(a: simd<u8, 16>, i: u64) -> i32 { std.simd.i8x16.lane(i8s(a), i).to_i32() }
++@inline(always) priv fn i8x16_extract_lane_s(a: simd<u8, 16>, i: u64) -> i32 { std.simd.u8x16.lane(a, i).to_i32() }
+ @inline(always) priv fn i8x16_extract_lane_u(a: simd<u8, 16>, i: u64) -> i32 { std.simd.u8x16.lane(a, i).to_i32() }
+ @inline(always) priv fn i16x8_extract_lane_s(a: simd<u8, 16>, i: u64) -> i32 { std.simd.i16x8.lane(i16s(a), i).to_i32() }
+ @inline(always) priv fn i16x8_extract_lane_u(a: simd<u8, 16>, i: u64) -> i32 { std.simd.i16x8.lane(i16s(a), i).to_i32() & 65535i32 }

@@ -95,6 +95,10 @@ pub struct Validator {
     sites: Vec<u32> = []
     /// For each function, the last body in which a call of it was seen, plus one.
     priv seen: Vec<u32> = []
+    /// Whether any body so far has instructions for vectors.
+    vectors: bool = false
+    /// The lanes of every shuffle so far, with repetitions.
+    shuffles: Vec<Bits> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
     priv scanning: bool = false
 }
@@ -123,7 +127,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
         let count = r.u32()?.to_u64()
         let ty = r.value_type(m.types.len())?
         if v.locals.len() + count > MAX_LOCALS { fail Fault.Locals }
-        if !ty.is_number() { v.scanning = false }
+        if !ty.is_known() { v.scanning = false }
         for _ in 0..count { v.locals.push(ty) }
     }
     v.blocks.push(Block { op: FUNCTION, dead: false, params: NOTHING, results: t.results_span(), base: 0 })
@@ -345,7 +349,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0x1c => {
             if r.u32()? != 1 { fail Fault.Type }
             let ty = r.value_type(m.types.len())?
-            if !ty.is_number() { v.scanning = false }
+            if !ty.is_known() { v.scanning = false }
             v.pop(.I32)?
             v.pop(ty)?
             v.pop(ty)?
@@ -427,8 +431,9 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             v.stack.push(.FuncRef)
         }
         0xfc => return v.prefixed(m, mut r)?
+        0xfd => return v.vector(m, mut r)?
         // The other proposals. A function that uses one is replaced or refused, never translated.
-        0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x12 | 0x13 | 0x14 | 0x15 | 0x18 | 0x19 | 0x1f | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfd | 0xfe => return false
+        0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x12 | 0x13 | 0x14 | 0x15 | 0x18 | 0x19 | 0x1f | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfe => return false
         _ => fail Fault.Opcode
     }
     true
@@ -526,6 +531,30 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         }
         _ => fail Fault.Opcode
     }
+    true
+}
+
+/// Instructions for vectors. Those of relaxed SIMD are not supported.
+fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) -> bool fails { Fault } {
+    let op = r.u32()?
+    if op > LAST_RELAXED { fail Fault.Opcode }
+    if op > 255 { return false }
+    let s = SHAPES[op]
+    if s.form == .Unknown { fail Fault.Opcode }
+    v.vectors = true
+    if s.form is .Load | .Store | .LoadLane | .StoreLane { v.memory_argument(m, mut r, s.align)? }
+    if s.form is .Lane | .LoadLane | .StoreLane && r.byte()? >= s.lanes { fail Fault.Lane }
+    if s.form == .Const { let _ = r.bits()? }
+    if s.form == .Shuffle {
+        let lanes = r.bits()?
+        if (lanes.low | lanes.high) & 0xe0e0_e0e0_e0e0_e0e0 != 0 { fail Fault.Lane }
+        // Most code repeats a few of them over and over.
+        if !v.shuffles.contains(lanes) { v.shuffles.push(lanes) }
+    }
+    if s.count > 2 { v.pop(s.c)? }
+    if s.count > 1 { v.pop(s.b)? }
+    if s.count > 0 { v.pop(s.a)? }
+    if !(s.form is .Store | .StoreLane) { v.stack.push(s.out) }
     true
 }
 

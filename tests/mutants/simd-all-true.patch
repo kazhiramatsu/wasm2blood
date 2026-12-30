@@ -1,0 +1,11 @@
+--- a/runtime/simd.blood
++++ b/runtime/simd.blood
+@@ -328,7 +328,7 @@
+ @inline(always) priv fn f64x2_ge(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { mask64(f64s(a) >= f64s(b)) }
+ 
+ // From all lanes to one number.
+-@inline(always) priv fn i8x16_all_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx16.all(a != std.simd.u8x16.splat(0u8)) { 1i32 } else { 0i32 } }
++@inline(always) priv fn i8x16_all_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx16.all(a > std.simd.u8x16.splat(1u8)) { 1i32 } else { 0i32 } }
+ @inline(always) priv fn i16x8_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(i16x8_ne(a, v128_const(0u64, 0u64)))) == 4294967295u32 { 1i32 } else { 0i32 } }
+ @inline(always) priv fn i64x2_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(i64x2_ne(a, v128_const(0u64, 0u64)))) == 4294967295u32 { 1i32 } else { 0i32 } }
+ @inline(always) priv fn i32x4_all_true(a: simd<u8, 16>) -> i32 { if std.simd.u32x4.reduce_min(u32s(a)) != 0u32 { 1i32 } else { 0i32 } }

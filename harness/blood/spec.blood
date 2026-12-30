@@ -5,7 +5,7 @@ namespace harness
 
 /// Differences that the normal mode accepts to be faster.
 const UNCHECKED: str = "by design: access beyond the memory's size, but within 4 GiB"
-const SIGNALING: str = "by design: a NaN that stays signaling"
+const SIGNALING: str = "by design: a NaN with other bits"
 /// Blood may turn a function that calls itself into a loop. How deep calls may nest is up to each implementation.
 const LOOPED: str = "by design: recursion that needs no stack"
 const LINKED: str = "several modules linked together"
@@ -24,7 +24,7 @@ const MEMORY_HASH: str = "$$memory"
 
 enum Expect {
     /// A result under a mask.
-    Bits { mask: u64, want: u64 }
+    Bits(Pattern)
     /// To come back without a result.
     Nothing
     Trap
@@ -35,8 +35,8 @@ enum Expect {
     Anything
 }
 
-/// `code` is a call. `answers` tells whether that is a number to print.
-struct Call { line: u64, code: str, answers: bool, expect: Expect }
+/// `code` is a call, and `out` the function that prints its result, if it has one.
+struct Call { line: u64, code: str, out: str, expect: Expect }
 
 /// One module with the commands that use it. Nothing is shared between modules, so each gets its own process.
 struct Unit {
@@ -143,36 +143,23 @@ struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome> }
 
 /// How a constant is written in Blood, after a comma.
 priv fn argument(c: Constant) -> Option<str> {
-    let .Some(value) = c.value else { return .None }
-    let text = value.as_str()?
-    if c.kind == "i32" { return .Some(", ${bits(text)? & 0xffff_ffff}u32.to_i32()") }
-    if c.kind == "i64" { return .Some(", ${bits(text)?}u64.to_i64()") }
-    if c.kind == "f32" { return .Some(", std.f32.from_bits(${bits(text)?}u32)") }
-    if c.kind == "f64" { return .Some(", std.f64.from_bits(${bits(text)?}u64)") }
-    .None
-}
-
-/// The bits of a number, which may be negative.
-priv fn bits(text: str) -> Option<u64> {
-    if text.starts_with("-") { .Some((std.num.parse_i64(text) catch { _ => return .None }).to_u64()) } else { .Some(std.num.parse_u64(text) catch { _ => return .None }) }
+    let Bits { low, high } = c.pattern()?.want
+    match c.kind {
+        "i32" => .Some(", ${low}u32.to_i32()")
+        "i64" => .Some(", ${low}u64.to_i64()")
+        "f32" => .Some(", std.f32.from_bits(${low}u32)")
+        "f64" => .Some(", std.f64.from_bits(${low}u64)")
+        _ => .Some(", v128(${low}u64, ${high}u64)")
+    }
 }
 
 /// What a call has to give, or nothing if that cannot be compared.
 priv fn wanted(result: u8, expected: Vec<Constant>) -> Option<Expect> {
     if result == 0 { return if expected.is_empty() { .Some(.Nothing) } else { .None } }
     if expected.len() != 1 { return .None }
-    let c = expected[0].clone()
-    let kind = match result { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", _ => return .None }
-    if c.kind != kind { return .None }
-    let text = c.value?.as_str()?
-    if text == "nan:canonical" {
-        return .Some(if result == F32 { .Bits { mask: 0x7fff_ffff, want: 0x7fc0_0000 } } else { .Bits { mask: std.u64.MAX >> 1, want: 0x7ff8u64 << 48 } })
-    }
-    if text == "nan:arithmetic" {
-        return .Some(if result == F32 { .Bits { mask: 0x7fc0_0000, want: 0x7fc0_0000 } } else { .Bits { mask: 0x7ff8u64 << 48, want: 0x7ff8u64 << 48 } })
-    }
-    let want = bits(text)?
-    .Some(.Bits { mask: std.u64.MAX, want: if result == I32 { want & 0xffff_ffff } else { want } })
+    let kind = match result { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", V128 => "v128", _ => return .None }
+    if expected[0].kind != kind { return .None }
+    .Some(.Bits(expected[0].pattern()?))
 }
 
 /// Reads the steps of one test, for whose modules there are `jobs`.
@@ -254,7 +241,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
         }
         if action.field == MEMORY_HASH {
             if wanted(I64, step.expected) is .Some(expect) {
-                s.units[unit].calls.push(Call { line: step.line, code: "fnv(PACKAGE.bytes(i, 0i32, PACKAGE.memory_pages(i) << 16i32))", answers: true, expect })
+                s.units[unit].calls.push(Call { line: step.line, code: "fnv(PACKAGE.bytes(i, 0i32, PACKAGE.memory_pages(i) << 16i32))", out: "out", expect })
             }
             continue
         }
@@ -280,7 +267,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                         let bits = match result {
                             I32 => ".to_u32().to_u64()", I64 => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => ""
                         }
-                        s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)$bits", answers: result != 0, expect })
+                        s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)$bits", out: if result == V128 { "wide" } else if result != 0 { "out" } else { "" }, expect })
                     }
                     _ => o.skip("reference types")
                 }
@@ -313,7 +300,7 @@ priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fai
                 code.push("priv fn run_${n}_$at(mut i: $package.Instance, skip: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {\n")
             }
             let text = call.code.replace("PACKAGE", package)
-            let body = if call.answers { "out(${at + 1}u64, $text)?" } else { "$text; out(${at + 1}u64, 0u64)?" }
+            let body = if !call.out.is_empty() { "${call.out}(${at + 1}u64, $text)?" } else { "$text; out(${at + 1}u64, 0u64)?" }
             code.push("  if wanted(skip, ${at}u64) { $body }\n")
             if at % CHUNK == CHUNK - 1 || at == unit.calls.len() - 1 { code.push("}\n") }
         }
@@ -324,6 +311,15 @@ priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fai
     let main = r#"namespace app
 
 priv fn out(id: u64, bits: u64) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${id} ${bits}\n")? }
+priv fn wide(id: u64, v: simd<u8, 16>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let a: [u8; 16] = std.simd.u8x16.to_array(v)
+  std.sys.Stdio.write_out("${id} ${std.bytes.load_u64_le(a, 0u64)} ${std.bytes.load_u64_le(a, 8u64)}\n")?
+}
+priv fn v128(low: u64, high: u64) -> simd<u8, 16> {
+  let a: [u8; 16] = [0u8; 16]
+  std.simd.u64x2.store(std.simd.u64x2.from_array([low, high]), mut a, 0u64)
+  std.simd.u8x16.from_array(a)
+}
 @overflow(wrap)
 priv fn fnv(bytes: [u8]) -> u64 {
   let h: u64 = 14695981039346656037u64
@@ -398,7 +394,7 @@ priv fn Tools.build_units(t: Tools, mut s: Suite, work: str) -> Vec<Group> needs
 
 // ---- running ----
 
-enum Answer { Bits(u64), Stopped(str), Missing }
+enum Answer { Bits(Bits), Stopped(str), Missing }
 
 /// A unit's program and which commands to leave out, until all others have answered.
 struct Run {
@@ -448,7 +444,9 @@ priv fn Run.take(mut r: Run, done: Finished) fails { Failure } {
         let .Some((id, value)) = cut(line, " ") else { continue }
         let n = whole(id)?
         created = true
-        if n > 0 { r.answers[n - 1] = .Bits(whole(value)?) }
+        if n == 0 { continue }
+        let (low, high) = cut(value, " ") ?? (value, "0")
+        r.answers[n - 1] = .Bits(Bits { low: whole(low)?, high: whole(high)? })
     }
     if !created {
         r.refused = .Some(stopped ?? "no output")
@@ -473,6 +471,22 @@ priv fn Run.take(mut r: Run, done: Finished) fails { Failure } {
 priv fn only_signaling(got: u64, want: u64) -> bool {
     want & 0x7f80_0000 == 0x7f80_0000 && got ^ want == 1u64 << 22 || want & (0x7ffu64 << 52) == 0x7ffu64 << 52 && got ^ want == 1u64 << 51
 }
+
+/// Whether the lanes of a vector are the same but for the bits of a NaN.
+priv fn only_nans(got: Bits, want: Bits) -> bool {
+    for (g, w) in [(got.low, want.low), (got.high, want.high)] {
+        if g == w || is_nan64(g) && is_nan64(w) { continue }
+        for at in [0u32, 32u32] {
+            let (a, b) = (g >> at & 0xffff_ffff, w >> at & 0xffff_ffff)
+            if a != b && !(is_nan32(a) && is_nan32(b)) { return false }
+        }
+    }
+    true
+}
+
+priv fn is_nan32(bits: u64) -> bool { bits & 0x7fff_ffff > 0x7f80_0000 }
+
+priv fn is_nan64(bits: u64) -> bool { bits & 0x7fff_ffff_ffff_ffff > 0x7ff0_0000_0000_0000 }
 
 /// Runs every unit's commands and compares.
 priv fn Tools.run_units(t: Tools, mut s: Suite, groups: Vec<Group>, strict: bool) needs { Machine } fails { Failure } {
@@ -528,8 +542,10 @@ priv fn Tools.run_units(t: Tools, mut s: Suite, groups: Vec<Group>, strict: bool
     }
 }
 
+priv fn Bits.shown(b: Bits, call: Call) -> str { if call.out == "wide" { "${b.low},${b.high}" } else { "${b.low}" } }
+
 priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, strict: bool) {
-    let (got, why): (Option<u64>, str) = match answer { .Bits(b) => (.Some(b), ""), .Stopped(why) => (.None, why.clone()), .Missing => (.None, "crash: did not run") }
+    let (got, why): (Option<Bits>, str) = match answer { .Bits(b) => (.Some(b), ""), .Stopped(why) => (.None, why.clone()), .Missing => (.None, "crash: did not run") }
     let trapped = got.is_none() && !why.starts_with("crash")
     let ok = match call.expect {
         // Not an assertion, but it must not stop the program.
@@ -538,9 +554,11 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             false
         }
         .Nothing => got.is_some()
-        .Bits { mask, want } => {
-            let value = (got ?? 0) & mask
-            if !strict && got.is_some() && only_signaling(value, want) {
+        .Bits(p) => {
+            let all = got ?? Bits { low: 0 }
+            let (value, want) = (Bits { low: all.low & p.mask.low, high: all.high & p.mask.high }, p.want)
+            let nan = if call.out == "wide" { value != want && only_nans(all, want) } else { only_signaling(value.low, want.low) }
+            if !strict && got.is_some() && nan {
                 o.skip(SIGNALING)
                 return
             }
@@ -564,8 +582,8 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             true
         }
     }
-    let want = match call.expect { .Bits { want, .. } => "$want", .Nothing | .Anything => "no trap", _ => "a trap" }
-    let shown = if got is .Some(b) { "$b" } else { why }
+    let want = match call.expect { .Bits(p) => p.want.shown(call), .Nothing | .Anything => "no trap", _ => "a trap" }
+    let shown = if got is .Some(b) { b.shown(call) } else { why }
     o.check(ok, "line ${call.line}: ${call.code.replace("PACKAGE.", "")} gave $shown, expected $want (${unit.package})")
 }
 

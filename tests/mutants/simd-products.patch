@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -880,7 +880,7 @@
+     if !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
+     let summands: Vec<NodeId> = []
+     summands_of(ir, n, VECTOR | op, mut summands)
+-    if summands.len() > MAX_SUMMANDS { return false }
++    // More than MAX_SUMMANDS.
+     // The products of a type follow its addition: low and high with signs, low and high without.
+     let first = (VECTOR | op) + 14
+     let rest: Vec<NodeId> = []

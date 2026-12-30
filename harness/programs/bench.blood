@@ -133,6 +133,43 @@ priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 // END
 
+/// One of the programs in simd.c.
+priv fn run_simd(name: str, reps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let i: simd.Instance = simd.new()
+  simd.prepare(mut i)
+  let best: u64 = 99999999999u64
+  for _r in 0u64..reps {
+    let t: u64 = std.perf.now_ns()
+    // SIMD
+    let d: u64 = std.perf.now_ns() - t
+    if d < best { best = d }
+  }
+  let p: i32 = simd.output(mut i)
+  report(best, fnv(simd.bytes(i, p, 262144i32)), simd.memory_pages(i))?
+}
+
+/// The loops in simd_ops.c, each with its time and what it left.
+priv fn run_loop(mut i: simd_ops.Instance, name: str, rounds: i32) {
+  // LOOPS
+}
+
+priv fn run_loops(reps: u64) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+  let i: simd_ops.Instance = simd_ops.new()
+  let p: i32 = simd_ops.output(mut i)
+  let all: Vec<str> = std.os.args()
+  for n in 2u64..all.len() {
+    run_loop(mut i, all[n], 0i32)
+    let best: u64 = 99999999999u64
+    for _r in 0u64..reps {
+      let t: u64 = std.perf.now_ns()
+      run_loop(mut i, all[n], 1000i32)
+      let d: u64 = std.perf.now_ns() - t
+      if d < best { best = d }
+    }
+    std.sys.Stdio.write_out("${all[n]} $best ${fnv(simd_ops.bytes(i, p, 8192i32))}\n")?
+  }
+}
+
 /// Creates instances and keeps them all alive.
 priv fn run_instances(count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
   let all: Vec<zstd.Instance> = []
@@ -160,4 +197,6 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   if name == "pinned.own" { run_heap_own("pinned")? }
   if name == "sizes.own" { run_heap_own("sizes")? }
   if name == "instances" { run_instances(reps)? }
+  // PROGRAMS
+  if name == "loops" { run_loops(reps)? }
 }

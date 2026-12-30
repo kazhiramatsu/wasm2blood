@@ -1,0 +1,194 @@
+namespace wasm2blood
+
+// Vectors that are better off as two numbers.
+//
+// The processors have no instruction that multiplies lanes of 64 bits, so every `i64x2.mul` takes its operands to general registers
+// and its result back. That is most of the time where one product leads to the next, as in hashes and random numbers. The locals
+// on such a way are written as two of type i64, `l5` and `h5`, as long as everything that is assigned to them can be computed for
+// each half alone.
+
+const V128_NOT: u32 = 77
+const V128_AND: u32 = 78
+const V128_ANDNOT: u32 = 79
+const I64X2_SPLAT: u32 = 18
+const I64X2_SHR_S: u32 = 204
+const I64X2_SHR_U: u32 = 205
+const I64X2_SUB: u32 = 209
+const I64X2_MUL: u32 = 213
+
+/// `value` is assigned to `local`.
+@derive(Copy)
+priv struct Assignment { local: u32, value: NodeId }
+
+/// Which locals to write as two numbers.
+fn halved_locals(ir: Arena, body: ListId, locals: Vec<Ty>, params: u32) -> Vec<bool> {
+    let assignments: Vec<Assignment> = []
+    // Those that can be, as far as the assignments go.
+    let fit: Vec<bool> = []
+    for i in 0..locals.len() { fit.push(i >= params.to_u64() && locals[i] == .V128) }
+    let pending: Vec<ListId> = [body]
+    while (try pending.pop()) is .Ok(list) {
+        for i in 0..ir.count(list) {
+            let n = ir.get(ir.item(list, i))
+            match n.kind {
+                SET_LOCAL => {
+                    if fit[n.a] {
+                        let value = node_id(n.b)
+                        assignments.push(Assignment { local: n.a, value })
+                        fit[n.a] = has_halves(ir, value)
+                    }
+                }
+                IF => {
+                    pending.push(list_id(n.b))
+                    pending.push(list_id(n.c))
+                }
+                BLOCK | LOOP | BR_TABLE => pending.push(list_id(n.b))
+                SEQ => pending.push(list_id(n.a))
+                _ => ()
+            }
+        }
+    }
+    let chosen: Vec<bool> = []
+    for _ in 0..locals.len() { chosen.push(false) }
+    let more = true
+    while more {
+        more = false
+        for a in assignments {
+            if fit[a.local] && !chosen[a.local] && comes_from(ir, a.value, fit, chosen, false) {
+                chosen[a.local] = true
+                more = true
+            }
+        }
+    }
+    chosen
+}
+
+/// Whether each half of a vector can be computed alone, and with what may be written twice.
+priv fn has_halves(ir: Arena, id: NodeId) -> bool {
+    let n = ir.get(id)
+    if n.kind == LOCAL { return true }
+    if n.kind < VECTOR { return false }
+    match n.kind & 255 {
+        V128_CONST => true
+        V128_LOAD => n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
+        I64X2_SPLAT => is_simple(ir, node_id(n.a))
+        V128_NOT => has_halves(ir, node_id(n.a))
+        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a)) && has_halves(ir, node_id(n.b))
+        SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => ir.get(node_id(n.b)).kind == I32 && has_halves(ir, node_id(n.a))
+        _ => false
+    }
+}
+
+/// A short calculation with locals and constants.
+priv fn is_simple(ir: Arena, id: NodeId) -> bool { length(ir, id) < 8 }
+
+/// How many nodes it has, or 8 if it is anything else.
+priv fn length(ir: Arena, id: NodeId) -> u32 {
+    let n = ir.get(id)
+    if n.kind == LOCAL || n.kind == I32 || n.kind == I64 { return 1 }
+    // add, sub, mul, and, or, xor and shifts of type i32
+    if n.kind >= 0x6a && n.kind <= 0x6c || n.kind >= 0x71 && n.kind <= 0x76 {
+        let size = 1 + length(ir, node_id(n.a))
+        return if size < 8 { size + length(ir, node_id(n.b)) } else { 8 }
+    }
+    8
+}
+
+/// Whether a value depends on a local that was chosen, or on one that fits and is multiplied on the way.
+priv fn comes_from(ir: Arena, id: NodeId, fit: Vec<bool>, chosen: Vec<bool>, multiplied: bool) -> bool {
+    let n = ir.get(id)
+    if n.kind == LOCAL { return chosen[n.a] || multiplied && fit[n.a] }
+    if n.kind < VECTOR { return false }
+    match n.kind & 255 {
+        V128_NOT | SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => comes_from(ir, node_id(n.a), fit, chosen, multiplied)
+        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => {
+            let now = multiplied || n.kind & 255 == I64X2_MUL
+            comes_from(ir, node_id(n.a), fit, chosen, now) || comes_from(ir, node_id(n.b), fit, chosen, now)
+        }
+        _ => false
+    }
+}
+
+/// Writes `l5 = ...` and `h5 = ...`.
+fn Emit.set_halves(mut e: Emit, ir: Arena, local: u32, value: NodeId) {
+    e.put("l")
+    e.number(local)
+    e.put(" = ")
+    e.half(ir, value, 0)
+    e.line()
+    e.put("h")
+    e.number(local)
+    e.put(" = ")
+    e.half(ir, value, 1)
+}
+
+/// Writes a `v128.store` of such a local as two stores, if `n` is one. In strict mode, nothing may be stored if there is no room
+/// for all of it.
+fn Emit.store_halves(mut e: Emit, ir: Arena, n: Node) -> bool {
+    if e.strict || n.kind != (VECTOR | V128_STORE) || n.a >= 0xffff_fff8 || !is_simple(ir, node_id(n.b)) { return false }
+    let value = ir.get(node_id(n.c))
+    if value.kind != LOCAL || !e.halves[value.a] { return false }
+    for high in 0u32..2 {
+        if high == 1 { e.line() }
+        e.put("st64(mut m, ")
+        e.address(ir, node_id(n.b), n.a + 8 * high)
+        e.put(if high == 0 { ", l" } else { ", h" })
+        e.number(value.a)
+        e.put(")")
+    }
+    true
+}
+
+/// The names of both halves of a local, with a comma between them.
+fn Emit.both_halves(mut e: Emit, local: u32) {
+    e.put("l")
+    e.number(local)
+    e.put(", h")
+    e.number(local)
+}
+
+/// Writes the lower half of a vector, or the higher one for `high` = 1, as a number of type i64.
+priv fn Emit.half(mut e: Emit, ir: Arena, id: NodeId, high: u32) {
+    let n = ir.get(id)
+    if n.kind == LOCAL {
+        if e.halves[n.a] {
+            e.put(if high == 0 { "l" } else { "h" })
+            e.number(n.a)
+        } else {
+            e.put("i64x2_extract_lane(v")
+            e.number(n.a)
+            e.put(if high == 0 { ", 0)" } else { ", 1)" })
+        }
+        return
+    }
+    let op = n.kind & 255
+    match op {
+        V128_CONST => e.long(quarters(ir, list_id(n.a), 2 * high))
+        V128_LOAD => {
+            e.put(if e.strict { "ld64_in(m, " } else { "ld64(m, " })
+            e.address(ir, node_id(n.b), n.a + 8 * high)
+            e.put(if e.strict { ", g.pages)" } else { ")" })
+        }
+        I64X2_SPLAT => e.value(ir, node_id(n.a))
+        V128_NOT => {
+            e.put("(~")
+            e.half(ir, node_id(n.a), high)
+            e.put(")")
+        }
+        SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => {
+            let by = ir.get(node_id(n.b)).a & 63
+            e.put("(")
+            e.half(ir, node_id(n.a), high)
+            e.put(match op { SHL_I64X2 => " << ", I64X2_SHR_S => " >> ", _ => ".to_u64() >> " })
+            e.number(by)
+            e.put(if op == I64X2_SHR_U { "u64).to_i64()" } else { "i64)" })
+        }
+        _ => {
+            e.put("(")
+            e.half(ir, node_id(n.a), high)
+            e.put(match op { V128_AND => " & ", V128_ANDNOT => " & ~", V128_OR => " | ", V128_XOR => " ^ ", ADD_I64X2 => " + ", I64X2_SUB => " - ", _ => " * " })
+            e.half(ir, node_id(n.b), high)
+            e.put(")")
+        }
+    }
+}

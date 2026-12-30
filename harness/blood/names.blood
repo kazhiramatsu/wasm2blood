@@ -1,6 +1,33 @@
 namespace harness
 
 const WORKLOADS: [str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small", "sqlite"]
+/// Programs that use SIMD, in `tests/fixtures/src/simd.c`.
+const SIMD: [str; 7] = ["matmul", "dot8", "mandelbrot", "chacha20", "lines", "blend", "mesh"]
+/// A loop for each kind of SIMD instruction, in `tests/fixtures/src/simd_ops.c`. Together they have all of them.
+const LOOPS: [str; 40] = [
+    "bitwise", "add_int", "mul_small", "mul_i64", "saturate", "abs_neg", "popcnt", "avgr", "minmax_int", "shift"
+    "shift_fixed", "compare_small", "compare_large", "compare_float", "masks", "shuffle", "swizzle", "extend", "narrow"
+    "extmul_small", "extmul_large", "pairwise", "dot", "q15mulr", "arith_f32", "arith_f64", "muladd_f32", "minmax_f32"
+    "minmax_f64", "pminmax", "round", "nearest", "to_float", "to_int", "load_wide", "load_one", "store_lane", "splat", "lanes_int"
+    "lanes_float"
+]
+/// Loops in which Blood itself, not the translation, keeps wasm2blood from being the fastest, and why. `loop.slower` leaves them
+/// out, but they are part of every mean and each report names them. Each new release of Blood is a reason to try them again.
+const SKIPPED: [(str, str); 7] = [
+    ("minmax_f32", "Blood has no minimum and maximum of lanes in which NaN wins, `fmin` and `fmax` on ARM, so they take comparisons and selections")
+    ("minmax_f64", "the same with lanes of 64 bits")
+    ("nearest", "Blood has no rounding to the nearest even number, `frintn` on ARM, so it takes two additions and a selection")
+    ("pairwise", "Blood has no addition of neighbouring lanes, `saddlp` and `uaddlp` on ARM, so it takes shifts and an addition")
+    ("dot", "Blood has no addition of neighbouring lanes, `addp` on ARM, and LLVM only finds it if another instruction hides the products")
+    ("q15mulr", "Blood has no rounded and saturated product of lanes, `sqrdmulh` on ARM, so it takes products of twice the width")
+    ("pminmax", "Blood leaves the order of instructions to LLVM, whose choice costs one more copy of a register in each round")
+]
+
+fn is_skipped(name: str) -> bool {
+    for (skipped, _) in SKIPPED { if skipped == name { return true } }
+    false
+}
+
 /// The modules that both this converter and wasm2go translate.
 const CONVERTED: [str; 3] = ["zstd", "cjson", "sqlite"]
 /// The converter is timed with these modules and numbers of threads.

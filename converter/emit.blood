@@ -53,6 +53,10 @@ priv enum Task {
 @derive(Copy)
 priv struct Variable { name: u8, index: u32, ty: Ty }
 
+/// `by` was added to `local` so many times, and has not changed in between.
+@derive(Copy)
+priv struct Step { local: u32 = 0xffff_ffff, by: u32 = 0xffff_ffff, count: u32 = 0 }
+
 /// Writes one function after the other to the end of `out`.
 pub struct Emit {
     out: std.bytes.Bytes
@@ -94,6 +98,16 @@ pub struct Emit {
     priv uses_memory: bool = false
     /// How many calls there are.
     priv calls: u32 = 0
+    /// Whether it multiplies lanes of 64 bits, and which locals are written as two numbers for that. Empty if there are none.
+    priv multiplies: bool = false
+    priv halves: Vec<bool> = []
+    /// Whether it takes numbers out of vectors. Only then `born` has the round in which each local was last assigned; there is a
+    /// new round wherever a loop begins or ends.
+    priv takes_lanes: bool = false
+    priv born: Vec<u32> = []
+    priv round: u32 = 1
+    /// What [[Emit.steps]] has seen lately.
+    priv steps: [Step; 4] = [Step {}; 4]
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     priv piece: u32 = 0
@@ -172,10 +186,18 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.calls = 0
     e.state_count = 0
     e.ended = false
+    e.steps = [Step {}; 4]
     e.locals.clear()
     for _ in 0..locals.len() { e.locals.push(false) }
     e.slots.clear()
+    e.multiplies = false
+    e.takes_lanes = false
     e.scan_all(ir, body)
+    e.halves.clear()
+    if e.multiplies { e.halves = halved_locals(ir, body, locals, m.func_type(func).params) }
+    e.born.clear()
+    e.round = 1
+    if e.takes_lanes { for _ in 0..locals.len() { e.born.push(0) } }
 
     // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`, it
     // would be the address of a copy on the stack.
@@ -231,9 +253,18 @@ priv fn insert(mut out: std.bytes.Bytes, at: u64, text: str) {
 /// One `let` for each variable in use, or for groups of them if there are too many.
 priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
     e.variables.clear()
-    for i in 0..locals.len() { if e.locals[i] { e.variables.push(Variable { name: 'v', index: i.to_u32(), ty: locals[i] }) } }
+    for i in 0..locals.len() {
+        if !e.locals[i] { continue }
+        let index = i.to_u32()
+        if !e.halves.is_empty() && e.halves[i] {
+            e.variables.push(Variable { name: 'l', index, ty: .I64 })
+            e.variables.push(Variable { name: 'h', index, ty: .I64 })
+        } else {
+            e.variables.push(Variable { name: 'v', index, ty: locals[i] })
+        }
+    }
     for i in 0..e.slots.len() {
-        for k in 0u8..4u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
+        for k in 0u8..5u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
     }
     let count = e.variables.len()
     let size: u64 = if count > MAX_LETS { LET_GROUP } else { 1 }
@@ -248,7 +279,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
             if i > first { e.put(", ") }
             e.out.push_byte(v.name)
             e.number(v.index)
-            if v.name == 's' { e.put(v.ty.name()) }
+            if v.name == 's' { e.put(TYPE_WORDS[v.ty.index()]) }
         }
         e.put(if several { ") = (" } else { " = " })
         for i in first..end {
@@ -289,6 +320,17 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         e.uses_memory = true
         e.scan(ir, node_id(n.b))
         if n.kind >= 0x36 { e.scan(ir, node_id(n.c)) }
+        return
+    }
+    if n.kind >= VECTOR {
+        let s = shape_at(n.kind)
+        if s.form is .Load | .Store | .LoadLane | .StoreLane { e.uses_memory = true }
+        if n.kind & 255 == I64X2_MUL { e.multiplies = true }
+        if is_small_lane(n) { e.takes_lanes = true }
+        let operands = s.operands()
+        if operands & 1 != 0 { e.scan(ir, node_id(n.a)) }
+        if operands & 2 != 0 { e.scan(ir, node_id(n.b)) }
+        if operands & 4 != 0 { e.scan(ir, node_id(n.c)) }
         return
     }
     match n.kind {
@@ -344,7 +386,7 @@ priv fn Emit.mark_slot(mut e: Emit, n: Node) {
 const INDENT: str = "\n        "
 
 @inline
-priv fn Emit.line(mut e: Emit) {
+fn Emit.line(mut e: Emit) {
     // Deep nesting would otherwise make the text quadratic in the input size.
     let depth = if e.indent > 8 { 8u32 } else { e.indent }
     e.out.push_str_range(INDENT, 0, depth.to_u64() + 1)
@@ -354,7 +396,7 @@ priv fn Emit.line(mut e: Emit) {
 priv fn Emit.slot(mut e: Emit, n: Node) {
     e.put("s")
     e.number(n.a)
-    e.put(TYPE_NAMES[n.b])
+    e.put(TYPE_WORDS[n.b])
 }
 
 priv fn Emit.open(mut e: Emit, cost: u32) {
@@ -394,6 +436,11 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
             e.value(ir, a)
             e.put(" == 0")
         }
+    } else if (op == 0x50 || op == 0x52 && is_integer(ir.get(b), 0)) && both_lanes(ir, ir.get(a)) is .Some(whole) {
+        if op == 0x52 { e.put("!") }
+        e.put("both_zero(")
+        e.value(ir, whole)
+        e.put(")")
     } else if op == 0x50 {
         e.value(ir, a)
         e.put(" == 0")
@@ -414,6 +461,16 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, id)
         e.put(" != 0")
     }
+}
+
+/// The vector in `extract_lane 0 v | extract_lane 1 v`, with lanes of 64 bits: whether any bit of it is set.
+priv fn both_lanes(ir: Arena, n: Node) -> Option<NodeId> {
+    if n.kind != 0x84 { return .None }
+    let (x, y) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    let lane = VECTOR | I64X2_EXTRACT_LANE
+    if !(x.kind == lane && y.kind == (lane | 1 << 16) || y.kind == lane && x.kind == (lane | 1 << 16)) { return .None }
+    let (v, w) = (ir.get(node_id(x.a)), ir.get(node_id(y.a)))
+    if v.kind == LOCAL && w.kind == LOCAL && v.a == w.a { .Some(node_id(x.a)) } else { .None }
 }
 
 @inline
@@ -454,6 +511,12 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
 priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
     let n = ir.get(value)
     if n.kind >= 0x45 && n.kind <= 0xc4 { return reads_memory(ir, node_id(n.a)) || SIGNATURES[n.kind].count == 2 && reads_memory(ir, node_id(n.b)) }
+    if n.kind >= VECTOR {
+        let s = shape_at(n.kind)
+        let operands = s.operands()
+        return s.form is .Load | .LoadLane || operands & 1 != 0 && reads_memory(ir, node_id(n.a))
+            || operands & 2 != 0 && reads_memory(ir, node_id(n.b)) || operands & 4 != 0 && reads_memory(ir, node_id(n.c))
+    }
     match n.kind {
         0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => reads_memory(ir, node_id(n.a))
         SELECT => reads_memory(ir, node_id(n.a)) || reads_memory(ir, node_id(n.b)) || reads_memory(ir, node_id(n.c))
@@ -555,10 +618,16 @@ priv fn all_around() -> [Around; 256] {
 
 const AROUND: [Around; 256] = all_around()
 
-priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
+fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
     let n = ir.get(id)
     let op = n.kind
     if op == LOCAL {
+        if !e.halves.is_empty() && e.halves[n.a] {
+            e.put("i64x2_of(")
+            e.both_halves(n.a)
+            e.put(")")
+            return
+        }
         e.put("v")
         e.number(n.a)
     } else if op == SLOT {
@@ -581,26 +650,30 @@ priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.put(if e.strict { "_in(m, " } else { "(m, " })
         e.address(ir, node_id(n.b), n.a)
         e.put(if e.strict { ", g.pages)" } else { ")" })
+    } else if op >= VECTOR {
+        e.vector(ir, n)
     } else {
         e.other_value(ir, n)
     }
 }
 
+/// Writes a number of type i64.
+fn Emit.long(mut e: Emit, v: u64) {
+    if v == 0x8000_0000_0000_0000 {
+        e.put("std.i64.MIN")
+    } else if v >> 63 != 0 {
+        e.put("(-")
+        e.out.push_u64(0u64.wrapping_sub(v))
+        e.put("i64)")
+    } else {
+        e.out.push_u64(v)
+        e.put("i64")
+    }
+}
+
 priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
-        I64 => {
-            let v = bits_of(n)
-            if v == 0x8000_0000_0000_0000 {
-                e.put("std.i64.MIN")
-            } else if v >> 63 != 0 {
-                e.put("(-")
-                e.out.push_u64(0u64.wrapping_sub(v))
-                e.put("i64)")
-            } else {
-                e.out.push_u64(v)
-                e.put("i64")
-            }
-        }
+        I64 => e.long(bits_of(n))
         F32 => {
             e.put("std.f32.from_bits(")
             e.number(n.a)
@@ -614,6 +687,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         GLOBAL => {
             e.put("g.g")
             e.number(n.a)
+            // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
+            if n.b == 1 { e.put(".clone()") }
         }
         MEM_SIZE => e.put("g.pages")
         MEM_GROW => {
@@ -679,13 +754,246 @@ priv fn Emit.arithmetic(mut e: Emit, ir: Arena, id: NodeId, n: Node) {
         e.put(PIECES[text.before])
         e.value(ir, node_id(n.a))
         e.put(PIECES[text.after])
-    } else {
+    } else if op != 0x6a || e.born.is_empty() || !e.lane_sum(ir, n) {
         e.binary(ir, op, node_id(n.a), node_id(n.b))
     }
     if quiet { e.put(")") }
 }
 
-priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+/// Instructions for vectors are calls of the function with their name.
+priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
+    let s = shape_at(n.kind)
+    if s.form == .Shuffle {
+        e.shuffle(ir, n)
+        return
+    }
+    let op = n.kind & 255
+    if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
+    if combined(ir, n) is .Some(c) {
+        e.put(c.name)
+        e.value(ir, c.a)
+        if c.b is .Some(b) {
+            e.put(", ")
+            e.value(ir, b)
+        }
+        e.put(")")
+        return
+    }
+    let quiet = if e.strict { quiet_lanes(n.kind & 255) } else { 0u32 }
+    if quiet != 0 { e.put(if quiet == 1 { "quiet_f32x4(" } else { "quiet_f64x2(" }) }
+    e.put(VECTOR_NAMES[n.kind & 255])
+    let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
+    if accesses {
+        e.put(if e.strict { "_in(" } else { "(" })
+        if s.form is .Store | .StoreLane { e.put("mut ") }
+        e.put("m, ")
+        e.address(ir, node_id(n.b), n.a)
+        if s.count > 1 {
+            e.put(", ")
+            e.value(ir, node_id(n.c))
+        }
+    } else if s.form == .Const {
+        e.put("(")
+        e.out.push_u64(quarters(ir, list_id(n.a), 0))
+        e.put("u64, ")
+        e.out.push_u64(quarters(ir, list_id(n.a), 2))
+        e.put("u64")
+    } else if n.kind & 255 == V128_XOR {
+        e.put("(")
+        e.flipped(ir, node_id(n.a))
+        e.put(", ")
+        e.flipped(ir, node_id(n.b))
+    } else {
+        e.put("(")
+        e.value(ir, node_id(n.a))
+        // The lane comes before what it is replaced by.
+        if s.form == .Lane {
+            e.put(", ")
+            e.number(n.kind >> 16)
+        }
+        if s.count > 1 {
+            e.put(", ")
+            e.value(ir, node_id(n.b))
+        }
+        if s.count > 2 {
+            e.put(", ")
+            e.value(ir, node_id(n.c))
+        }
+    }
+    if s.form is .LoadLane | .StoreLane {
+        e.put(", ")
+        e.number(n.kind >> 16)
+    }
+    if accesses && e.strict { e.put(", g.pages") }
+    e.put(if quiet != 0 { "))" } else { ")" })
+}
+
+/// Whether `n` takes a lane of at most 32 bits out of a vector.
+priv fn is_small_lane(n: Node) -> bool {
+    let op = n.kind & 255
+    n.kind >= VECTOR && op >= 21 && op <= 27 && op != 23 && op != 26
+}
+
+/// Writes a sum of lanes in a loop, if `n` is one and some of them are from vectors that were assigned in this round of the loop.
+/// The others may be from the round before, so they come last: then only one addition waits for them. `black_box` is no
+/// instruction, but keeps LLVM from choosing another order.
+priv fn Emit.lane_sum(mut e: Emit, ir: Arena, n: Node) -> bool {
+    if !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
+    let summands: Vec<NodeId> = []
+    summands_of(ir, n, 0x6a, mut summands)
+    if summands.len() < 3 || summands.len() > MAX_SUMMANDS { return false }
+    let old: Vec<NodeId> = []
+    let new: Vec<NodeId> = []
+    for id in summands {
+        let x = ir.get(id)
+        if !is_small_lane(x) { return false }
+        let from = ir.get(node_id(x.a))
+        if from.kind != LOCAL { return false }
+        if e.born[from.a] == e.round { new.push(id) } else { old.push(id) }
+    }
+    if old.is_empty() || new.len() < 2 { return false }
+    e.put("(")
+    e.sum(ir, old)
+    e.put(" + std.i32.black_box(")
+    e.sum(ir, new)
+    e.put("))")
+    true
+}
+
+/// Writes a sum of type i32 from left to right.
+priv fn Emit.sum(mut e: Emit, ir: Arena, summands: Vec<NodeId>) {
+    for _ in 1..summands.len() { e.put("(") }
+    for i in 0..summands.len() {
+        if i > 0 { e.put(" + ") }
+        e.value(ir, summands[i])
+        if i > 0 { e.put(")") }
+    }
+}
+
+/// The most summands that `Emit.products` and `Emit.lane_sum` look at.
+const MAX_SUMMANDS: u64 = 8
+
+/// Writes a sum in a loop to which products of signed and of unsigned lanes are added, if `n` is one. ARM adds a product to a sum
+/// with the instruction that multiplies, and a chain of them is fast, but each change between signed and unsigned costs as much
+/// as another product. So the products are added first, where the next round does not wait for them.
+priv fn Emit.products(mut e: Emit, ir: Arena, n: Node, op: u32) -> bool {
+    if !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
+    let summands: Vec<NodeId> = []
+    summands_of(ir, n, VECTOR | op, mut summands)
+    if summands.len() > MAX_SUMMANDS { return false }
+    // The products of a type follow its addition: low and high with signs, low and high without.
+    let first = (VECTOR | op) + 14
+    let rest: Vec<NodeId> = []
+    let signed: Vec<NodeId> = []
+    let unsigned: Vec<NodeId> = []
+    for id in summands {
+        let kind = ir.get(id).kind
+        if kind < first || kind > first + 3 { rest.push(id) } else if kind < first + 2 { signed.push(id) } else { unsigned.push(id) }
+    }
+    if signed.is_empty() || unsigned.is_empty() || rest.len() != 1 || ir.get(rest[0]).kind != LOCAL { return false }
+    signed.append_copy(unsigned)
+    e.put(VECTOR_NAMES[op])
+    e.put("(")
+    e.value(ir, rest[0])
+    e.put(", kept(")
+    for _ in 1..signed.len() {
+        e.put(VECTOR_NAMES[op])
+        e.put("(")
+    }
+    for i in 0..signed.len() {
+        if i > 0 { e.put(", ") }
+        e.value(ir, signed[i])
+        if i > 0 { e.put(")") }
+    }
+    e.put("))")
+    true
+}
+
+/// Collects what is added. If there is more than `MAX_SUMMANDS`, some may be missing.
+priv fn summands_of(ir: Arena, n: Node, add: u32, mut summands: Vec<NodeId>) {
+    for id in [node_id(n.a), node_id(n.b)] {
+        let x = ir.get(id)
+        if summands.len() > MAX_SUMMANDS { return }
+        if x.kind == add { summands_of(ir, x, add, mut summands) } else { summands.push(id) }
+    }
+}
+
+/// An operand of `v128.xor`.
+priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    let equal = match n.kind { NE_I16X8 => "not_equal(i16x8_eq(", NE_I32X4 => "not_equal(i32x4_eq(", NE_I64X2 => "not_equal(i64x2_eq(", _ => "" }
+    if equal.is_empty() {
+        e.value(ir, id)
+        return
+    }
+    e.put(equal)
+    e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+    e.put("))")
+}
+
+/// A call of a runtime function that does the work of two or three instructions.
+priv struct Combined { name: str, a: NodeId, b: Option<NodeId> }
+
+/// Two shifts that turn lanes by whole bytes. Moving the bytes is one short instruction instead of two or three.
+priv fn rotated(ir: Arena, n: Node) -> Option<Combined> {
+    let (x, y) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    let (left, right) = if x.kind < y.kind { (x, y) } else { (y, x) }
+    if left.kind < VECTOR || right.kind != left.kind + 2 { return .None }
+    let (bits, first) = match left.kind & 255 { SHL_I16X8 => (16u32, 0u32), SHL_I32X4 => (32u32, 1u32), SHL_I64X2 => (64u32, 4u32), _ => { return .None } }
+    let (value, same) = (ir.get(node_id(left.a)), ir.get(node_id(right.a)))
+    let (by, rest) = (ir.get(node_id(left.b)), ir.get(node_id(right.b)))
+    if value.kind != LOCAL || same.kind != LOCAL || value.a != same.a || by.kind != I32 || rest.kind != I32 { return .None }
+    if by.a == 0 || by.a >= bits || by.a % 8 != 0 || rest.a != bits - by.a { return .None }
+    .Some(Combined { name: ROTATIONS[first + by.a / 8 - 1], a: node_id(left.a), b: .None })
+}
+
+const ROTATIONS: [str; 11] = [
+    "rotate_i16x8_8("
+    "rotate_i32x4_8(", "rotate_i32x4_16(", "rotate_i32x4_24("
+    "rotate_i64x2_8(", "rotate_i64x2_16(", "rotate_i64x2_24(", "rotate_i64x2_32(", "rotate_i64x2_40(", "rotate_i64x2_48(", "rotate_i64x2_56("
+]
+
+/// Sums of products of bytes, for which ARM has an instruction.
+priv fn combined(ir: Arena, n: Node) -> Option<Combined> {
+    let op = n.kind & 255
+    if op == V128_OR { return rotated(ir, n) }
+    if op != DOT_I16X8 && op != PAIRWISE_I16X8_S && op != PAIRWISE_I16X8_U { return .None }
+    let x = ir.get(node_id(n.a))
+    if x.kind < VECTOR { return .None }
+    let inner = x.kind & 255
+    if op == DOT_I16X8 {
+        let y = ir.get(node_id(n.b))
+        if inner < EXTEND_I8X16 || inner >= EXTEND_I8X16 + 4 || y.kind != x.kind { return .None }
+        return .Some(Combined { name: DOTS[inner - EXTEND_I8X16], a: node_id(x.a), b: .Some(node_id(y.a)) })
+    }
+    let signless = op - PAIRWISE_I16X8_S
+    if inner == PAIRWISE_I8X16_S + signless {
+        .Some(Combined { name: if signless == 0 { "sums_s(" } else { "sums_u(" }, a: node_id(x.a), b: .None })
+    } else if inner >= EXTMUL_I8X16 && inner < EXTMUL_I8X16 + 4 && (inner - EXTMUL_I8X16) >> 1 == signless {
+        .Some(Combined { name: DOTS[inner - EXTMUL_I8X16], a: node_id(x.a), b: .Some(node_id(x.b)) })
+    } else {
+        .None
+    }
+}
+
+/// In the order of the opcodes for `extend` and `extmul`.
+const DOTS: [str; 4] = ["dot_low_s(", "dot_high_s(", "dot_low_u(", "dot_high_u("]
+
+/// Two items of a list of 16 bytes.
+priv fn quarters(ir: Arena, list: ListId, first: u32) -> u64 {
+    ir.item(list, first).raw.to_u64() | ir.item(list, first + 1).raw.to_u64() << 32
+}
+
+priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
+    write_shuffle_name(mut e.out, Bits { low: quarters(ir, list_id(n.c), 0), high: quarters(ir, list_id(n.c), 2) })
+    e.put("(")
+    e.value(ir, node_id(n.a))
+    e.put(", ")
+    e.value(ir, node_id(n.b))
+    e.put(")")
+}
+
+fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
     // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
     let far = offset >> 23 != 0 && !e.strict
     if far { e.put("far(") }
@@ -791,12 +1099,30 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         e.put(if e.strict { ", g.pages)" } else { ")" })
         return
     }
+    if !e.halves.is_empty() && e.store_halves(ir, n) { return }
+    if n.kind >= VECTOR {
+        e.vector(ir, n)
+        return
+    }
     match n.kind {
         SET_LOCAL => {
+            if !e.halves.is_empty() && e.halves[n.a] {
+                e.set_halves(ir, n.a, node_id(n.b))
+                return
+            }
             e.put("v")
             e.number(n.a)
             e.put(" = ")
-            e.value(ir, node_id(n.b))
+            if e.steps(ir, n) is .Some(by) {
+                e.put("(std.i32.black_box(v")
+                e.number(n.a)
+                e.put(") + v")
+                e.number(by)
+                e.put(")")
+            } else {
+                e.value(ir, node_id(n.b))
+            }
+            if !e.born.is_empty() { e.born[n.a] = e.round }
         }
         SET_SLOT => {
             e.slot(n)
@@ -865,8 +1191,38 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
     }
 }
 
+/// Unrolled loops walk through memory with `p = p + step`, many times in a row. LLVM would turn that into a variable of its own
+/// for each step: three instructions instead of one, and soon more variables than registers. It does so only if it can follow
+/// `p` through the loop, so the fourth step goes through `black_box`, which is no instruction. This is the local that is added,
+/// if `n` is that step.
+priv fn Emit.steps(mut e: Emit, ir: Arena, n: Node) -> Option<u32> {
+    let at = 4u64
+    for i in 0..4 {
+        if e.steps[i].by == n.a { e.steps[i].count = 0 }
+        if e.steps[i].local == n.a { at = i }
+    }
+    let sum = ir.get(node_id(n.b))
+    if sum.kind != 0x6a { return .None }
+    let (x, y) = (ir.get(node_id(sum.a)), ir.get(node_id(sum.b)))
+    if x.kind != LOCAL || y.kind != LOCAL || (x.a == n.a) == (y.a == n.a) { return .None }
+    let by = if x.a == n.a { y.a } else { x.a }
+    if at == 4 {
+        // Forget the one that came first.
+        for i in 1..4 { e.steps[i - 1] = e.steps[i] }
+        at = 3
+    }
+    let last = e.steps[at]
+    let count = if last.local == n.a && last.by == by { last.count + 1 } else { 1u32 }
+    e.steps[at] = Step { local: n.a, by, count }
+    if count == 4 && std.slice.any<Region>(e.regions, { r => r.is_loop }) { .Some(by) } else { .None }
+}
+
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
+    if is_loop {
+        e.steps = [Step {}; 4]
+        e.round += 1
+    }
     e.put("while true {")
     e.open(WHILE_COST)
     e.stmts(ir, body)
@@ -876,6 +1232,7 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
         e.put("break")
     }
     e.close(WHILE_COST)
+    if is_loop { e.round += 1 }
     let index = e.regions.len() - 1
     let outermost = e.regions[index].outermost
     e.regions.truncate(index)

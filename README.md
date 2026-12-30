@@ -135,6 +135,19 @@ wasm2blood is on par or faster in all eight workloads. "On par" means within 3% 
 
 The black marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official source of the library, version 1.6.0. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
 
+### SIMD
+
+Seven small programs written with SIMD instructions, and 40 loops that each repeat one kind of them, measure how well `v128` code is translated. Together, the loops use all 236 instructions.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../kpi/simd-dark.svg">
+  <img alt="Run time of each SIMD program on Wasmer, Wasmtime, WAVM and as native code, relative to wasm2blood" src="../kpi/simd-light.svg">
+</picture>
+
+- **Programs**: none is slower than in Wasmer or Wasmtime. For `matmul`, Wasmer is on par, and for `mesh`, Wasmtime is.
+- **Loops**: on average, they take 0.48 times as long as in Wasmer and 0.93 times as long as in Wasmtime. 33 of the 40 are at most 5% slower than in either of them, mostly on par with Wasmtime, because both use the same instructions of the processor.
+- **Slower than Wasmtime**: `minmax_f32` and `minmax_f64` (about 3.1 times the time), `nearest` (2.3), `pairwise` (2.1), `q15mulr` (2.0), `dot` (1.2) and `pminmax` (1.1). `nearest` also takes twice as long as in Wasmer. Blood has no operation for the instructions of the processor that these need, or, for `pminmax`, LLVM adds copies of registers that the source cannot prevent. [KPI.md](../kpi/KPI.md) gives the reason for each. We measure them again with each new release of Blood.
+
 ### Translating and building
 
 Translation alone is roughly 100 times faster than with wasm2go, or more. That comparison is not quite fair, though, because wasm2blood leaves the optimization to the Blood compiler. What you actually wait for is translation plus build. For zstd, with nothing cached except Go's compiled standard library, that takes:
@@ -174,14 +187,14 @@ The damage never spreads beyond the linear memory of that instance. The rest of 
 
 ## What works
 
-- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy` and `memory.fill`.
-- **Not supported**: SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, and files in WASI.
+- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy`, `memory.fill`, and fixed-width SIMD (`v128`).
+- **Not supported**: relaxed SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, and files in WASI.
 
 If a module needs something that is not supported, wasm2blood stops and lists the functions concerned. With `--allow-unsupported`, it translates the rest, and those functions trap when called.
 
 ### Official test suite
 
-Without SIMD, the [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0 contain 26,798 assertions. With `--strict`, wasm2blood runs more than 22,900 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, contain 52,313 assertions. With `--strict`, wasm2blood runs 47,937 of them and passes them all. The others are out of scope because they
 
 - use features listed above as not supported,
 - link several modules together,
@@ -193,7 +206,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 ### Known limits
 
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
-- **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. `--strict` prevents this.
+- **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
@@ -221,7 +234,7 @@ Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, w
 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
-- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
+- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
 There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.
@@ -241,6 +254,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh converter      # build the converter into target/converter
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
+./harness.sh simd           # measure only the SIMD programs and loops
 ./harness.sh definitions    # explain how each KPI is measured
 ./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```

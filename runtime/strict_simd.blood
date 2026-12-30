@@ -1,0 +1,27 @@
+
+// SIMD in strict mode. The specification asks for certain bits in a NaN, so all of them are replaced.
+@inline(always) priv fn quiet_f32x4(v: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(v, of_u32(std.simd.u32x4.splat(2143289344u32)), f32x4_eq(v, v)) }
+@inline(always) priv fn quiet_f64x2(v: simd<u8, 16>) -> simd<u8, 16> { v128_bitselect(v, of_u64(std.simd.u64x2.splat(9221120237041090560u64)), f64x2_eq(v, v)) }
+
+@inline(always) priv fn v128_load_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load(m, within(address, offset, 16u64, pages), 0u64) }
+@inline(always) priv fn v128_load8x8_s_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load8x8_s(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load8x8_u_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load8x8_u(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load16x4_s_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load16x4_s(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load16x4_u_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load16x4_u(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load32x2_s_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load32x2_s(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load32x2_u_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load32x2_u(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load8_splat_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load8_splat(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn v128_load16_splat_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load16_splat(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn v128_load32_splat_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load32_splat(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn v128_load64_splat_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load64_splat(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_load32_zero_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load32_zero(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn v128_load64_zero_in(m: [u8], address: i32, offset: u64, pages: i32) -> simd<u8, 16> { v128_load64_zero(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn v128_store_in(mut m: [u8], address: i32, offset: u64, a: simd<u8, 16>, pages: i32) { v128_store(mut m, within(address, offset, 16u64, pages), 0u64, a) }
+@inline(always) priv fn v128_load8_lane_in(m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) -> simd<u8, 16> { v128_load8_lane(m, within(address, offset, 1u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_load16_lane_in(m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) -> simd<u8, 16> { v128_load16_lane(m, within(address, offset, 2u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_load32_lane_in(m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) -> simd<u8, 16> { v128_load32_lane(m, within(address, offset, 4u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_load64_lane_in(m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) -> simd<u8, 16> { v128_load64_lane(m, within(address, offset, 8u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_store8_lane_in(mut m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) { v128_store8_lane(mut m, within(address, offset, 1u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_store16_lane_in(mut m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) { v128_store16_lane(mut m, within(address, offset, 2u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_store32_lane_in(mut m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) { v128_store32_lane(mut m, within(address, offset, 4u64, pages), 0u64, a, i) }
+@inline(always) priv fn v128_store64_lane_in(mut m: [u8], address: i32, offset: u64, a: simd<u8, 16>, i: u64, pages: i32) { v128_store64_lane(mut m, within(address, offset, 8u64, pages), 0u64, a, i) }

@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -963,7 +963,7 @@
+     let inner = x.kind & 255
+     if op == DOT_I16X8 {
+         let y = ir.get(node_id(n.b))
+-        if inner < EXTEND_I8X16 || inner >= EXTEND_I8X16 + 4 || y.kind != x.kind { return .None }
++        if inner < EXTEND_I8X16 || inner >= EXTEND_I8X16 + 4 || y.kind < VECTOR { return .None }
+         return .Some(Combined { name: DOTS[inner - EXTEND_I8X16], a: node_id(x.a), b: .Some(node_id(y.a)) })
+     }
+     let signless = op - PAIRWISE_I16X8_S

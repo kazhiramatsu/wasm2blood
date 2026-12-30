@@ -8,7 +8,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   blood [--update]               is there a newer release of Blood? Pins it if asked to
   converter                      build the converter
   check                          types, lints and all tests but the following two
-  spec [FILE...]                 run the official WebAssembly tests, or only the named files
+  spec [FILE...]                 run the official WebAssembly tests and those in tests/scripts, or only the named files
   fuzz [--seed N] [--count N]    run random modules and compare with Wasmtime
        [--again] [--mode MODE]     the modules of the last run; only one way of translating
   modules [WASM...]              translate all test modules and thousands of damaged ones, or the given files:
@@ -18,6 +18,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
   speed [--rounds N]             time the converter with different numbers of threads
+  simd [--rounds N]              time only the programs and loops that use SIMD
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
   definitions                    print what each KPI means
 
@@ -66,7 +67,8 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "spec" => {
             t.require()?
             t.build_converter()?
-            return if t.test_all("spec", t.official_tests(rest)?, "")? { 0 } else { 1 }
+            let own = t.test_all("scripts", t.own_tests(rest)?, "")?
+            return if t.test_all("spec", t.official_tests(rest)?, "")? && own { 0 } else { 1 }
         }
         "fuzz" => {
             t.build_converter()?
@@ -98,6 +100,14 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
             let r = Results.new()
             t.time_converter(line.number("--rounds", 5)?, mut r)?
             say(converter(r))
+        }
+        "simd" => {
+            t.build_converter()?
+            t.build_programs()?
+            let r = Results.new()
+            for _ in 0..line.number("--rounds", 5)? { t.run_vectors(mut r)? }
+            say(vectors(r))
+            return if r.number("mismatches") == .Some(0.0) { 0 } else { 1 }
         }
         "time" => {
             if rest.is_empty() { fail Failure { message: "time needs a program" } }

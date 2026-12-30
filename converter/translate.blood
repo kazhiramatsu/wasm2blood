@@ -104,6 +104,8 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
         if v.calls > MAX_DIRECT { part.calls.busy.push(m.imported() + i) }
     }
     part.calls.sites.append_copy(v.sites)
+    part.calls.vectors = v.vectors
+    part.calls.shuffles.append_copy(v.shuffles)
     part.allocations = std.perf.heap_allocs() - before
     part
 }
@@ -135,6 +137,12 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
     }
 }
 
+/// Whether a global needs what the runtime has for vectors.
+priv fn has_vector(m: Module) -> bool {
+    for global in m.globals { if global.ty == .V128 { return true } }
+    false
+}
+
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
@@ -142,10 +150,15 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let inlined = find_inlined(g, m, live.funcs, outlined, choice.family.funcs())
     let through_f = find_through_f(g, m, live.funcs, choice.family.funcs())
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
+    // The same order and no repetitions, however many threads there were.
+    let shuffles = g.shuffles.clone()
+    shuffles.sort_unstable()
+    shuffles.dedup()
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, asks, strict: options.strict
+        vectors: g.vectors || has_vector(m), shuffles
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }

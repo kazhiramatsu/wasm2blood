@@ -130,6 +130,32 @@ static uint64_t sqlite(int reps)
 	return h;
 }
 
+// One of the programs in simd.c.
+static uint64_t simd(const char* name, int reps)
+{
+	load("simd");
+	Export("_initialize")();
+	Export("prepare")();
+	Export run(name);
+	while(reps--) { timed([&] { run(); }); }
+	return fnv(data(Export("output")()), 1 << 18);
+}
+
+// The loops in simd_ops.c, each with its time and what it left.
+static void loops(int reps, int count, char** names)
+{
+	load("simd_ops");
+	int32_t p = Export("output")();
+	for(int i = 0; i < count; ++i)
+	{
+		Export run(names[i]);
+		run(0);
+		best = 1e300;
+		for(int n = 0; n < reps; ++n) { timed([&] { run(1000); }); }
+		printf("%s %.0f %llu\n", names[i], best, (unsigned long long)fnv(data(p), 8192));
+	}
+}
+
 int main(int argc, char** argv)
 {
 #ifdef COMPILES
@@ -139,7 +165,13 @@ int main(int argc, char** argv)
 		return 0;
 	}
 #endif
-	check(argc == 3, "usage: PROGRAM WORKLOAD REPETITIONS");
+	if(argc > 3 && !strcmp(argv[1], "loops"))
+	{
+		loops(atoi(argv[2]), argc - 3, argv + 3);
+		fflush(stdout);
+		_Exit(0);
+	}
+	check(argc == 3, "usage: PROGRAM WORKLOAD REPETITIONS, or PROGRAM loops REPETITIONS LOOP...");
 	std::string w = argv[1];
 	int reps = atoi(argv[2]);
 	uint64_t h = 0;
@@ -152,7 +184,7 @@ int main(int argc, char** argv)
 	else if(w == "sqlite") { h = sqlite(reps); }
 	else if(w == "json") { h = json("data/large.json", 1, true, reps); }
 	else if(w == "json_small") { h = json("data/small.json", 20000, false, reps); }
-	else { check(false, "unknown workload " + w); }
+	else { h = simd(argv[1], reps); }
 	printf("%.0f %llu 0\n", best, (unsigned long long)h);
 	fflush(stdout);
 	_Exit(0);

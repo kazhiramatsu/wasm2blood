@@ -3,7 +3,7 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 6] = ["memory", "strict", "heap", "fast", "wasi", "callbacks"]
+const TEXTS: [str; 8] = ["memory", "strict", "simd", "strict_simd", "heap", "fast", "wasi", "callbacks"]
 
 /// The source file with these constants.
 priv fn Tools.texts(t: Tools) -> str needs { std.sys.Fs } fails { Failure } {
@@ -110,13 +110,13 @@ priv fn first_error(done: Finished) -> Option<(u64, str)> {
 
 /// Opcodes of proposals that the converter does not support.
 priv fn is_foreign(op: u8) -> bool {
-    op >= 0x06 && op <= 0x0a || op >= 0x12 && op <= 0x15 || op == 0x18 || op == 0x19 || op == 0x1f || op >= 0xd3 && op <= 0xd6 || op == 0xfb || op == 0xfd || op == 0xfe
+    op >= 0x06 && op <= 0x0a || op >= 0x12 && op <= 0x15 || op == 0x18 || op == 0x19 || op == 0x1f || op >= 0xd3 && op <= 0xd6 || op == 0xfb || op == 0xfe
 }
 
 /// Whether the converter may accept a module with an error: it does not know the instructions of newer proposals and stops
 /// checking a function there, as such a function is never translated.
 priv fn Tools.is_behind_foreign_code(t: Tools, path: str, all: Finished) -> bool needs { Machine } fails { Failure } {
-    let known = finish(t.wasm_tools(["validate", "--features", "wasm2,-simd", path.clone()])?)?
+    let known = finish(t.wasm_tools(["validate", "--features", "wasm2", path.clone()])?)?
     let (.Some((error, what)), .Some((first, other))) = (first_error(all), first_error(known)) else { return false }
     if first <= error && what != other { return true }
     // The instruction itself is one that cannot be read.

@@ -1,0 +1,11 @@
+--- a/runtime/simd.blood
++++ b/runtime/simd.blood
+@@ -181,7 +181,7 @@
+ @inline(always) @overflow(wrap) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+   let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
+   let y: [i8; 16] = std.simd.i8x16.to_array(i8s(b))
+-  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[8], x[9], 0i8, 0i8, x[10], x[11], 0i8, 0i8, x[12], x[13], 0i8, 0i8, x[14], x[15], 0i8, 0i8])
++  let p: simd<i8, 16> = std.simd.i8x16.from_array([x[9], x[8], 0i8, 0i8, x[10], x[11], 0i8, 0i8, x[12], x[13], 0i8, 0i8, x[14], x[15], 0i8, 0i8])
+   let q: simd<i8, 16> = std.simd.i8x16.from_array([y[8], y[9], y[8], y[9], y[10], y[11], y[10], y[11], y[12], y[13], y[12], y[13], y[14], y[15], y[14], y[15]])
+   of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), p, q))
+ }

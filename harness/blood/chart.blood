@@ -86,14 +86,40 @@ fn comparison(t: Theme, r: Results, base: str) -> Option<str> {
     .Some(Svg.finish(move svg))
 }
 
-/// What other runtimes and native code need for every workload, relative to wasm2blood.
-fn runtimes(t: Theme, r: Results) -> Option<str> {
+/// Where ratios lie on an axis: in steps of a quarter, or, if some are far from 1, in steps that double them.
+@derive(Copy)
+priv struct Axis { least: f64, most: f64, doubles: bool }
+
+/// An axis on which `low` to `high` have room.
+priv fn axis(low: f64, high: f64) -> Axis {
+    if high > 4.0 {
+        Axis { least: std.f64.floor(std.f64.log2(low)), most: std.f64.ceil(std.f64.log2(high)), doubles: true }
+    } else {
+        Axis { least: std.f64.floor(low * 4.0), most: std.f64.ceil(high * 4.0), doubles: false }
+    }
+}
+
+/// How far along the axis a ratio is, from 0 to 1.
+priv fn Axis.place(a: Axis, ratio: f64) -> f64 { ((if a.doubles { std.f64.log2(ratio) } else { ratio * 4.0 }) - a.least) / (a.most - a.least) }
+
+/// The ratios to draw a line at, and whether to name them.
+priv fn Axis.ticks(a: Axis) -> Vec<(f64, bool)> {
+    let all: Vec<(f64, bool)> = []
+    for tick in 0..=(a.most - a.least).to_u64() {
+        let at = a.least + tick.to_f64()
+        all.push(if a.doubles { (std.f64.exp2(at), true) } else { (at / 4.0, tick % 2 == 0 || at == 4.0) })
+    }
+    all
+}
+
+/// What other runtimes and native code need for each of the workloads, relative to wasm2blood.
+fn runtimes(t: Theme, r: Results, workloads: Vec<str>, heading: str) -> Option<str> {
     let engines = [("WAVM", "wavm"), ("Wasmer", "wasmer"), ("Wasmtime", "wasmtime")]
     // The runtimes keep a compiler or its libraries in memory, so their peak says nothing about the code.
     let panels = [("Run time", "ms"), ("Instructions", "minstr")]
     let (low, high) = (1.0f64, 1.0f64)
     for (_, what) in panels {
-        for w in WORKLOADS {
+        for w in workloads {
             for engine in ["wavm", "wasmer", "wasmtime", "native"] {
                 let value = r.ratio("run", engine, "blood", w, what)
                 if value.is_none() && engine != "native" { return .None }
@@ -102,12 +128,11 @@ fn runtimes(t: Theme, r: Results) -> Option<str> {
             }
         }
     }
-    let step = 0.25f64
-    let (least, most) = (std.f64.floor(low / step) * step, std.f64.ceil(high / step) * step)
+    let axis = axis(low, high)
     let (top, row, left, gap) = (108.0f64, 26.0f64, 96.0f64, 36.0f64)
-    let end = top + row * WORKLOADS.len().to_f64()
+    let end = top + row * workloads.len().to_f64()
     let subtitle = "Compiled ahead of time (WAVM and Wasmer with LLVM, Wasmtime with Cranelift), so only the execution counts."
-    let svg = Svg.new(t, end + 34.0, "Compared with other runtimes (wasm2blood = 1.00, further right is slower)", subtitle)
+    let svg = Svg.new(t, end + 34.0, "$heading (wasm2blood = 1.00, further right is slower)", subtitle)
     let at = left
     for i in 0..engines.len() {
         svg.mark(at + 5.0, 66.0, SHAPES[i], t.series[i], t.surface, "")
@@ -116,30 +141,28 @@ fn runtimes(t: Theme, r: Results) -> Option<str> {
     }
     svg.line(at + 5.0, 58.0, at + 5.0, 74.0, t.ink, THICK)
     svg.text(at + 13.0, 70.0, 12, t.ink, "start", "the same C source, built natively")
-    for i in 0..WORKLOADS.len() { svg.text(left - 10.0, top + row * i.to_f64() + 17.0, 12, t.ink, "end", WORKLOADS[i]) }
+    for i in 0..workloads.len() { svg.text(left - 10.0, top + row * i.to_f64() + 17.0, 12, t.ink, "end", workloads[i]) }
     let width = (WIDTH - left - 24.0 - gap) / 2.0
     for p in 0..panels.len() {
         let (title, what) = panels[p]
         let start = left + (width + gap) * p.to_f64()
-        let scale = width / (most - least)
-        svg.text(start, top - 10.0, 12, t.quiet, "start", title)
-        for tick in 0..=std.f64.round((most - least) / step).to_u64() {
-            let v = least + tick.to_f64() * step
-            let one = std.f64.abs(v - 1.0) < 1e-9
-            let x = start + scale * (v - least)
+        svg.text(start, top - 10.0, 12, t.quiet, "start", if axis.doubles { "$title (each step is twice as much)" } else { title })
+        for (v, named) in axis.ticks() {
+            let one = v == 1.0
+            let x = start + width * axis.place(v)
             svg.line(x, top, x, end, if one { t.quiet } else { t.grid }, if one { REFERENCE } else { THIN })
-            if tick % 2 == 0 || one { svg.text(x, end + 16.0, 11, t.quiet, "middle", fixed(v, 2)) }
+            if named { svg.text(x, end + 16.0, 11, t.quiet, "middle", fixed(v, if v < 1.0 || !axis.doubles { 2 } else { 0 })) }
         }
-        for i in 0..WORKLOADS.len() {
+        for i in 0..workloads.len() {
             let y = top + row * i.to_f64() + 13.0
-            if r.ratio("run", "native", "blood", WORKLOADS[i], what) is .Some(v) {
-                let x = start + scale * (v - least)
+            if r.ratio("run", "native", "blood", workloads[i], what) is .Some(v) {
+                let x = start + width * axis.place(v)
                 svg.line(x, y - 9.0, x, y + 9.0, t.ink, THICK)
             }
             for e in 0..engines.len() {
                 let (name, engine) = engines[e]
-                if r.ratio("run", engine, "blood", WORKLOADS[i], what) is .Some(v) {
-                    svg.mark(start + scale * (v - least), y, SHAPES[e], t.series[e], t.surface, "${WORKLOADS[i]} $title, $name: ${fixed(v, 2)}")
+                if r.ratio("run", engine, "blood", workloads[i], what) is .Some(v) {
+                    svg.mark(start + width * axis.place(v), y, SHAPES[e], t.series[e], t.surface, "${workloads[i]} $title, $name: ${fixed(v, 2)}")
                 }
             }
         }

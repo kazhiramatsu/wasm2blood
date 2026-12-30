@@ -19,6 +19,10 @@ pub enum Limit { Below(f64), AtMost(f64), AtLeast(f64) }
 pub enum Value {
     /// How many workloads there are.
     Workloads
+    /// How many SIMD programs and loops there are.
+    Covered
+    /// How many of the loops Blood can express with the instructions of the processor.
+    Counted
     /// One of the raw numbers.
     Number(str)
     /// The largest of some raw numbers.
@@ -32,6 +36,8 @@ pub enum Value {
     /// The worst ratio, or the geometric mean, over the workloads or the converted modules.
     Worst { group: str, base: str, what: str }
     Mean { group: str, base: str, what: str }
+    /// How many SIMD loops take longer than on one of these engines, by more than this factor.
+    Slower { bases: Vec<str>, factor: f64 }
     /// The same for these pairs.
     WorstOf(Vec<(str, str)>)
     MeanOf(Vec<(str, str)>)
@@ -217,6 +223,91 @@ fn kpis() -> Vec<Kpi> {
             value: .Mean { group: "run", base: "native", what: "ms" }
         }
         Kpi {
+            id: "simd.covered", title: "SIMD programs and loops", kind: .Record, limit: .AtLeast(47.0), noise: 0.0
+            how: "Number of programs and loops that the KPIs for SIMD cover. When it changes, these KPIs are not compared with the previous commit"
+            value: .Covered
+        }
+        Kpi {
+            id: "loop.counted", title: "SIMD instructions that Blood does not hold up", kind: .Record, limit: .AtLeast(40.0), noise: 0.0
+            how: "Number of loops, of 40, that have to be at least as fast as in Wasmer and Wasmtime. Blood itself holds up the others; the report names them, and they are part of the means"
+            value: .Counted
+        }
+        Kpi {
+            id: "simd.wasmer.time.mean", title: "SIMD: run time vs Wasmer (mean)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of the programs that use SIMD: matrices, neural networks, fractals, encryption, text, pixels and meshes"
+            value: .Mean { group: "simd", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "simd.wasmer.time.worst", title: "SIMD: run time vs Wasmer (worst)", kind: .Must, limit: .AtMost(1.02), noise: TIME
+            how: "Worst time ratio among the same programs. 2% are allowed because the inner loop of `matmul` keeps the processor as busy as it can be, with the same instructions as Wasmer's, so there can only be a tie"
+            value: .Worst { group: "simd", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "simd.wasmtime.time.mean", title: "SIMD: run time vs Wasmtime (mean)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of the programs that use SIMD: matrices, neural networks, fractals, encryption, text, pixels and meshes"
+            value: .Mean { group: "simd", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "simd.wasmtime.time.worst", title: "SIMD: run time vs Wasmtime (worst)", kind: .Must, limit: .AtMost(1.02), noise: TIME
+            how: "Worst time ratio among the same programs. 2% are allowed because the inner loop of `matmul` keeps the processor as busy as it can be, with the same instructions as Wasmer's, so there can only be a tie"
+            value: .Worst { group: "simd", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "simd.go.time.worst", title: "SIMD: run time vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Worst time ratio among the programs that use SIMD: matrices, neural networks, fractals, encryption, text, pixels and meshes"
+            value: .Worst { group: "simd", base: "go", what: "ms" }
+        }
+        Kpi {
+            id: "simd.goasm.time.worst", title: "SIMD: run time vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Worst time ratio among the programs that use SIMD: matrices, neural networks, fractals, encryption, text, pixels and meshes"
+            value: .Worst { group: "simd", base: "goasm", what: "ms" }
+        }
+        Kpi {
+            id: "simd.go.memory.worst", title: "SIMD: peak memory vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: MEMORY
+            how: "Worst ratio of the maximum RSS for the same programs"
+            value: .Worst { group: "simd", base: "go", what: "peak_mb" }
+        }
+        Kpi {
+            id: "simd.goasm.memory.worst", title: "SIMD: peak memory vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: MEMORY
+            how: "Worst ratio of the maximum RSS for the same programs"
+            value: .Worst { group: "simd", base: "goasm", what: "peak_mb" }
+        }
+        Kpi {
+            id: "loop.wasmer.mean", title: "SIMD instructions vs Wasmer (mean)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of loops that each repeat one kind of SIMD instruction. Together, they have all 236"
+            value: .Mean { group: "loop", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "loop.wasmtime.mean", title: "SIMD instructions vs Wasmtime (mean)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of loops that each repeat one kind of SIMD instruction. Together, they have all 236"
+            value: .Mean { group: "loop", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "loop.slower", title: "SIMD instructions slower than in Wasmer or Wasmtime", kind: .Must, limit: .AtMost(0.0), noise: 0.0
+            how: "Number of these loops that take over 5% longer than in one of the two, without those that Blood itself holds up; the report names them. Where all of them use the same instruction of the processor, there can only be a tie"
+            value: .Slower { bases: ["wasmer", "wasmtime"], factor: 1.05 }
+        }
+        Kpi {
+            id: "simd.wavm.mean", title: "SIMD: run time vs WAVM (mean)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of the programs that use SIMD"
+            value: .Mean { group: "simd", base: "wavm", what: "ms" }
+        }
+        Kpi {
+            id: "loop.wavm.mean", title: "SIMD instructions vs WAVM (mean)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of the loops"
+            value: .Mean { group: "loop", base: "wavm", what: "ms" }
+        }
+        Kpi {
+            id: "loop.goasm.mean", title: "SIMD instructions vs wasm2go default (mean)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Geometric mean of the time ratios of the loops"
+            value: .Mean { group: "loop", base: "goasm", what: "ms" }
+        }
+        Kpi {
+            id: "simd.native.mean", title: "SIMD: run time vs native (mean)", kind: .Record, limit: .AtMost(1.0), noise: TIME
+            how: "Ratio to the same C source built with `clang -O3`, which may use instructions that WebAssembly does not have"
+            value: .Mean { group: "simd", base: "native", what: "ms" }
+        }
+        Kpi {
             id: "alloc.default", title: "Default arena vs original malloc", kind: .Goal, limit: .AtMost(0.90), noise: TIME
             how: "Time ratio for cJSON (geometric mean of one 6 MB document and 20,000 documents of 1 KB)"
             value: .MeanOf([("run.blood.json.ms", "run.blood.json.own.ms"), ("run.blood.json_small.ms", "run.blood.json_small.own.ms")])
@@ -256,7 +347,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "spec", title: "Official spec tests failed", kind: .Must, limit: .AtMost(0.0), noise: 0.0
-            how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)"
+            how: "Assertions of the official WebAssembly 2.0 tests with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and the bits of a NaN)"
             value: .Failures("spec")
         }
         Kpi {
@@ -325,12 +416,15 @@ priv fn Results.quotient(r: Results, over: str, under: str) -> Option<f64> { .So
 /// What a group of KPIs covers. There is no native SQLite: only the module is at hand, not the source it was made from.
 priv fn covered(group: str, base: str) -> Vec<str> {
     if group == "convert" { return CONVERTED.to_vec() }
+    if group == "simd" { return SIMD.to_vec() }
+    if group == "loop" { return LOOPS.to_vec() }
     if base == "native" { WORKLOADS[0..7].to_vec() } else { WORKLOADS.to_vec() }
 }
 
 priv fn Results.pairs(r: Results, group: str, base: str, what: str) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
-    for name in covered(group, base) { all.push(("$group.blood.$name.$what", "$group.$base.$name.$what")) }
+    let measured = if group == "simd" { "run" } else { group }
+    for name in covered(group, base) { all.push(("$measured.blood.$name.$what", "$measured.$base.$name.$what")) }
     all
 }
 
@@ -349,6 +443,21 @@ priv fn Results.mean(r: Results, pairs: Vec<(str, str)>) -> Option<f64> {
 fn Kpi.of(k: Kpi, r: Results) -> Option<f64> {
     match k.value {
         .Workloads => .Some(WORKLOADS.len().to_f64())
+        .Covered => .Some((SIMD.len() + LOOPS.len()).to_f64())
+        .Counted => .Some((LOOPS.len() - SKIPPED.len()).to_f64())
+        .Slower { bases, factor } => {
+            let slower = 0.0f64
+            for name in LOOPS {
+                if is_skipped(name) { continue }
+                for base in bases {
+                    if r.ratio("loop", "blood", base, name, "ms")? > factor {
+                        slower += 1.0
+                        break
+                    }
+                }
+            }
+            .Some(slower)
+        }
         .Number(name) => r.number(name)
         .Largest(names) => {
             let most = 0.0f64
@@ -381,9 +490,15 @@ priv fn Kpi.met(k: Kpi, value: f64) -> bool {
 /// Whether the value depends on how fast the host is.
 fn Kpi.depends_on_host(k: Kpi) -> bool { k.noise == TIME }
 
-/// Whether it sums up all workloads, so that adding one changes it.
-priv fn Kpi.covers_workloads(k: Kpi) -> bool {
-    match k.value { .Worst { group, .. } | .Mean { group, .. } => group == "run", _ => false }
+/// The number of workloads that it sums up, as the KPI for that and as it is now: if that has changed, so has the value.
+priv fn Kpi.scope(k: Kpi) -> Option<(str, f64)> {
+    match k.value {
+        .Worst { group, .. } | .Mean { group, .. } => if group == "run" {
+            .Some(("workloads", WORKLOADS.len().to_f64()))
+        } else if group == "convert" { .None } else { .Some(("simd.covered", (SIMD.len() + LOOPS.len()).to_f64())) }
+        .Slower { .. } => .Some(("loop.counted", (LOOPS.len() - SKIPPED.len()).to_f64()))
+        _ => .None
+    }
 }
 
 priv fn Kpi.worse(k: Kpi, value: f64, before: f64) -> bool {
@@ -418,7 +533,7 @@ fn judge(r: Results, earlier: [Row], host: Option<f64>) -> Verdict {
             // Times are compared with the latest commit that was measured on the same processor.
             if k.depends_on_host() && (host.is_none() || row.number("host") != host) { continue }
             before = row.number(k.id)
-            comparable = !k.covers_workloads() || row.number("workloads") == .Some(WORKLOADS.len().to_f64())
+            comparable = if k.scope() is .Some((id, count)) { row.number(id) == .Some(count) } else { true }
             break
         }
         let worse = match (value, before) { (.Some(v), .Some(b)) => comparable && k.worse(v, b), _ => false }
@@ -449,6 +564,7 @@ fn details(r: Results) -> str {
     let out = ""
     let steps: Vec<(str, str, str)> = []
     for w in WORKLOADS { steps.push(("run", "run", w.clone())) }
+    for w in SIMD { steps.push(("run", "run", w.clone())) }
     for w in CONVERTED { steps.push(("convert", "translate", w.clone())) }
     steps.push(("whole", "translate + build", "zstd"))
     for (tool, title) in [("go", "wasm2go -pure"), ("goasm", "wasm2go default")] {
@@ -465,12 +581,35 @@ fn details(r: Results) -> str {
         }
         out.push("\n")
     }
+    let both = WORKLOADS.to_vec()
+    for name in SIMD { both.push(name.clone()) }
+    out.push(side_by_side(r, both))
+    out.push(loops(r))
+    out.push(converter(r))
+    out
+}
+
+/// Only what uses SIMD.
+fn vectors(r: Results) -> str {
+    let (out, ratios) = (side_by_side(r, SIMD.to_vec()), "")
+    for name in SIMD {
+        for engine in ["wasmer", "wasmtime", "wavm", "go", "goasm", "native"] {
+            if r.ratio("run", "blood", engine, name, "ms") is .Some(v) { ratios.push(" $engine ${fixed(v, 2)}") }
+        }
+        out.push("\n$name:$ratios\n")
+        ratios = ""
+    }
+    out.push(loops(r))
+    out
+}
+
+priv fn side_by_side(r: Results, workloads: Vec<str>) -> str {
     let engines = [("blood", "blood"), ("wavm", "WAVM"), ("wasmer", "Wasmer"), ("wasmtime", "Wasmtime"), ("native", "native")]
     let titles: Vec<str> = []
     for (_, title) in engines { titles.push(title.clone()) }
     let all = std.text.join(titles, " / ")
-    out.push("| Run | Time, ms ($all) | Million instructions ($all) | Peak, MB ($all) |\n|---|---|---|---|\n")
-    for name in WORKLOADS {
+    let out = "| Run | Time, ms ($all) | Million instructions ($all) | Peak, MB ($all) |\n|---|---|---|---|\n"
+    for name in workloads {
         out.push("| $name |")
         for what in ["ms", "minstr", "peak_mb"] {
             let sides: Vec<str> = []
@@ -479,7 +618,39 @@ fn details(r: Results) -> str {
         }
         out.push("\n")
     }
-    out.push(converter(r))
+    out
+}
+
+/// Every kind of SIMD instruction on every engine, and what does not count.
+priv fn loops(r: Results) -> str {
+    let engines = [("wasmer", "Wasmer"), ("wasmtime", "Wasmtime"), ("wavm", "WAVM"), ("goasm", "wasm2go default"), ("go", "wasm2go -pure")]
+    let (head, line) = ("| Loop | blood, ns |", "|---|---:|")
+    for (_, title) in engines {
+        head.push(" $title |")
+        line.push("---:|")
+    }
+    // A loop does 512 steps in each of its 1000 rounds.
+    let out = "\n**SIMD instructions**: time of one step, and its ratio to others, below 1 is faster\n\n$head\n$line\n"
+    for name in LOOPS {
+        let own = r.number("loop.blood.$name.ms")
+        out.push("| $name | ${if own is .Some(ms) { fixed(ms * 1e6 / 512e3, 2) } else { "—" }} |")
+        for (engine, _) in engines {
+            match r.ratio("loop", "blood", engine, name, "ms") {
+                .Some(v) => out.push(if v > 1.05 { " **${fixed(v, 2)}** |" } else { " ${fixed(v, 2)} |" })
+                .None => out.push(" — |")
+            }
+        }
+        out.push("\n")
+    }
+    if SKIPPED.len() > 0 { out.push("\n**Allowed to be slower**, because Blood itself, not the translation, holds them up (ratio to Wasmer / Wasmtime):\n\n") }
+    for (name, why) in SKIPPED {
+        let ratios: Vec<f64> = []
+        for engine in ["wasmer", "wasmtime"] { if r.ratio("loop", "blood", engine, name, "ms") is .Some(v) { ratios.push(v) } }
+        let measured = if ratios.len() == 2 { " (${fixed(ratios[0], 2)} / ${fixed(ratios[1], 2)})" } else { "" }
+        // Then it can be taken off the list.
+        let news = if ratios.len() == 2 && ratios[0] <= 1.05 && ratios[1] <= 1.05 { ". **Not slower any more**" } else { "" }
+        out.push("- $name$measured: $why$news\n")
+    }
     out
 }
 

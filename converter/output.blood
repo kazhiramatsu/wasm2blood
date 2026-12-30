@@ -41,6 +41,10 @@ pub struct Plan {
     /// The services that functions need.
     asks: Asks
     strict: bool
+    /// The module has instructions for vectors.
+    vectors: bool
+    /// The lanes of its shuffles.
+    shuffles: Vec<Bits>
     state_machines: bool
     restructure: bool
     data: Vec<Piece>
@@ -62,6 +66,9 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     write_header(mut out, p.name)
     out.push_str(MEMORY)
     if p.strict { out.push_str(STRICT) }
+    if p.vectors { out.push_str(SIMD) }
+    if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
+    if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
         .Auto => out.push_str(HEAP)
         .Fast => out.push_str(FAST)
@@ -123,10 +130,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let global = p.module.globals[i]
         out.push_str(", g$i: ")
         match global.ty {
-            .I64 => out.push_str("${global.init}u64.to_i64()")
-            .F32 => out.push_str("std.f32.from_bits(${global.init}u32)")
-            .F64 => out.push_str("std.f64.from_bits(${global.init}u64)")
-            _ => out.push_str("${global.init}u32.to_i32()")
+            .I64 => out.push_str("${global.init.low}u64.to_i64()")
+            .F32 => out.push_str("std.f32.from_bits(${global.init.low}u32)")
+            .F64 => out.push_str("std.f64.from_bits(${global.init.low}u64)")
+            .V128 => out.push_str("v128_const(${global.init.low}u64, ${global.init.high}u64)")
+            _ => out.push_str("${global.init.low}u32.to_i32()")
         }
     }
     out.push_str(" }\n")
@@ -343,8 +351,42 @@ fn identifier(name: str) -> str {
     ident
 }
 
-/// `f12`, `x12`, `ci3` and `xci3` are the names of generated functions.
+/// Every shuffle has a function of its own. LLVM then sees each of them as one instruction before it puts them together. It starts
+/// with one of the two vectors and replaces what is different: LLVM 20 leaves lanes that are put into an empty vector as a chain of
+/// instructions, one for each lane.
+priv fn write_shuffles(mut out: std.bytes.Bytes, shuffles: Vec<Bits>) {
+    out.push_str("\n// Shuffles. The name has a digit for each lane, in base 32: first those of `a`, then those of `b`.\n")
+    for lanes in shuffles {
+        // The first vector has to be among those that lanes come from.
+        let first: u64 = 16
+        for i in 0u64..16u64 { if lanes.lane(i) < 16 { first = 0 } }
+        out.push_str("@inline(always) priv fn ")
+        write_shuffle_name(mut out, lanes)
+        out.push_str("(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {\n  let x: [u8; 16] = std.simd.u8x16.to_array(")
+        out.push_str(if first == 0 { "a)\n" } else { "b)\n" })
+        for i in 0u64..16u64 {
+            let lane = lanes.lane(i)
+            if lane == first + i { continue }
+            out.push_str("  x[")
+            out.push_u64(i)
+            out.push_str(if lane < 16 { "] = std.simd.u8x16.lane(a, " } else { "] = std.simd.u8x16.lane(b, " })
+            out.push_u64(lane & 15)
+            out.push_str(")\n")
+        }
+        out.push_str("  std.simd.u8x16.from_array(x)\n}\n")
+    }
+}
+
+const BASE32: str = "0123456789abcdefghijklmnopqrstuv"
+
+fn write_shuffle_name(mut out: std.bytes.Bytes, lanes: Bits) {
+    out.push_str("shuffle_")
+    for i in 0u64..16u64 { out.push_byte(BASE32.byte(lanes.lane(i))) }
+}
+
+/// `f12`, `x12`, `ci3` and `xci3` are the names of generated functions, and those of shuffles have a part of 16 letters.
 priv fn is_generated_name(ident: str) -> bool {
+    if ident.starts_with("shuffle_") && ident.len() == 24 { return true }
     let prefix: u64 = if ident.starts_with("xci") { 3 } else if ident.starts_with("ci") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
     if ident.len() == prefix { return false }
     for i in prefix..ident.len() { if !is_digit(ident.byte(i)) { return false } }
@@ -354,7 +396,7 @@ priv fn is_generated_name(ident: str) -> bool {
 /// Names that exports must not take: the public API and every runtime function.
 priv fn reserved_names(package: str) -> Set<str> {
     let names: Set<str> = Set.new()
-    for text in [MEMORY, STRICT, HEAP, FAST] {
+    for text in [MEMORY, STRICT, SIMD, STRICT_SIMD, HEAP, FAST] {
         let first = true
         for part in text.split_views("fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }

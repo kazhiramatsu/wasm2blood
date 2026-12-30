@@ -3,18 +3,56 @@ namespace harness
 // Random modules in which every value matters: each function mixes all its variables into its result, and the caller uses
 // that. A single wrong operation therefore shows, which it rarely does in what `wasm-tools smith` writes.
 
-const TYPES: [u8; 4] = [I32, I64, F32, F64]
+const TYPES: [u8; 5] = [I32, I64, F32, F64, V128]
 /// Global 0 counts down with each call and loop iteration; at zero, functions return at once and loops end.
 const FUEL: i64 = 3000
 /// Globals after the fuel, one of each type.
-const GLOBALS: u64 = 4
+const GLOBALS: u64 = 5
 /// Random bytes at the start of the memory, where most addresses point.
 const DATA: u64 = 4200
-/// Function indices of the helpers: two that make every NaN the same one, and one that changes globals and memory.
+/// Function indices of the helpers: two that make every NaN the same one, one that changes globals and memory, two that make every
+/// NaN in the lanes of a vector the same one, and one that makes a number from a vector.
 const CANON32: u8 = 0
 const CANON64: u8 = 1
 const TOUCH: u8 = 2
-const FIRST: u64 = 3
+const LANES32: u8 = 3
+const LANES64: u8 = 4
+const FOLD: u8 = 5
+const FIRST: u64 = 6
+
+// The opcodes of instructions for vectors, by what they take besides a vector and what they give.
+const VECTORS: [u8; 120] = [
+    14, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
+    68, 69, 70, 71, 72, 73, 74, 75, 76, 78, 79, 80, 81, 101, 102, 110, 111, 112, 113, 114, 115, 118, 119, 120, 121, 123, 130, 133, 134
+    142, 143, 144, 145, 146, 147, 149, 150, 151, 152, 153, 155, 156, 157, 158, 159, 174, 177, 181, 182, 183, 184, 185, 186, 188, 189
+    190, 191, 206, 209, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 234, 235, 246, 247
+    // Again, those with results that may be a NaN, whose bits are up to the engine.
+    228, 229, 230, 231, 232, 233, 240, 241, 242, 243, 244, 245
+]
+const VECTOR: [u8; 50] = [
+    77, 96, 97, 98, 124, 125, 126, 127, 128, 129, 135, 136, 137, 138, 160, 161, 167, 168, 169, 170, 192, 193, 199, 200, 201, 202, 224, 225
+    236, 237, 248, 249, 250, 251, 252, 253, 254, 255, 94, 95, 103, 104, 105, 106, 116, 117, 122, 148, 227, 239
+]
+const SHIFTS: [u8; 12] = [107, 108, 109, 139, 140, 141, 171, 172, 173, 203, 204, 205]
+const TO_NUMBER: [u8; 9] = [83, 99, 100, 131, 132, 163, 164, 195, 196]
+/// The type of the lanes, how many there are, and the opcodes that make a vector of one number, replace a lane and read one.
+const LANES: [(u8, u64, u8, u8, u8); 8] = [
+    (I32, 16, 15, 23, 21), (I32, 16, 15, 23, 22), (I32, 8, 16, 26, 24), (I32, 8, 16, 26, 25), (I32, 4, 17, 28, 27), (I64, 2, 18, 30, 29)
+    (F32, 4, 19, 32, 31), (F64, 2, 20, 34, 33)
+]
+/// Loads of whole vectors and their largest alignment.
+const VECTOR_LOADS: [(u8, u64); 13] = [
+    (0, 4), (1, 3), (2, 3), (3, 3), (4, 3), (5, 3), (6, 3), (7, 0), (8, 1), (9, 2), (10, 3), (92, 2), (93, 3)
+]
+
+/// Which helper makes the NaNs in the result the same.
+priv fn lanes_of(op: u8) -> Option<u8> {
+    match op {
+        94 | 103 | 104 | 105 | 106 | 227 | 228 | 229 | 230 | 231 | 232 | 233 => .Some(LANES32)
+        95 | 116 | 117 | 122 | 148 | 239 | 240 | 241 | 242 | 243 | 244 | 245 => .Some(LANES64)
+        _ => .None
+    }
+}
 
 /// The type of a function: parameters and one result.
 struct Shape { params: Vec<u8>, result: u8 }
@@ -24,6 +62,8 @@ struct Body {
     random: Random
     /// The functions that may be called.
     kinds: Vec<Shape>
+    /// How many of `TYPES` are in use.
+    types: u64
     /// Parameters, variables and, as they turn out to be needed, one counter per loop.
     locals: Vec<u8>
     /// Whether a jump to each enclosing label carries a value.
@@ -39,24 +79,29 @@ struct Body {
 
 fn random_module(mut random: Random) -> Vec<u8> {
     let count = 1 + random.below(6)
-    let kinds: Vec<Shape> = [Shape { params: [F32], result: F32 }, Shape { params: [F64], result: F64 }, Shape { params: [I32], result: I32 }]
-    let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch()]
+    let kinds: Vec<Shape> = [
+        Shape { params: [F32], result: F32 }, Shape { params: [F64], result: F64 }, Shape { params: [I32], result: I32 }
+        Shape { params: [V128], result: V128 }, Shape { params: [V128], result: V128 }, Shape { params: [V128], result: I64 }
+    ]
+    let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(), same_lanes(F32), same_lanes(F64), fold()]
+    // A third of the modules has no vectors: those are smaller and get further.
+    let types = if random.below(3) == 0 { 4u64 } else { 5u64 }
     for _ in 0..count {
         let params: Vec<u8> = []
-        for _ in 0..random.below(5) { params.push(TYPES[random.below(4)]) }
-        kinds.push(Shape { params, result: TYPES[random.below(4)] })
+        for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
+        kinds.push(Shape { params, result: TYPES[random.below(types)] })
     }
     for index in 0..count {
         let kind = kinds[FIRST + index].clone()
         let locals = kind.params.clone()
-        for _ in 0..1 + random.below(7) { locals.push(TYPES[random.below(4)]) }
+        for _ in 0..1 + random.below(7) { locals.push(TYPES[random.below(types)]) }
         let witness = locals.len()
         locals.push(I64)
         let budget = 100 + random.below(900)
         let branchy = random.below(3) == 0
         // Only earlier functions are called, so there is no recursion.
         let callable = kinds.view_of()[0..FIRST + index].to_vec()
-        let b = Body { out: [], random, kinds: callable, locals, labels: [], witness, result: kind.result, budget, branchy }
+        let b = Body { out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, budget, branchy }
         bodies.push(b.function(kind.params.len()))
         random = b.random
     }
@@ -75,13 +120,13 @@ fn random_module(mut random: Random) -> Vec<u8> {
         kinds.push(kind)
         bodies.push(out)
     }
-    let types: Vec<Vec<u8>> = []
+    let signatures: Vec<Vec<u8>> = []
     let functions: Vec<Vec<u8>> = []
     for n in 0..kinds.len() {
         let one: Vec<u8> = [0x60, kinds[n].params.len().to_u8()]
         one.push_bytes(kinds[n].params)
         one.push_bytes([1, kinds[n].result])
-        types.push(one)
+        signatures.push(one)
         functions.push([n.to_u8()])
     }
     let exports: Vec<Vec<u8>> = []
@@ -102,13 +147,14 @@ fn random_module(mut random: Random) -> Vec<u8> {
     for _ in 0..DATA { data.push(random.bits().to_u8()) }
 
     let out: Vec<u8> = [0, 'a', 's', 'm', 1, 0, 0, 0]
-    section(mut out, 1, types)
+    section(mut out, 1, signatures)
     section(mut out, 3, functions)
     section(mut out, 4, [[0x70, 0, 16]])
     section(mut out, 5, [[1, 1, 3]])
     section(mut out, 6, [
         [I32, 1, 0x41, 0, 0x0b], [I32, 1, 0x41, 7, 0x0b], [I64, 1, 0x42, 9, 0x0b], [F32, 1, 0x43, 0, 0, 0x80, 0x3f, 0x0b]
         [F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, 0x0b]
+        [V128, 1, 0xfd, 12, 1, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 248, 191, 0x0b]
     ])
     section(mut out, 7, exports)
     section(mut out, 9, [elements])
@@ -134,6 +180,18 @@ priv fn canonical(ty: u8) -> Vec<u8> {
     out
 }
 
+/// The same for the lanes of a vector.
+priv fn same_lanes(ty: u8) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0x20, 0, 0xfd, 12]
+    let nan: Vec<u8> = if ty == F32 { [0, 0, 0xc0, 0x7f, 0, 0, 0xc0, 0x7f] } else { [0, 0, 0, 0, 0, 0, 0xf8, 0x7f] }
+    for _ in 0..2 { out.push_bytes(nan) }
+    out.push_bytes([0x20, 0, 0x20, 0, 0xfd, if ty == F32 { 65 } else { 71 }, 0xfd, 82, 0x0b])
+    out
+}
+
+/// rotl(low, 29) + high
+priv fn fold() -> Vec<u8> { [0, 0x20, 0, 0xfd, 29, 0, 0x42, 29, 0x89, 0x20, 0, 0xfd, 29, 1, 0x7c, 0x0b] }
+
 /// Changes every global but the fuel, and the eight bytes at the address that it is given.
 priv fn touch() -> Vec<u8> {
     [
@@ -141,6 +199,7 @@ priv fn touch() -> Vec<u8> {
         0x23, 1, 0x41, 1, 0x6a, 0x24, 1 // i32 + 1
         0x23, 2, 0x42, 3, 0x7c, 0x24, 2 // i64 + 3
         0x23, 1, 0xb2, 0x24, 3, 0x23, 2, 0xb9, 0x24, 4 // The others, made from those.
+        0x23, 5, 0x23, 1, 0xfd, 17, 0xfd, 110, 0x24, 5
         0x20, 0, 0x41, 0xff, 0x1f, 0x71, 0x20, 0, 0x41, 0xff, 0x1f, 0x71 // The address, twice.
         0x29, 0, 0, 0x42, 0x7f, 0x85, 0x37, 0, 0 // All bits the other way round.
         0x23, 1, 0x0b
@@ -171,7 +230,18 @@ priv fn Body.put(mut b: Body, bytes: [u8]) { b.out.push_bytes(bytes) }
 
 priv fn Body.below(mut b: Body, n: u64) -> u64 { b.random.below(n) }
 
-priv fn Body.ty(mut b: Body) -> u8 { TYPES[b.random.below(4)] }
+/// Where there are vectors, a third of everything: they have many more instructions than the others.
+priv fn Body.ty(mut b: Body) -> u8 { if b.types == 5 && b.random.below(6) == 0 { V128 } else { TYPES[b.random.below(b.types)] } }
+
+/// One of the types of numbers.
+priv fn Body.number(mut b: Body) -> u8 { TYPES[b.random.below(4)] }
+
+/// An instruction for vectors, followed by what makes its NaNs the same.
+priv fn Body.vector(mut b: Body, op: u8) {
+    b.out.push(0xfd)
+    unsigned(mut b.out, op.to_u64())
+    if lanes_of(op) is .Some(c) { b.put([0x10, c]) }
+}
 
 priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
     // Without fuel, return at once.
@@ -207,7 +277,8 @@ priv fn Body.mix(mut b: Body) {
         I32 => b.put([0x42, 32, 0x88, 0xa7])
         I64 => {}
         F32 => b.put([0x42, 32, 0x88, 0xa7, 0xbe])
-        _ => b.out.push(0xbf)
+        F64 => b.out.push(0xbf)
+        _ => b.put([0xfd, 18])
     }
 }
 
@@ -215,7 +286,7 @@ priv fn Body.canon(mut b: Body, ty: u8) { if canon(ty) is .Some(c) { b.put([0x10
 
 priv fn Body.bits(mut b: Body, ty: u8) {
     b.canon(ty)
-    match ty { I32 => b.out.push(0xad), F32 => b.put([0xbc, 0xad]), F64 => b.out.push(0xbd), _ => {} }
+    match ty { I32 => b.out.push(0xad), F32 => b.put([0xbc, 0xad]), F64 => b.out.push(0xbd), V128 => b.put([0x10, FOLD]), _ => {} }
 }
 
 priv fn Body.local(mut b: Body, op: u8, index: u64) {
@@ -270,9 +341,17 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.value(ty, 4)
         b.local(0x21, local)
     } else if what == 4 {
-        let global = 1 + b.below(GLOBALS)
+        let global = 1 + b.below(std.num.min(GLOBALS, b.types))
         b.value(TYPES[global - 1], 3)
         b.put([0x24, global.to_u8()])
+    } else if what <= 6 && b.types == 5 && b.below(3) == 0 {
+        // A whole vector or one lane.
+        let size = b.below(5)
+        b.address()
+        b.value(V128, 3)
+        b.out.push(0xfd)
+        b.access(if size == 4 { 11 } else { 88 + size.to_u8() }, size)
+        if size < 4 { b.out.push(b.below(16 >> size).to_u8()) }
     } else if what <= 6 {
         let (op, ty, align) = STORES[b.below(9)]
         b.address()
@@ -491,20 +570,51 @@ priv fn Body.constant(mut b: Body, ty: u8) {
     } else if ty == F32 {
         b.out.push(0x43)
         b.little(std.f64.to_f32(std.f64.from_bits(float)).to_bits().to_u64(), 4)
-    } else {
+    } else if ty == F64 {
         b.out.push(0x44)
         b.little(float, 8)
+    } else {
+        b.put([0xfd, 12])
+        // Lanes of 8, 16, 32 or 64 bits: the same everywhere but for one, or numbers with a point.
+        let kind = b.below(7)
+        let size = if kind < 4 { 1u64 << kind } else { 8 }
+        let odd = b.below(16 / size)
+        for n in 0..16 / size {
+            let value = match kind {
+                4 => std.f64.to_f32(std.f64.from_bits(FLOATS[b.below(16)])).to_bits().to_u64() | std.f64.to_f32(std.f64.from_bits(FLOATS[b.below(16)])).to_bits().to_u64() << 32
+                5 => FLOATS[b.below(16)]
+                6 => b.random.bits()
+                _ => if n == odd { INTEGERS[b.below(14)].to_u64() } else { bits.to_u64() }
+            }
+            b.little(value, size)
+        }
     }
 }
 
 /// The global of a type.
-priv fn global(ty: u8) -> u8 { match ty { I32 => 1, I64 => 2, F32 => 3, _ => 4 } }
+priv fn global(ty: u8) -> u8 { match ty { I32 => 1, I64 => 2, F32 => 3, F64 => 4, _ => 5 } }
 
 const LOADS32: [(u8, u64); 5] = [(0x28, 2), (0x2c, 0), (0x2d, 0), (0x2e, 1), (0x2f, 1)]
 const LOADS64: [(u8, u64); 7] = [(0x29, 3), (0x30, 0), (0x31, 0), (0x32, 1), (0x33, 1), (0x34, 2), (0x35, 2)]
 
 priv fn Body.load(mut b: Body, ty: u8) {
+    if ty == V128 && b.below(3) == 0 {
+        // One lane.
+        let size = b.below(4)
+        b.address()
+        b.value(V128, 1)
+        b.out.push(0xfd)
+        b.access(84 + size.to_u8(), size)
+        b.out.push(b.below(16 >> size).to_u8())
+        return
+    }
     b.address()
+    if ty == V128 {
+        let (op, align) = VECTOR_LOADS[b.below(13)]
+        b.out.push(0xfd)
+        b.access(op, align)
+        return
+    }
     let (op, align): (u8, u64) = match ty { I32 => LOADS32[b.below(5)], I64 => LOADS64[b.below(7)], F32 => (0x2a, 2), _ => (0x2b, 3) }
     b.access(op, align)
 }
@@ -573,7 +683,13 @@ priv fn Body.value(mut b: Body, ty: u8, most: u64) {
 
 /// `old op new`, where the place that `old` was read from is written before `op`: the old value must survive.
 priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
-    let (load, store, add): (u8, u8, u8) = match ty { I32 => (0x28, 0x36, 0x6a), I64 => (0x29, 0x37, 0x7c), F32 => (0x2a, 0x38, 0x92), _ => (0x2b, 0x39, 0xa0) }
+    let (load, store, add): (Vec<u8>, Vec<u8>, Vec<u8>) = match ty {
+        I32 => ([0x28, 0, 0], [0x36, 0, 0], [0x6a])
+        I64 => ([0x29, 0, 0], [0x37, 0, 0], [0x7c])
+        F32 => ([0x2a, 0, 0], [0x38, 0, 0], [0x92])
+        F64 => ([0x2b, 0, 0], [0x39, 0, 0], [0xa0])
+        _ => ([0xfd, 0, 0, 0], [0xfd, 11, 0, 0], [0xfd, 110])
+    }
     let at = b.below(4000).to_i64()
     let g = global(ty)
     let kind = b.below(6)
@@ -588,7 +704,7 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
                 b.put([0x23, g])
             } else {
                 b.int(at)
-                b.put([load, 0, 0])
+                b.put(load)
             }
         }
     } else if kind == 2 {
@@ -597,17 +713,17 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
         b.put([0x24, g, 0x23, g])
     } else if kind == 3 {
         b.int(at)
-        b.put([load, 0, 0])
+        b.put(load)
         b.int(at)
         b.value(ty, depth)
         b.canon(ty)
-        b.put([store, 0, 0])
+        b.put(store)
         b.int(at)
-        b.put([load, 0, 0])
+        b.put(load)
     } else {
         // Copies of 16 bytes have code of their own. Here they overlap what is read and, often, themselves.
         b.int(at)
-        b.put([load, 0, 0])
+        b.put(load)
         let to = at - b.below(12).to_i64()
         let from = at + b.below(24).to_i64() - 12
         b.int(std.num.max(to, 0))
@@ -616,9 +732,9 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
         b.int(sizes[b.below(5)])
         b.put([0xfc, 10, 0, 0])
         b.int(at)
-        b.put([load, 0, 0])
+        b.put(load)
     }
-    b.out.push(add)
+    b.put(add)
 }
 
 priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
@@ -641,6 +757,20 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
 }
 
 priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {
+    if ty == V128 {
+        b.value(V128, depth)
+        if b.below(5) == 0 { b.statements(1, 0) }
+        b.value(V128, depth)
+        if b.below(8) == 0 {
+            // Any lanes, or some that processors have instructions for.
+            b.put([0xfd, 13])
+            let (by, from) = (b.below(4), b.below(16))
+            for n in 0..16 { b.out.push(match by { 0 => b.below(32), 1 => from + n, 2 => n ^ from, _ => n / 2 + n % 2 * 16 + from / 8 * 8 }.to_u8()) }
+        } else {
+            b.vector(VECTORS[b.below(VECTORS.len())])
+        }
+        return
+    }
     if ty == I32 && b.below(4) == 0 {
         b.compare(depth)
         return
@@ -671,7 +801,20 @@ priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {
 }
 
 priv fn Body.compare(mut b: Body, depth: u64) {
-    let ty = b.ty()
+    if b.types == 5 && b.below(4) == 0 && b.any_local(V128) is .Some(local) {
+        // Whether the lanes of a mask are both 0, which the converter writes together.
+        b.value(V128, depth)
+        b.value(V128, depth)
+        b.vector(214 + b.below(6).to_u8())
+        b.local(0x22, local)
+        let first = b.below(2).to_u8()
+        b.put([0xfd, 29, first])
+        b.local(0x20, local)
+        b.put([0xfd, 29, if b.below(5) == 0 { first } else { 1 - first }, 0x84])
+        match b.below(3) { 0 => b.out.push(0x50), 1 => b.put([0x42, 0, 0x52]), _ => b.put([0x42, 0, 0x51]) }
+        return
+    }
+    let ty = b.number()
     let (first, count): (u8, u64) = match ty { I32 => (0x46, 10), I64 => (0x51, 10), F32 => (0x5b, 6), _ => (0x61, 6) }
     b.value(ty, depth)
     b.value(ty, depth)
@@ -682,6 +825,34 @@ const UNARY32: [u8; 7] = [0x67, 0x68, 0x69, 0xc0, 0xc1, 0x45, 0x50]
 const UNARY64: [u8; 6] = [0x79, 0x7a, 0x7b, 0xc2, 0xc3, 0xc4]
 
 priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
+    if ty == V128 {
+        let op = VECTOR[b.below(VECTOR.len())]
+        match b.below(9) {
+            0 => {
+                b.value(V128, depth)
+                b.value(V128, depth)
+                b.value(V128, depth)
+                b.vector(82)
+            }
+            1 | 2 => {
+                b.value(V128, depth)
+                b.value(I32, depth)
+                b.vector(SHIFTS[b.below(12)])
+            }
+            3 => b.sums(depth)
+            _ => {
+                if lanes_of(op) is .Some(_) && b.below(3) > 0 {
+                    let ty = if lanes_of(op) == .Some(LANES32) && op != 94 || op == 95 { F32 } else { F64 }
+                    b.halves(ty, depth)
+                    b.vector(if ty == F32 { 19 } else { 20 })
+                } else {
+                    b.value(V128, depth)
+                }
+                b.vector(op)
+            }
+        }
+        return
+    }
     if (ty == F32 || ty == F64) && b.below(6) == 0 {
         // A sign in front of a number, which must not become part of it.
         let which = b.below(3)
@@ -700,6 +871,31 @@ priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
     b.out.push(op)
 }
 
+/// Sums of bytes or of their products, which the converter writes together, and what looks like them.
+priv fn Body.sums(mut b: Body, depth: u64) {
+    let half = b.below(4).to_u8()
+    match b.below(3) {
+        0 => {
+            b.value(V128, depth)
+            b.vector(135 + half)
+            b.value(V128, depth)
+            b.vector(135 + if b.below(5) == 0 { b.below(4).to_u8() } else { half })
+            b.vector(186)
+            return
+        }
+        1 => {
+            b.value(V128, depth)
+            b.value(V128, depth)
+            b.vector(156 + half)
+        }
+        _ => {
+            b.value(V128, depth)
+            b.vector(124 + half / 2)
+        }
+    }
+    b.vector(126 + if b.below(5) == 0 { 1 - half / 2 } else { half / 2 })
+}
+
 /// A multiple of 0.5 from -8 to 7.5, for what rounds: most other numbers here are whole ones, or too large for a fraction.
 priv fn Body.halves(mut b: Body, ty: u8, depth: u64) {
     b.value(I32, depth)
@@ -714,6 +910,27 @@ const TO_F32: [(u8, u8, u8); 6] = [(I32, 0xb2, 255), (I32, 0xb3, 255), (I64, 0xb
 const TO_F64: [(u8, u8, u8); 6] = [(I32, 0xb7, 255), (I32, 0xb8, 255), (I64, 0xb9, 255), (I64, 0xba, 255), (F32, 0xbb, 255), (I64, 0xbf, 255)]
 
 priv fn Body.convert(mut b: Body, ty: u8, depth: u64) {
+    if ty == V128 {
+        let (lane, count, splat, replace, _) = LANES[b.below(8)]
+        let one = b.below(2) == 0
+        if one { b.value(V128, depth) }
+        b.value(lane, depth)
+        b.canon(lane)
+        b.vector(if one { replace } else { splat })
+        if one { b.out.push(b.below(count).to_u8()) }
+        return
+    }
+    if b.types == 5 && b.below(4) == 0 {
+        b.value(V128, depth)
+        if ty == I32 && b.below(2) == 0 {
+            b.vector(TO_NUMBER[b.below(9)])
+            return
+        }
+        let (_, count, _, _, read) = LANES[match ty { I32 => b.below(5), I64 => 5, F32 => 6, _ => 7 }]
+        b.vector(read)
+        b.out.push(b.below(count).to_u8())
+        return
+    }
     // Conversions that trap are rare.
     let traps = b.below(60) == 0
     let (from, op, more): (u8, u8, u8) = if traps && (ty == I32 || ty == I64) {

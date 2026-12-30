@@ -1,9 +1,9 @@
 name: Mutants
 
-# Does fuzzing find mistakes? Puts known ones into the converter, one at a time.
+# Do fuzzing and our own tests find mistakes? Puts known ones into the converter, one at a time.
 on:
   push:
-    paths: ["tests/mutants/**", "harness/blood/fuzz.blood", "harness/blood/random.blood", ".github/workflows/mutants.yml"]
+    paths: ["tests/mutants/**", "harness/blood/fuzz.blood", "harness/blood/random.blood", "tests/scripts/**", ".github/workflows/mutants.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,8 @@ jobs:
             name=$(basename "$patch" .patch)
             case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
             git apply "$patch"
-            ./harness.sh fuzz --again --mode "$mode" > mutant.log 2>&1 || true
+            ./harness.sh spec combined simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 > mutant.log 2>&1 || true
+            ./harness.sh fuzz --again --mode "$mode" >> mutant.log 2>&1 || true
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.
             if grep -q '^FAILED .* gave ' mutant.log; then
