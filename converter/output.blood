@@ -512,6 +512,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(p.imports[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
+        write_real_name(mut out, wasm, p.module.imports[i], p.imports[i])
         let throws = p.asks.func(i).throws
         if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
         write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, Needs { throws })
@@ -526,7 +527,19 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         }
         out.push_str("\n}\n")
     }
-    write_host_imports(mut out, p.module, p.imports)
+    write_host_imports(mut out, p.module, wasm, p.imports)
+}
+
+/// What an import is called in the module, if its function here has another name. Some compilers have a constant for each string, whose
+/// name is the string. All but printable ASCII is escaped, so that the name cannot end the comment.
+fn write_real_name(mut out: std.bytes.Bytes, wasm: [u8], import: Import, name: str) {
+    let (from, item) = (text_of(wasm, import.from), text_of(wasm, import.name))
+    if name == "import_${from}_$item" { return }
+    out.push_str("// \"")
+    write_escaped(mut out, item)
+    out.push_str("\" of \"")
+    write_escaped(mut out, from)
+    out.push_str("\"\n")
 }
 
 /// The host function behind each import: first those of functions, then the others. Imports that differ only in punctuation, or in type, get different names.
