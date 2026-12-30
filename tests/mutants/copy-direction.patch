@@ -1,6 +1,6 @@
---- a/runtime/memory.blood
-+++ b/runtime/memory.blood
-@@ -157,7 +157,7 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+--- a/runtime/memory32.blood
++++ b/runtime/memory32.blood
+@@ -44,7 +44,7 @@ priv fn copy_all(move w: [u8], d: i32, s: i32, n: i32) {
      }
      return
    }

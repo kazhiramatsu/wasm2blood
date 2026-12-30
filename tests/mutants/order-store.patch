@@ -1,10 +1,10 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
 @@ -702,7 +702,6 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails
+         w.before_change(memory)
          let value = w.pop().id
-         let address = w.pop().id
-         address = w.in_memory(address, memory)
+         let (address, near) = w.place(m, w.pop().id, memory, offset)
 -        w.spill_memory(w.stack.len())
-         w.stmt(Node { kind, a: offset, b: address.raw, c: value.raw }, 0)
+         w.stmt(Node { kind, a: near, b: address.raw, c: value.raw }, 0)
      } else {
          match op {

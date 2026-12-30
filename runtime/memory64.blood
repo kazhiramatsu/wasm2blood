@@ -1,0 +1,60 @@
+// Linear memory with addresses of 64 bits. Those of any other memory become 64 bits long too. Every access compares its address with
+// RESERVED, a power of two. LEN is 16 MiB more, so the offset needs no check.
+
+@inline(always)
+priv fn place(address: i64) -> u64 {
+  let a: u64 = address.to_u64()
+  if a >= RESERVED { assert false }
+  a
+}
+
+/// The address itself, for the rare offsets of more than 23 bits.
+@inline(always) @overflow(wrap)
+priv fn far(address: i64, offset: u64) -> i64 {
+  let a: u64 = place(address)
+  if offset >= RESERVED - a { assert false }
+  (a + offset).to_i64()
+}
+
+@inline(always) priv fn copy(mut m: [u8], d: i64, s: i64, n: i64) { copy_all(move m, d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i64, v: i32, n: i64) { fill_all(move m, d, v, n) }
+
+// Up to 16 bytes are read before anything is written, so it does not matter how they overlap.
+@inline(never) @overflow(wrap)
+priv fn copy_all(move w: [u8], d: i64, s: i64, n: i64) {
+  let m: [u8] = own(mut w)
+  let size: u64 = n.to_u64()
+  assert size <= RESERVED && d.to_u64() <= RESERVED - size && s.to_u64() <= RESERVED - size
+  if size > 16u64 {
+    std.slice.copy_within(mut m, d.to_u64(), s.to_u64(), size)
+  } else if size >= 8u64 {
+    let x: i64 = ld64(m, s, 0u64)
+    let y: i64 = ld64(m, s + n - 8i64, 0u64)
+    st64(mut m, d, 0u64, x)
+    st64(mut m, d + n - 8i64, 0u64, y)
+  } else if size >= 4u64 {
+    let x: i32 = ld32(m, s, 0u64)
+    let y: i32 = ld32(m, s + n - 4i64, 0u64)
+    st32(mut m, d, 0u64, x)
+    st32(mut m, d + n - 4i64, 0u64, y)
+  } else if size != 0u64 {
+    let half: i64 = (size >> 1u64).to_i64()
+    let x: i32 = ld8u(m, s, 0u64)
+    let y: i32 = ld8u(m, s + half, 0u64)
+    let z: i32 = ld8u(m, s + n - 1i64, 0u64)
+    st8(mut m, d, 0u64, x)
+    st8(mut m, d + half, 0u64, y)
+    st8(mut m, d + n - 1i64, 0u64, z)
+  }
+}
+@inline(always) @overflow(wrap)
+priv fn copy16(mut m: [u8], d: i64, s: i64) {
+  let x: i64 = ld64(m, s, 0u64)
+  let y: i64 = ld64(m, s, 8u64)
+  st64(mut m, d, 0u64, x)
+  st64(mut m, d, 8u64, y)
+}
+priv fn fill_all(move w: [u8], d: i64, v: i32, n: i64) {
+  let m: [u8] = own(mut w)
+  std.slice.fill(mut m[d.to_u64()..d.to_u64() + n.to_u64()], v.to_u8())
+}

@@ -437,24 +437,27 @@ fn Validator.close(mut v: Validator, m: Module) -> Block fails { Fault } {
     block
 }
 
-/// Reads alignment and offset.
-fn Validator.memory_argument(mut v: Validator, m: Module, mut r: Reader, most: u8) fails { Fault } {
+/// Reads alignment and offset. Returns the type of the address.
+fn Validator.memory_argument(mut v: Validator, m: Module, mut r: Reader, most: u8) -> Ty fails { Fault } {
     let align = r.u32()?
     let memory = if align & 64 != 0 { r.u32()? } else { 0u32 }
     if (align & ~64u32) > most { fail Fault.Alignment }
-    let _offset = r.u32()?
     if memory >= m.memories.len() { fail Fault.NoMemory }
+    let wide = m.memories[memory].wide
+    // As in [[Reader.limits]].
+    if r.u64()? >> 32 != 0 && !wide { fail Fault.Number }
+    index_type(wide)
 }
 
 fn Validator.access(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { Fault } {
     let access = ACCESSES[op - 0x28]
-    v.memory_argument(m, mut r, access.align)?
+    let address = v.memory_argument(m, mut r, access.align)?
     if op < 0x36 {
-        v.pop(.I32)?
+        v.pop(address)?
         v.stack.push(access.ty)
     } else {
         v.pop(access.ty)?
-        v.pop(.I32)?
+        v.pop(address)?
     }
 }
 
@@ -464,9 +467,15 @@ fn Validator.local(v: Validator, mut r: Reader) -> Ty fails { Fault } {
     v.locals[index]
 }
 
-fn memory_index(m: Module, mut r: Reader) fails { Fault } {
-    if r.u32()? >= m.memories.len() { fail Fault.NoMemory }
+/// The type of addresses in the memory that comes next.
+fn memory_index(m: Module, mut r: Reader) -> Ty fails { Fault } {
+    let index = r.u32()?
+    if index >= m.memories.len() { fail Fault.NoMemory }
+    index_type(m.memories[index].wide)
 }
+
+/// The type of a number that has to fit both.
+fn shorter(a: Ty, b: Ty) -> Ty { if a == .I32 { a } else { b } }
 
 fn table_index(m: Module, mut r: Reader) -> u32 fails { Fault } {
     let index = r.u32()?
@@ -537,7 +546,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             if v.scanning && !v.indirect.contains(call) { v.indirect.push(call) }
             if v.scanning && !m.tags.is_empty() { if op == 0x11 { v.risk(.Indirect(call), func) } else { v.expose(.Indirect(call), func) } }
             if v.scanning && op == 0x13 { v.tails.push(Tail { from: func, to: call, indirect: true }) }
-            v.pop(.I32)?
+            v.pop(index_type(m.tables[table].wide))?
             v.called(m, m.types[index], op == 0x13)?
         }
         0x1a => { let _ = v.pop_any()? }
@@ -582,23 +591,20 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0x25 => {
             let table = table_index(m, mut r)?
             v.read[table] = true
-            v.pop(.I32)?
+            v.pop(index_type(m.tables[table].wide))?
             v.stack.push(m.tables[table].ty)
         }
         0x26 => {
             let table = table_index(m, mut r)?
             v.written[table] = true
             v.pop(m.tables[table].ty)?
-            v.pop(.I32)?
+            v.pop(index_type(m.tables[table].wide))?
         }
-        0x3f => {
-            memory_index(m, mut r)?
-            v.stack.push(.I32)
-        }
+        0x3f => v.stack.push(memory_index(m, mut r)?)
         0x40 => {
-            memory_index(m, mut r)?
-            v.pop(.I32)?
-            v.stack.push(.I32)
+            let ty = memory_index(m, mut r)?
+            v.pop(ty)?
+            v.stack.push(ty)
         }
         0x41 => {
             let _ = r.signed(32)?
@@ -700,8 +706,11 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         return true
     }
     if op == 10 || op == 11 {
-        for _ in op..12 { memory_index(m, mut r)? }
-        v.pop_numbers(3)?
+        let to = memory_index(m, mut r)?
+        let from: Ty = if op == 10 { memory_index(m, mut r)? } else { .I32 }
+        v.pop(if op == 10 { shorter(to, from) } else { to })?
+        v.pop(from)?
+        v.pop(to)?
         return true
     }
     match op {
@@ -711,8 +720,10 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             if m.data_count is .None || segment >= count { fail Fault.Index }
             if op == 8 {
                 v.inits = true
-                memory_index(m, mut r)?
-                v.pop_numbers(3)?
+                let to = memory_index(m, mut r)?
+                v.pop(.I32)?
+                v.pop(.I32)?
+                v.pop(to)?
             }
         }
         12 => {
@@ -721,7 +732,9 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             if segment >= m.elements.len() { fail Fault.Index }
             if !m.elements[segment].ty.fits(m.tables[table].ty) { fail Fault.Mismatch }
             v.written[table] = true
-            v.pop_numbers(3)?
+            v.pop(.I32)?
+            v.pop(.I32)?
+            v.pop(index_type(m.tables[table].wide))?
         }
         13 => { if r.u32()? >= m.elements.len() { fail Fault.Index } }
         14 => {
@@ -730,26 +743,31 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             if !m.tables[from].ty.fits(m.tables[to].ty) { fail Fault.Mismatch }
             v.written[to] = true
             v.read[from] = true
-            v.pop_numbers(3)?
+            let (a, b) = (index_type(m.tables[to].wide), index_type(m.tables[from].wide))
+            v.pop(shorter(a, b))?
+            v.pop(b)?
+            v.pop(a)?
         }
         15 => {
             let table = table_index(m, mut r)?
             v.written[table] = true
-            v.pop(.I32)?
+            let ty = index_type(m.tables[table].wide)
+            v.pop(ty)?
             v.pop(m.tables[table].ty)?
-            v.stack.push(.I32)
+            v.stack.push(ty)
         }
         16 => {
             let table = table_index(m, mut r)?
             v.read[table] = true
-            v.stack.push(.I32)
+            v.stack.push(index_type(m.tables[table].wide))
         }
         17 => {
             let table = table_index(m, mut r)?
             v.written[table] = true
-            v.pop(.I32)?
+            let ty = index_type(m.tables[table].wide)
+            v.pop(ty)?
             v.pop(m.tables[table].ty)?
-            v.pop(.I32)?
+            v.pop(ty)?
         }
         _ => fail Fault.Opcode
     }
@@ -760,7 +778,7 @@ fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) fails { Fault } 
     let .Some(op) = vector_number(r.u32()?, false) else { fail Fault.Opcode }
     let s = SHAPES[op]
     v.vectors = true
-    if s.form is .Load | .Store | .LoadLane | .StoreLane { v.memory_argument(m, mut r, s.align)? }
+    let first = if s.form is .Load | .Store | .LoadLane | .StoreLane { v.memory_argument(m, mut r, s.align)? } else { s.a }
     if s.form is .Lane | .LoadLane | .StoreLane && r.byte()? >= s.lanes { fail Fault.Lane }
     if s.form == .Const { let _ = r.bits()? }
     if s.form == .Shuffle {
@@ -771,10 +789,6 @@ fn Validator.vector(mut v: Validator, m: Module, mut r: Reader) fails { Fault } 
     }
     if s.count > 2 { v.pop(s.c)? }
     if s.count > 1 { v.pop(s.b)? }
-    if s.count > 0 { v.pop(s.a)? }
+    if s.count > 0 { v.pop(first)? }
     if !(s.form is .Store | .StoreLane) { v.stack.push(s.out) }
-}
-
-fn Validator.pop_numbers(mut v: Validator, count: u32) fails { Fault } {
-    for _ in 0..count { v.pop(.I32)? }
 }

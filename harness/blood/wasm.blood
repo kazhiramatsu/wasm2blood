@@ -20,6 +20,8 @@ pub struct Outline {
     /// The type of each function, those imported first.
     functions: Vec<u64>
     exports: Vec<Export>
+    /// For each memory, whether its addresses have 64 bits.
+    wide: Vec<bool>
 }
 
 const I32: u8 = 0x7f
@@ -69,10 +71,12 @@ priv fn Bytes.types(mut b: Bytes) -> Vec<u8> fails { Failure } {
     all
 }
 
-priv fn Bytes.limits(mut b: Bytes) fails { Failure } {
+/// Whether they are for something with addresses or indices of 64 bits.
+priv fn Bytes.limits(mut b: Bytes) -> bool fails { Failure } {
     let flags = b.byte()?
     let _ = b.count()?
     if flags & 1 == 1 { let _ = b.count()? }
+    flags & 4 != 0
 }
 
 priv fn item(kind: u8) -> Item fails { Failure } {
@@ -80,7 +84,7 @@ priv fn item(kind: u8) -> Item fails { Failure } {
 }
 
 fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
-    let o = Outline { imports: [], stateless: true, signatures: [], functions: [], exports: [] }
+    let o = Outline { imports: [], stateless: true, signatures: [], functions: [], exports: [], wide: [] }
     let b = Bytes { bytes: wasm.clone(), at: 8 }
     while b.at < b.bytes.len() {
         let id = b.byte()?
@@ -105,9 +109,9 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
                     }
                     .Table => {
                         let _ = b.byte()?
-                        b.limits()?
+                        let _ = b.limits()?
                     }
-                    .Memory => b.limits()?
+                    .Memory => o.wide.push(b.limits()?)
                     .Global | .Tag => {
                         let _ = b.byte()?
                         let _ = b.count()?
@@ -117,6 +121,8 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
             }
         } else if id == 3 {
             for _ in 0..b.count()? { o.functions.push(b.count()?) }
+        } else if id == 5 {
+            for _ in 0..b.count()? { o.wide.push(b.limits()?) }
         } else if id == 7 {
             for _ in 0..b.count()? {
                 let name = b.name()?

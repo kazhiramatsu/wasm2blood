@@ -1,7 +1,4 @@
-// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
-// once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
-// the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
-priv const LEN: u64 = 4311744512u64
+// Linear memory. See memory32.blood for `LEN`, or memory64.blood if one has addresses of 64 bits.
 
 /// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
@@ -19,14 +16,6 @@ priv fn pass(mut w: [u8]) -> [u8] from { w } { w }
 // many fields of one struct or stack frame then keeps a single base pointer, instead of one pointer per offset.
 @inline(always)
 priv fn put8(mut m: [u8], at: u64, value: u8) { m[at] = value }
-
-/// The address itself, for the rare offsets of more than 23 bits.
-@inline(always) @overflow(wrap)
-priv fn far(address: i32, offset: u64) -> i32 {
-  let a: u64 = address.to_u32().to_u64() + offset
-  if a > 4294967295u64 { assert false }
-  a.to_u32().to_i32()
-}
 
 @inline(always) @overflow(wrap)
 priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
@@ -132,75 +121,6 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
   if pages.to_u32().to_u64() + old.to_u32().to_u64() > g.max_pages.to_u32().to_u64() { return -1 }
   g.pages = old + pages
   old
-}
-
-@inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(move m, d, s, n) }
-@inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(move m, d, v, n) }
-
-// Up to 16 bytes, and the odd end of more, are read before anything is written, so it does not matter how they overlap.
-// No access needs a check of its own once the first line has made sure that no address wraps around.
-@inline(never) @overflow(wrap)
-priv fn copy_all(move w: [u8], d: i32, s: i32, n: i32) {
-  let m: [u8] = own(mut w)
-  let size: u32 = n.to_u32()
-  let last: u64 = 4294967296u64 - size.to_u64()
-  assert d.to_u32().to_u64() <= last && s.to_u32().to_u64() <= last
-  if size <= 16u32 {
-    if size >= 8u32 {
-      let x: i64 = ld64(m, s, 0u64)
-      let y: i64 = ld64(m, s + n - 8i32, 0u64)
-      st64(mut m, d, 0u64, x)
-      st64(mut m, d + n - 8i32, 0u64, y)
-    } else if size >= 4u32 {
-      let x: i32 = ld32(m, s, 0u64)
-      let y: i32 = ld32(m, s + n - 4i32, 0u64)
-      st32(mut m, d, 0u64, x)
-      st32(mut m, d + n - 4i32, 0u64, y)
-    } else if size != 0u32 {
-      let half: i32 = (size >> 1).to_i32()
-      let x: i32 = ld8u(m, s, 0u64)
-      let y: i32 = ld8u(m, s + half, 0u64)
-      let z: i32 = ld8u(m, s + n - 1i32, 0u64)
-      st8(mut m, d, 0u64, x)
-      st8(mut m, d + half, 0u64, y)
-      st8(mut m, d + n - 1i32, 0u64, z)
-    }
-    return
-  }
-  if d.to_u32() - s.to_u32() >= size {
-    let x: i64 = ld64(m, s + n - 16i32, 0u64)
-    let y: i64 = ld64(m, s + n - 16i32, 8u64)
-    let i: u32 = 0
-    while i < size - 16u32 {
-      copy16(mut m, d + i.to_i32(), s + i.to_i32())
-      i = i + 16u32
-    }
-    st64(mut m, d + n - 16i32, 0u64, x)
-    st64(mut m, d + n - 16i32, 8u64, y)
-  } else {
-    // The target starts inside the source.
-    let x: i64 = ld64(m, s, 0u64)
-    let y: i64 = ld64(m, s, 8u64)
-    let i: u32 = size
-    while i > 16u32 {
-      i = i - 16u32
-      copy16(mut m, d + i.to_i32(), s + i.to_i32())
-    }
-    st64(mut m, d, 0u64, x)
-    st64(mut m, d, 8u64, y)
-  }
-}
-@inline(always) @overflow(wrap)
-priv fn copy16(mut m: [u8], d: i32, s: i32) {
-  let x: i64 = ld64(m, s, 0u64)
-  let y: i64 = ld64(m, s, 8u64)
-  st64(mut m, d, 0u64, x)
-  st64(mut m, d, 8u64, y)
-}
-priv fn fill_all(move w: [u8], d: i32, v: i32, n: i32) {
-  let m: [u8] = own(mut w)
-  let a: u64 = d.to_u32().to_u64()
-  std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
 }
 
 // Trapping float-to-int conversions. The bounds are the nearest values outside the target range.

@@ -1,11 +1,11 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -931,7 +931,7 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
+@@ -961,7 +961,7 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
+     // The count has 64 bits if both memories are wide.
+     let n = w.widened(m, w.pop().id, if op == 10 && m.memories[memory].wide { from } else { memory })
      let b = w.pop().id
-     let a = w.pop().id
-     a = w.in_memory(a, memory)
--    b = w.in_memory(b, from)
-+    b = w.in_memory(b, memory)
+-    if op == 10 { b = w.in_memory(w.widened(m, b, from), from) }
++    if op == 10 { b = w.in_memory(w.widened(m, b, from), memory) }
+     let a = w.in_memory(w.widened(m, w.pop().id, memory), memory)
      w.spill_memory(w.stack.len())
      w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
- }

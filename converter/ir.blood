@@ -48,6 +48,10 @@ const EVAL: u32 = 0xe2
 const SEQ: u32 = 0xe3
 /// `a`: address, `b`: memory. Stands for an address wherever that is not one in the first memory.
 const IN_MEMORY: u32 = 0xfb
+/// `a`: address of 64 bits, `b` and `c`: an offset that takes more than 32. Their sum, if it is in the memory at all.
+const FAR: u32 = 0xfc
+/// `a`: number of 64 bits. The same with 32, or the largest one.
+const NARROW: u32 = 0xfd
 /// `a`, `b`, `c`: the operands. Stores, 0x36 to 0x3e, hold the offset, the address and the value.
 const MEM_COPY: u32 = 0xe5
 const MEM_FILL: u32 = 0xe6

@@ -1,0 +1,17 @@
+
+// Strict mode for addresses of 64 bits.
+
+/// The sum of address and offset, which must not wrap around.
+@inline(always) @overflow(wrap)
+priv fn within(address: i64, offset: u64, size: u64, pages: i32) -> i64 {
+  let end: u64 = pages.to_u32().to_u64() << 16u64
+  let a: u64 = address.to_u64()
+  if a > end || size > end || a + offset + size > end { assert false }
+  (a + offset).to_i64()
+}
+@inline(always)
+priv fn copy_in(mut m: [u8], d: i64, s: i64, n: i64, pages: i32) {
+  copy(mut m, within(d, 0u64, n.to_u64(), pages), within(s, 0u64, n.to_u64(), pages), n)
+}
+@inline(always)
+priv fn fill_in(mut m: [u8], d: i64, v: i32, n: i64, pages: i32) { fill(mut m, within(d, 0u64, n.to_u64(), pages), v, n) }

@@ -1,11 +1,11 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -1015,7 +1015,7 @@ priv fn Lower.vector(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
+@@ -1052,7 +1052,7 @@ priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported
+         }
      }
      if accesses {
-         node.a = offset
--        node.b = w.in_memory(node_id(node.b), memory).raw
-+        if s.form != .LoadLane { node.b = w.in_memory(node_id(node.b), memory).raw }
+-        let (address, near) = w.place(m, node_id(node.b), memory, offset)
++        let (address, near) = w.place(m, node_id(node.b), if s.form == .LoadLane { 0 } else { memory }, offset)
+         node.a = near
+         node.b = address.raw
      }
-     if s.form is .Store | .StoreLane {
-         w.spill_memory(w.stack.len())

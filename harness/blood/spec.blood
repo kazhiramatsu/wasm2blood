@@ -4,7 +4,7 @@ namespace harness
 // a program is started again for each command that traps, without that command.
 
 /// Differences that the normal mode accepts to be faster.
-const UNCHECKED: str = "by design: access beyond the memory's size, but within 4 GiB"
+const UNCHECKED: str = "by design: access beyond the memory's size, but within what is reserved"
 const SIGNALING: str = "by design: a NaN with other bits"
 /// Blood may turn a function that calls itself into a loop. How deep calls may nest is up to each implementation.
 const LOOPED: str = "by design: recursion that needs no stack"
@@ -325,7 +325,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 continue
             }
             // Modules that others import from change in ways that a translated package cannot follow.
-            let shape = try { outline(read_bytes(jobs[job - 1].wasm)?)? } catch { _ => Outline { imports: [], stateless: false, signatures: [], functions: [], exports: [] } }
+            let shape = try { outline(read_bytes(jobs[job - 1].wasm)?)? } catch { _ => Outline { imports: [], stateless: false, signatures: [], functions: [], exports: [], wide: [] } }
             let providers: Vec<Provider> = []
             for import in shape.imports {
                 let .Some(target) = registered.lookup(import.module) else { continue }
@@ -397,8 +397,11 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
         if cut(action.field, MEMORY_HASH) is .Some((_, places)) {
             let hash = "14695981039346656037u64"
             for place in places.trim().split(" ") {
-                let which = if place == "0" { "" } else { "_$place" }
-                hash = "fnv($hash, PACKAGE.bytes$which(i, 0i32, PACKAGE.memory_pages$which(i) << 16i32))"
+                let wide = place.ends_with("w")
+                let number = place.replace("w", "")
+                let which = if number == "0" { "" } else { "_$number" }
+                let (zero, size) = if wide { ("0i64", ".to_i64() << 16i64") } else { ("0i32", " << 16i32") }
+                hash = "fnv($hash, PACKAGE.bytes$which(i, $zero, PACKAGE.memory_pages$which(i)$size))"
             }
             if wanted([I64], step.expected) is .Some(expect) {
                 s.units[unit].calls.push(Call { line: step.line, code: "$hash.to_i64()", results: [I64], expect })
@@ -431,7 +434,8 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                     else if kind == "assert_return" { wanted(results, step.expected) }
                     else if kind == "assert_exhaustion" { .Some(.Exhaustion) }
                     else if kind == "assert_exception" { .Some(.Exception) }
-                    else if step.text.starts_with("out of bounds memory") { .Some(.OutOfBounds) }
+                    // One file does not say of what.
+                    else if step.text.starts_with("out of bounds memory") || step.text == "out of bounds" { .Some(.OutOfBounds) }
                     else { .Some(.Trap) }
                 match (arguments, expect) {
                     (.Some(a), .Some(expect)) => s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)", results, expect, throws })

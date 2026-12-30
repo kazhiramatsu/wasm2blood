@@ -272,7 +272,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but typed references and other exceptions |
 | Threads | own proposal | later | shared memory and atomic instructions |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
-| 64-bit memory | Wasm 3.0 | later | |
+| 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
 | Typed function references | Wasm 3.0 | later | |
 | Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
@@ -284,11 +284,11 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls and several memories from version 3.0 contain 53,184 assertions. With `--strict`, wasm2blood runs 51,713 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0 contain 61,467 assertions. With `--strict`, wasm2blood runs 59,905 of them and passes them all. The others are out of scope because they
 
-- test the text format, while wasm2blood only reads binaries (1,108),
-- link several modules together that share a memory, a table or variables (324, see below), or import the same memory twice (6),
-- call something invalid that is valid since version 3.0 (21),
+- test the text format, while wasm2blood only reads binaries (1,167),
+- link several modules together that share a memory, a table or variables (354, see below), or import the same memory twice (6),
+- call something invalid that is valid since version 3.0 (23),
 - use typed references, or exceptions that carry other exceptions (6),
 - expect a stack overflow where Blood needs no stack (5, see below), or
 - fill a table with a reference that the module imports (1).
@@ -326,6 +326,8 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice, in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
 A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
+
+A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it.
 
 ### How it is tested
 

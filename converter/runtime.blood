@@ -2,10 +2,7 @@ namespace wasm2blood
 
 // Made from `runtime/*.blood` by `./harness.sh converter`. Do not edit.
 
-const MEMORY: str = r##"// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
-// once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
-// the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
-priv const LEN: u64 = 4311744512u64
+const MEMORY: str = r##"// Linear memory. See memory32.blood for `LEN`, or memory64.blood if one has addresses of 64 bits.
 
 /// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
@@ -23,14 +20,6 @@ priv fn pass(mut w: [u8]) -> [u8] from { w } { w }
 // many fields of one struct or stack frame then keeps a single base pointer, instead of one pointer per offset.
 @inline(always)
 priv fn put8(mut m: [u8], at: u64, value: u8) { m[at] = value }
-
-/// The address itself, for the rare offsets of more than 23 bits.
-@inline(always) @overflow(wrap)
-priv fn far(address: i32, offset: u64) -> i32 {
-  let a: u64 = address.to_u32().to_u64() + offset
-  if a > 4294967295u64 { assert false }
-  a.to_u32().to_i32()
-}
 
 @inline(always) @overflow(wrap)
 priv fn ld32(m: [u8], address: i32, offset: u64) -> i32 {
@@ -138,6 +127,85 @@ priv fn grow(mut g: G, pages: i32) -> i32 {
   old
 }
 
+// Trapping float-to-int conversions. The bounds are the nearest values outside the target range.
+priv fn i32_trunc_f32_s(x: f32) -> i32 {
+  assert x > (-2147483904.0f32) && x < 2147483648.0f32
+  x.to_i32()
+}
+priv fn i32_trunc_f32_u(x: f32) -> i32 {
+  assert x > (-1.0f32) && x < 4294967296.0f32
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f32_s(x: f32) -> i64 {
+  assert x > (-9223373136366403584.0f32) && x < 9223372036854775808.0f32
+  x.to_i64()
+}
+priv fn i64_trunc_f32_u(x: f32) -> i64 {
+  assert x > (-1.0f32) && x < 18446744073709551616.0f32
+  x.to_u64().to_i64()
+}
+priv fn i32_trunc_f64_s(x: f64) -> i32 {
+  assert x > (-2147483649.0f64) && x < 2147483648.0f64
+  x.to_i32()
+}
+priv fn i32_trunc_f64_u(x: f64) -> i32 {
+  assert x > (-1.0f64) && x < 4294967296.0f64
+  x.to_u32().to_i32()
+}
+priv fn i64_trunc_f64_s(x: f64) -> i64 {
+  assert x > (-9223372036854777856.0f64) && x < 9223372036854775808.0f64
+  x.to_i64()
+}
+priv fn i64_trunc_f64_u(x: f64) -> i64 {
+  assert x > (-1.0f64) && x < 18446744073709551616.0f64
+  x.to_u64().to_i64()
+}
+
+// Data segments are stored as printable ASCII, six bits per byte: literals full of \x escapes compile
+// about 25 times slower. Digit d is the character 40 + d, except that a backslash is written as a tilde.
+@inline(always)
+priv fn digit(c: u8) -> u32 { if c == 126u8 { 52u32 } else { c.to_u32() - 40u32 } }
+
+@overflow(wrap)
+priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
+  let at: u64 = start
+  let end: u64 = start + len
+  let i: u64 = 0u64
+  while at < end {
+    let w: u32 = digit(text[i]) | digit(text[i + 1u64]) << 6u32 | digit(text[i + 2u64]) << 12u32 | digit(text[i + 3u64]) << 18u32
+    m[at] = w.to_u8()
+    if at + 1u64 < end { m[at + 1u64] = (w >> 8u32).to_u8() }
+    if at + 2u64 < end { m[at + 2u64] = (w >> 16u32).to_u8() }
+    at = at + 3u64
+    i = i + 4u64
+  }
+}
+
+priv fn i32_by_zero(a: i32) -> i32 {
+  assert false
+  a
+}
+priv fn i64_by_zero(a: i64) -> i64 {
+  assert false
+  a
+}
+@inline(always) priv fn i32_rem_s(a: i32, b: i32) -> i32 { if b == -1i32 { 0i32 } else { a % b } }
+@inline(always) priv fn i64_rem_s(a: i64, b: i64) -> i64 { if b == -1i64 { 0i64 } else { a % b } }
+"##
+
+const MEMORY32: str = r##"// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
+// once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
+// the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
+priv const LEN: u64 = 4311744512u64
+
+/// The address itself, for the rare offsets of more than 23 bits.
+@inline(always) @overflow(wrap)
+priv fn far(address: i32, offset: u64) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a > 4294967295u64 { assert false }
+  a.to_u32().to_i32()
+}
+
 @inline(always) priv fn copy(mut m: [u8], d: i32, s: i32, n: i32) { copy_all(move m, d, s, n) }
 @inline(always) priv fn fill(mut m: [u8], d: i32, v: i32, n: i32) { fill_all(move m, d, v, n) }
 
@@ -206,83 +274,72 @@ priv fn fill_all(move w: [u8], d: i32, v: i32, n: i32) {
   let a: u64 = d.to_u32().to_u64()
   std.slice.fill(mut m[a..a + n.to_u32().to_u64()], v.to_u8())
 }
+"##
 
-// Trapping float-to-int conversions. The bounds are the nearest values outside the target range.
-priv fn i32_trunc_f32_s(x: f32) -> i32 {
-  assert x > (-2147483904.0f32) && x < 2147483648.0f32
-  x.to_i32()
-}
-priv fn i32_trunc_f32_u(x: f32) -> i32 {
-  assert x > (-1.0f32) && x < 4294967296.0f32
-  x.to_u32().to_i32()
-}
-priv fn i64_trunc_f32_s(x: f32) -> i64 {
-  assert x > (-9223373136366403584.0f32) && x < 9223372036854775808.0f32
-  x.to_i64()
-}
-priv fn i64_trunc_f32_u(x: f32) -> i64 {
-  assert x > (-1.0f32) && x < 18446744073709551616.0f32
-  x.to_u64().to_i64()
-}
-priv fn i32_trunc_f64_s(x: f64) -> i32 {
-  assert x > (-2147483649.0f64) && x < 2147483648.0f64
-  x.to_i32()
-}
-priv fn i32_trunc_f64_u(x: f64) -> i32 {
-  assert x > (-1.0f64) && x < 4294967296.0f64
-  x.to_u32().to_i32()
-}
-priv fn i64_trunc_f64_s(x: f64) -> i64 {
-  assert x > (-9223372036854777856.0f64) && x < 9223372036854775808.0f64
-  x.to_i64()
-}
-priv fn i64_trunc_f64_u(x: f64) -> i64 {
-  assert x > (-1.0f64) && x < 18446744073709551616.0f64
-  x.to_u64().to_i64()
-}
+const MEMORY64: str = r##"// Linear memory with addresses of 64 bits. Those of any other memory become 64 bits long too. Every access compares its address with
+// RESERVED, a power of two. LEN is 16 MiB more, so the offset needs no check.
 
-// Data segments are stored as printable ASCII, six bits per byte: literals full of \x escapes compile
-// about 25 times slower. Digit d is the character 40 + d, except that a backslash is written as a tilde.
 @inline(always)
-priv fn digit(c: u8) -> u32 { if c == 126u8 { 52u32 } else { c.to_u32() - 40u32 } }
+priv fn place(address: i64) -> u64 {
+  let a: u64 = address.to_u64()
+  if a >= RESERVED { assert false }
+  a
+}
 
-@overflow(wrap)
-priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
-  let at: u64 = start
-  let end: u64 = start + len
-  let i: u64 = 0u64
-  while at < end {
-    let w: u32 = digit(text[i]) | digit(text[i + 1u64]) << 6u32 | digit(text[i + 2u64]) << 12u32 | digit(text[i + 3u64]) << 18u32
-    m[at] = w.to_u8()
-    if at + 1u64 < end { m[at + 1u64] = (w >> 8u32).to_u8() }
-    if at + 2u64 < end { m[at + 2u64] = (w >> 16u32).to_u8() }
-    at = at + 3u64
-    i = i + 4u64
+/// The address itself, for the rare offsets of more than 23 bits.
+@inline(always) @overflow(wrap)
+priv fn far(address: i64, offset: u64) -> i64 {
+  let a: u64 = place(address)
+  if offset >= RESERVED - a { assert false }
+  (a + offset).to_i64()
+}
+
+@inline(always) priv fn copy(mut m: [u8], d: i64, s: i64, n: i64) { copy_all(move m, d, s, n) }
+@inline(always) priv fn fill(mut m: [u8], d: i64, v: i32, n: i64) { fill_all(move m, d, v, n) }
+
+// Up to 16 bytes are read before anything is written, so it does not matter how they overlap.
+@inline(never) @overflow(wrap)
+priv fn copy_all(move w: [u8], d: i64, s: i64, n: i64) {
+  let m: [u8] = own(mut w)
+  let size: u64 = n.to_u64()
+  assert size <= RESERVED && d.to_u64() <= RESERVED - size && s.to_u64() <= RESERVED - size
+  if size > 16u64 {
+    std.slice.copy_within(mut m, d.to_u64(), s.to_u64(), size)
+  } else if size >= 8u64 {
+    let x: i64 = ld64(m, s, 0u64)
+    let y: i64 = ld64(m, s + n - 8i64, 0u64)
+    st64(mut m, d, 0u64, x)
+    st64(mut m, d + n - 8i64, 0u64, y)
+  } else if size >= 4u64 {
+    let x: i32 = ld32(m, s, 0u64)
+    let y: i32 = ld32(m, s + n - 4i64, 0u64)
+    st32(mut m, d, 0u64, x)
+    st32(mut m, d + n - 4i64, 0u64, y)
+  } else if size != 0u64 {
+    let half: i64 = (size >> 1u64).to_i64()
+    let x: i32 = ld8u(m, s, 0u64)
+    let y: i32 = ld8u(m, s + half, 0u64)
+    let z: i32 = ld8u(m, s + n - 1i64, 0u64)
+    st8(mut m, d, 0u64, x)
+    st8(mut m, d + half, 0u64, y)
+    st8(mut m, d + n - 1i64, 0u64, z)
   }
 }
-
-priv fn i32_by_zero(a: i32) -> i32 {
-  assert false
-  a
+@inline(always) @overflow(wrap)
+priv fn copy16(mut m: [u8], d: i64, s: i64) {
+  let x: i64 = ld64(m, s, 0u64)
+  let y: i64 = ld64(m, s, 8u64)
+  st64(mut m, d, 0u64, x)
+  st64(mut m, d, 8u64, y)
 }
-priv fn i64_by_zero(a: i64) -> i64 {
-  assert false
-  a
+priv fn fill_all(move w: [u8], d: i64, v: i32, n: i64) {
+  let m: [u8] = own(mut w)
+  std.slice.fill(mut m[d.to_u64()..d.to_u64() + n.to_u64()], v.to_u8())
 }
-@inline(always) priv fn i32_rem_s(a: i32, b: i32) -> i32 { if b == -1i32 { 0i32 } else { a % b } }
-@inline(always) priv fn i64_rem_s(a: i64, b: i64) -> i64 { if b == -1i64 { 0i64 } else { a % b } }
 "##
 
 const STRICT: str = r##"
 // Strict mode: every access is compared with the current size of the memory, and no signaling NaN survives arithmetic.
-
-/// The sum of address and offset, which fits 32 bits as the memory ends there.
-@inline(always) @overflow(wrap)
-priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
-  let a: u64 = address.to_u32().to_u64() + offset
-  if a + size > pages.to_u32().to_u64() << 16u64 { assert false }
-  a.to_u32().to_i32()
-}
 
 @inline(always) priv fn ld32_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ld32(m, within(address, offset, 4u64, pages), 0u64) }
 @inline(always) priv fn ld64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ld64(m, within(address, offset, 8u64, pages), 0u64) }
@@ -308,6 +365,21 @@ priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
 @inline(always) priv fn st16w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st16w(mut m, within(address, offset, 2u64, pages), 0u64, value) }
 @inline(always) priv fn st32w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { st32w(mut m, within(address, offset, 4u64, pages), 0u64, value) }
 
+@inline(always) priv fn quiet32(x: f32) -> f32 { if x != x { std.f32.from_bits(x.to_bits() | 4194304u32) } else { x } }
+@inline(always) priv fn quiet64(x: f64) -> f64 { if x != x { std.f64.from_bits(x.to_bits() | 2251799813685248u64) } else { x } }
+"##
+
+const STRICT32: str = r##"
+// Strict mode for addresses of 32 bits.
+
+/// The sum of address and offset, which fits 32 bits as the memory ends there.
+@inline(always) @overflow(wrap)
+priv fn within(address: i32, offset: u64, size: u64, pages: i32) -> i32 {
+  let a: u64 = address.to_u32().to_u64() + offset
+  if a + size > pages.to_u32().to_u64() << 16u64 { assert false }
+  a.to_u32().to_i32()
+}
+
 @inline(always)
 priv fn copy_in(mut m: [u8], d: i32, s: i32, n: i32, pages: i32) {
   let size: u64 = n.to_u32().to_u64()
@@ -315,9 +387,25 @@ priv fn copy_in(mut m: [u8], d: i32, s: i32, n: i32, pages: i32) {
 }
 @inline(always)
 priv fn fill_in(mut m: [u8], d: i32, v: i32, n: i32, pages: i32) { fill(mut m, within(d, 0u64, n.to_u32().to_u64(), pages), v, n) }
+"##
 
-@inline(always) priv fn quiet32(x: f32) -> f32 { if x != x { std.f32.from_bits(x.to_bits() | 4194304u32) } else { x } }
-@inline(always) priv fn quiet64(x: f64) -> f64 { if x != x { std.f64.from_bits(x.to_bits() | 2251799813685248u64) } else { x } }
+const STRICT64: str = r##"
+// Strict mode for addresses of 64 bits.
+
+/// The sum of address and offset, which must not wrap around.
+@inline(always) @overflow(wrap)
+priv fn within(address: i64, offset: u64, size: u64, pages: i32) -> i64 {
+  let end: u64 = pages.to_u32().to_u64() << 16u64
+  let a: u64 = address.to_u64()
+  if a > end || size > end || a + offset + size > end { assert false }
+  (a + offset).to_i64()
+}
+@inline(always)
+priv fn copy_in(mut m: [u8], d: i64, s: i64, n: i64, pages: i32) {
+  copy(mut m, within(d, 0u64, n.to_u64(), pages), within(s, 0u64, n.to_u64(), pages), n)
+}
+@inline(always)
+priv fn fill_in(mut m: [u8], d: i64, v: i32, n: i64, pages: i32) { fill(mut m, within(d, 0u64, n.to_u64(), pages), v, n) }
 "##
 
 const SEGMENTS: str = r##"

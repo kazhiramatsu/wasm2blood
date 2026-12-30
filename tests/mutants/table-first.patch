@@ -3,7 +3,7 @@
 @@ -582,7 +582,7 @@ pub struct Indirect { way: u32, index: NodeId }
  
  fn Lower.indirect(mut w: Lower, m: Module, ty: u32, table: u32) -> Indirect {
-     let index = w.pop().id
+     let index = w.narrow(w.pop().id, m.tables[table].wide)
 -    if table == 0 && m.fixed { return Indirect { way: ty * 2, index } }
 +    if m.fixed { return Indirect { way: ty * 2, index } }
      Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: index.raw, c: table }) }

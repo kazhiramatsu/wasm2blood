@@ -361,6 +361,39 @@ test "each memory is on its own" {
     }
 }
 
+test "a 64-bit memory reaches beyond 4 GiB" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wide")?
+        let _ = t.assemble("$dir/wide", r#"(module (memory i64 1 100000) (memory $b 1)
+            (func (export "more") (param i64) (result i64) (memory.grow (local.get 0)))
+            (func (export "put") (param i64 i64) (i64.store offset=8 (local.get 0) (local.get 1)))
+            (func (export "peek") (param i64) (result i64) (i64.load offset=0x100000000 (local.get 0)))
+            (func (export "move") (param i64 i64 i64) (memory.copy (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "out") (param i32 i64 i32) (memory.copy $b 0 (local.get 0) (local.get 1) (local.get 2))))"#)?
+        let body = r#"
+  let i: wide.Instance = wide.new()
+  std.sys.Stdio.write_out("${wide.more(mut i, 90000i64)} ${wide.more(mut i, 90000i64)} ${wide.memory_pages(i)}\n")?
+  let far: i64 = 5000000000i64
+  wide.put(mut i, far, 77i64)
+  wide.write_bytes(mut i, far + 16i64, b"beyond")
+  wide.move_(mut i, 100i64, far + 8i64, 14i64)
+  wide.out(mut i, 200i32, far + 16i64, 6i32)
+  std.sys.Stdio.write_out("${wide.peek(mut i, far - 4294967296i64 + 8i64)} ${wide.bytes(i, 100i64, 1i64)[0]} ${wide.bytes(i, 108i64, 6i64)[5]} ${wide.bytes_1(i, 200i32, 6i32)[0]}\n")?
+  // What is left of this address in 32 bits is in the memory.
+  std.sys.Stdio.write_out("${wide.peek(mut i, 9000000000i64)}\n")?
+"#
+        let ways: Vec<Vec<str>> = [[], ["--strict"]]
+        for options in ways {
+            let done = finish(program(t.build_app(dir, Library { module: "wide", options: options.clone() }, "", body, "")?, []))?
+            assert done.out == "1 -1 90001\n77 77 100 98\n" && !done.ok
+        }
+        let wasi = t.assemble("$dir/wasi", r#"(module (import "wasi_snapshot_preview1" "random_get" (func (param i32 i32) (result i32))) (memory (export "memory") i64 1))"#)?
+        let refused = t.translate(wasi, [])?
+        assert !refused.ok && refused.err.contains("64-bit")
+    }
+}
+
 test "WASI goes through the service" {
     provide { Machine } {
         let t = tools()
