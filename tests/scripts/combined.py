@@ -269,6 +269,39 @@ for bits in (8, 16, 32):
                 now = [p ^ q for p, q in zip(now, b''.join(p.to_bytes(bits // 4, 'little') for p in x))]
             test(f'add_{wide_}_{name}', [vector('i8x16', a), vector('i8x16', b), f'(i32.const {rounds})'], vector(wide_, x))
 
+# Sums of lanes, some of them from the round before.
+LANES = {'i8x16.extract_lane_s': (8, True), 'i8x16.extract_lane_u': (8, False), 'i16x8.extract_lane_s': (16, True), 'i16x8.extract_lane_u': (16, False),
+         'i32x4.extract_lane': (32, True)}
+for name, terms in {
+    'usual': 'i16x8.extract_lane_u 2 x, i8x16.extract_lane_s 3 x, i32x4.extract_lane 1 a, i8x16.extract_lane_u 7 a, i16x8.extract_lane_s 5 y',
+    'last': 'i8x16.extract_lane_u 15 y, i8x16.extract_lane_s 15 a, i16x8.extract_lane_u 7 x',
+    'old': 'i32x4.extract_lane 3 x, i32x4.extract_lane 2 x, i32x4.extract_lane 0 b', 'new': 'i32x4.extract_lane 3 a, i16x8.extract_lane_s 0 y, i8x16.extract_lane_s 0 a',
+    'one': 'i32x4.extract_lane 0 x, i32x4.extract_lane 1 x, i32x4.extract_lane 2 a',
+    'long': ', '.join(f'i8x16.extract_lane_s {i} {"xay"[i % 3]}' for i in range(10)),
+}.items():
+    lanes_ = [t.split() for t in terms.split(', ')]
+    total = None
+    for op, lane, of in lanes_:
+        term = f'({op} {lane} (local.get ${of}))'
+        total = by('i32.add', total, term) if total else term
+    function(f'sum_{name}', 'v128', f"""(local $x v128) (local $y v128)
+    (loop (local.set $a (i8x16.add (local.get $a) (local.get $b))) (local.set $y (v128.xor (local.get $a) {X}))
+      (local.set $x (i32x4.replace_lane 0 (i8x16.add {X} (local.get $a)) {total})) (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    {X}""", '(param $a v128) (param $b v128) (param $n i32)')
+    for rounds in (1, 2, 4):
+        a, b = some_bytes(), some_bytes()
+        now = {'a': a, 'b': b, 'x': [0] * 16}
+        for _ in range(rounds):
+            now['a'] = [(p + q) % 256 for p, q in zip(now['a'], b)]
+            now['y'] = [p ^ q for p, q in zip(now['a'], now['x'])]
+            total = 0
+            for op, lane, of in lanes_:
+                bits, sign = LANES[op]
+                at = int(lane) * bits // 8
+                total += int.from_bytes(bytes(now[of][at:at + bits // 8]), 'little', signed=sign)
+            now['x'] = list((total % (1 << 32)).to_bytes(4, 'little')) + [(p + q) % 256 for p, q in zip(now['x'], now['a'])][4:]
+        test(f'sum_{name}', [vector('i8x16', a), vector('i8x16', b), f'(i32.const {rounds})'], vector('i8x16', now['x']))
+
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
 print(f'{len(functions)} functions, {len(tests)} tests')
