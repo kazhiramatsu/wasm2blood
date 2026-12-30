@@ -1,0 +1,13 @@
+name: Single array initializer
+on: [push]
+permissions:
+  contents: read
+jobs:
+  depth:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check 300 structures in a single expression
+        run: ./harness.sh depth
