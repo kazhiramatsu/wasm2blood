@@ -52,6 +52,20 @@ priv fn run_NAME(reps: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.
 }
 // END
 
+/// A layer that keeps something of its own.
+priv layer Kept: sqlite.Wasi {
+  let seed: u64 = std.perf.now_ns()
+  fn arguments() -> Vec<std.bytes.Bytes> { [] }
+  fn environment() -> Vec<std.bytes.Bytes> { [] }
+  fn now(steady: bool) -> u64 { seed }
+  fn sleep(nanoseconds: u64) { }
+  fn random(mut into: [u8], before: u64) { for i in 0..into.len() { into[i] = ((before + i ^ seed) & 255).to_u8() } }
+  fn input(mut into: std.bytes.Bytes, most: u64) { }
+  fn output(is_error: bool, bytes: [u8]) -> bool { true }
+  fn is_terminal(fd: i32) -> bool { false }
+  fn exit(code: u32) { }
+}
+
 priv fn word(i: sqlite.Instance, p: i32) -> i32 { std.bytes.load_u32_le(sqlite.bytes(i, p, 4i32), 0u64).to_i32() }
 
 /// Runs a script on a fresh database in memory. The answer is a hash of every value of every row.
@@ -146,7 +160,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   let reps: u64 = std.num.parse_u64(std.sys.Env.arg(1u64).unwrap_or("1"))?
   // DISPATCH
   if name == "zstd" { run_zstd(reps)? }
-  if name == "sqlite" { provide { sqlite.Wasi.Nothing } { run_sqlite(reps)? } }
+  if name == "sqlite" { provide { Kept } { run_sqlite(reps)? } }
   if name == "zstd.strict" { run_zstd_strict(reps)? }
   if name == "json" { provide { cjson.Wasi.Nothing } { run_cjson("data/large.json", 1u64, true, reps)? } }
   if name == "json_small" { provide { cjson.Wasi.Nothing } { run_cjson("data/small.json", 20000u64, false, reps)? } }
