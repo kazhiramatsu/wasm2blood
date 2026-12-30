@@ -149,3 +149,13 @@
 (assert_return (invoke "host" (ref.extern 7)) (ref.extern 7))
 (assert_return (invoke "host" (ref.null extern)) (ref.null extern))
 (assert_return (invoke "host kind" (ref.extern 7)) (i32.const 8))
+;; Vectors that no instruction names.
+(module
+  (type $s (struct (field f32) (field v128)))
+  (type $a (array (mut v128)))
+  (func (export "structure") (result i32) (ref.is_null (struct.new_default $s)))
+  (func (export "array") (param i32) (result i32) (array.len (array.new_default $a (local.get 0))))
+)
+
+(assert_return (invoke "structure") (i32.const 0))
+(assert_return (invoke "array" (i32.const 5)) (i32.const 5))
