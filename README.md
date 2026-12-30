@@ -163,7 +163,7 @@ memory.release()
 - Each call to `new_in` installs the active data segments and runs the start function again. This can overwrite bytes another worker has written. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
 - Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
-- `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast`, `--malloc-fns`, WASI and wasmify callbacks. The host must supply any thread creation API.
+- `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast`, `--malloc-fns` and WASI. The `wasmify.callback_invoke` service gets a copy of the request. The higher-level `protoc` plugin still expects ordinary instances. The host must supply any thread creation API.
 
 Without `--shared`, an instance runs on one thread with its own memory. All atomic instructions are available without locking. A notification returns 0. A wait returns 1 on mismatch or 2 immediately for a finite timeout. An indefinite wait on a matching value traps.
 
