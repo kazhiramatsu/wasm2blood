@@ -19,12 +19,13 @@ P
   (cd "$dir" && RUSTFLAGS=-Awarnings cargo build --release > "$name.log" 2>&1 && RUSTFLAGS=-Awarnings cargo harness converter >> "$name.log" 2>&1 && RUSTFLAGS=-Awarnings cargo harness build-programs >> "$name.log" 2>&1) || { tail -30 "$dir/$name.log"; exit 1; }
   names+=("$name=$dir/target/harness")
 done < ab.txt
-python3 -I ab.py "${names[@]}"
-if [ "$HOST" = 1 ]; then
-  sudo apt-get install -y --no-install-recommends valgrind > /dev/null
+sudo apt-get install -y --no-install-recommends valgrind > /dev/null
+for work in json sqlite; do
+  args=()
   for n in "${names[@]}"; do
-    cd "${n#*=}"; for reps in 1 2; do valgrind --tool=callgrind --dump-instr=yes --callgrind-out-file=$RUNNER_TEMP/cg.$reps blood/app/bench sqlite $reps 2> $RUNNER_TEMP/cg.txt || { tail -20 $RUNNER_TEMP/cg.txt; exit 1; }; done
-    objdump -d --no-show-raw-insn blood/app/bench > $RUNNER_TEMP/cg.dis; cd - > /dev/null
-    echo "=== ${n%%=*}"; python3 -I kinds.py $RUNNER_TEMP/cg.1 $RUNNER_TEMP/cg.2 $RUNNER_TEMP/cg.dis
+    d=$RUNNER_TEMP/cg.$work.${n%%=*}; mkdir -p "$d"; cd "${n#*=}"
+    for reps in one:1 two:2; do valgrind --tool=callgrind --dump-instr=yes --callgrind-out-file=$d/${reps%:*} blood/app/bench $work ${reps#*:} 2> $d/log || { tail -20 $d/log; exit 1; }; done
+    objdump -d --no-show-raw-insn blood/app/bench > $d/dis; cd - > /dev/null; args+=("${n%%=*}=$d")
   done
-fi
+  echo "=== $work"; python3 -I delta.py "${args[@]}"
+done
