@@ -1,0 +1,48 @@
+name: Compare single and multiple accesses per shared loop including zstd
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Compare each variant on the same runner
+        run: |
+          for name in before all multiple; do
+            case $name in
+              before) source=HEAD~3 ;;
+              all) source=HEAD~2 ;;
+              multiple) source=HEAD ;;
+            esac
+            git restore --source="$source" -- converter/emit.blood
+            ./harness.sh build-handshake "loop_$name"
+            ./harness.sh build-handshake "one_$name"
+            ./harness.sh build-shared-zstd "$name"
+            for module in loop one zstd; do
+              echo "$name $module"
+              grep -hc 'while again && left' target/harness/tests/handshake_${module}_${name}/*/code_*.blood || :
+            done
+          done
+          ./harness.sh compare-waits one
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits zstd
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shared-loop-asm
+          path: |
+            target/harness/tests/handshake_zstd_*/zstd/code_*.blood
+            target/harness/tests/handshake_loop_*/mailbox/code_*.blood
+          retention-days: 3
