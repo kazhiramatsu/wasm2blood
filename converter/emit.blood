@@ -462,7 +462,7 @@ priv fn names_memory(out: std.bytes.Bytes, at: u64) -> bool {
 }
 
 /// Handing the view on takes Blood's borrow checker time that is quadratic in the number of calls.
-const DIRECT: u32 = 200
+const DIRECT: u32 = 0
 
 priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
     for i in 0..ir.count(args) {
