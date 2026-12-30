@@ -1,0 +1,13 @@
+name: Check more than 512 data segments at computed offsets
+on: [push]
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Build and run with 560 offsets, an overlap and a passive segment
+        run: ./harness.sh try-bank
