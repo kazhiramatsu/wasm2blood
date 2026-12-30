@@ -29,8 +29,16 @@ fn least(results: &mut Results, key: String, value: f64) {
     results.entry(key).and_modify(|v| *v = v.min(value)).or_insert(value);
 }
 
+/// Which processor this is, where Linux tells.
+fn processor() -> Option<f64> {
+    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let part = info.lines().find_map(|l| l.strip_prefix("CPU part")?.trim_start().strip_prefix(": 0x"))?;
+    u32::from_str_radix(part.trim(), 16).ok().map(f64::from)
+}
+
 pub fn all(tools: &Tools, rounds: u32) -> Result<Results> {
     let mut results = Results::new();
+    results.extend(processor().map(|part| ("host.cpu".into(), part)));
     let programs = Programs::new(tools);
     // Done by child processes: on Linux, a process starts with the peak memory of the one that launched it, so this
     // one has to stay smaller than anything it measures.
