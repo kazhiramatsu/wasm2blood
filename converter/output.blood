@@ -817,9 +817,9 @@ priv fn write_escaped(mut out: std.bytes.Bytes, name: str) {
 
 // ---- data ----
 
-/// Bytes that go into one literal, and where they belong in memory.
+/// One literal or a range to clear, and where it belongs in memory.
 @derive(Copy)
-pub struct Piece { at: u64, bytes: Span }
+pub struct Piece { at: u64, bytes: Span, clear: bool = false }
 
 /// What a file of data is for: a memory, `G.passive`, or the part of the memory for one segment, whose place is not known yet.
 @derive(Copy, Eq)
@@ -830,20 +830,32 @@ pub enum Into { Memory(u32), Passive, Segment(u32) }
 pub struct DataFile { pieces: Span, into: Into }
 
 /// All pieces, and which of them go into which file. The order of the active segments matters, as they may overlap.
-fn split_data(m: Module, wasm: [u8], mut pieces: Vec<Piece>) -> Vec<DataFile> {
+fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Vec<DataFile> {
     let files: Vec<DataFile> = []
+    // Active segments can overlap. Beyond this offset the memory is still
+    // fresh unless a host or a worker could already have written to it.
+    let written = Vec.filled(m.memories.len(), 0u64)
     let first: u32 = 0
     for passive in [false, true] {
         let i: u64 = 0
         while i < m.data.len() {
             let into: Into = if passive { .Passive } else if m.data[i].base is .Some(_) { .Segment(i.to_u32()) } else { .Memory(m.data[i].memory) }
             while i < m.data.len() && (m.data[i].passive != passive || into == .Passive || m.data[i].base is .None && into == .Memory(m.data[i].memory) || into == .Segment(i.to_u32())) {
-                if m.data[i].passive == passive { m.data[i].cut(wasm, mut pieces) }
+                let d = m.data[i]
+                if d.passive == passive && d.bytes.len != 0 {
+                    let clear = false
+                    if !passive {
+                        clear = shared || d.at < written[d.memory]
+                        let end = if d.base is .Some(_) { 0xffff_ffff_ffff_ffffu64 } else { d.at.saturating_add(d.bytes.len.to_u64()) }
+                        written[d.memory] = std.num.max(written[d.memory], end)
+                    }
+                    d.cut(wasm, clear, mut pieces)
+                }
                 i += 1
             }
             let size: u64 = 0
             for n in first..pieces.len().to_u32() {
-                size += pieces[n].bytes.len.to_u64()
+                size += if pieces[n].clear { ZERO_RUN } else { pieces[n].bytes.len.to_u64() }
                 if size < DATA_FILE && n + 1 < pieces.len().to_u32() { continue }
                 files.push(DataFile { pieces: Span { at: first, len: n + 1 - first }, into })
                 first = n + 1
@@ -855,13 +867,18 @@ fn split_data(m: Module, wasm: [u8], mut pieces: Vec<Piece>) -> Vec<DataFile> {
 }
 
 /// Splits a segment at long runs of zeros, which fresh memory already contains, and at the size of a literal.
-priv fn Data.cut(d: Data, wasm: [u8], mut pieces: Vec<Piece>) {
+priv fn Data.cut(d: Data, wasm: [u8], clear: bool, mut pieces: Vec<Piece>) {
     let end = d.bytes.end()
     let from = d.bytes.at.to_u64()
-    let start = skip_zeros(wasm, from, end)
+    let start = from
+    let next = skip_zeros(wasm, start, end)
     while start < end {
+        if clear && next != start {
+            pieces.push(Piece { at: d.at + (start - from), bytes: Span { at: start.to_u32(), len: (next - start).to_u32() }, clear: true })
+        }
+        start = next
+        if start == end { break }
         let stop = start
-        let next = start
         while true {
             while stop < end && wasm[stop] != 0 { stop += 1 }
             next = skip_zeros(wasm, stop, end)
@@ -870,10 +887,9 @@ priv fn Data.cut(d: Data, wasm: [u8], mut pieces: Vec<Piece>) {
         }
         while start < stop {
             let len = least(stop - start, LITERAL)
-            pieces.push(Piece { at: d.at + start - from, bytes: Span { at: start.to_u32(), len: len.to_u32() } })
+            pieces.push(Piece { at: d.at + (start - from), bytes: Span { at: start.to_u32(), len: len.to_u32() } })
             start += len
         }
-        start = next
     }
 }
 
@@ -889,6 +905,14 @@ fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], file: u32) {
     out.push_str("priv fn data_$file(mut m: [u8]) {\n")
     for piece in p.data_files[file].pieces.of(p.data) {
         // There may be a hundred thousand pieces, so no string is built for each.
+        if piece.clear {
+            out.push_str("  std.slice.fill(mut m[")
+            out.push_u64(piece.at)
+            out.push_str("u64..")
+            out.push_u64(piece.at + piece.bytes.len.to_u64())
+            out.push_str("u64], 0u8)\n")
+            continue
+        }
         out.push_str("  unpack(mut m, ")
         out.push_u64(piece.at)
         out.push_str("u64, ")
