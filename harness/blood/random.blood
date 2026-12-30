@@ -230,7 +230,8 @@ priv fn Body.put(mut b: Body, bytes: [u8]) { b.out.push_bytes(bytes) }
 
 priv fn Body.below(mut b: Body, n: u64) -> u64 { b.random.below(n) }
 
-priv fn Body.ty(mut b: Body) -> u8 { TYPES[b.random.below(b.types)] }
+/// Where there are vectors, a third of everything: they have many more instructions than the others.
+priv fn Body.ty(mut b: Body) -> u8 { if b.types == 5 && b.random.below(6) == 0 { V128 } else { TYPES[b.random.below(b.types)] } }
 
 /// One of the types of numbers.
 priv fn Body.number(mut b: Body) -> u8 { TYPES[b.random.below(4)] }

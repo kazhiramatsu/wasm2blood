@@ -57,6 +57,7 @@ fn render(dir: str) needs { std.sys.Fs } fails { Failure } {
     for theme in themes() {
         if comparison(theme, r, "go") is .Some(chart) { write_text("$dir/comparison-${theme.name}.svg", chart)? }
         if comparison(theme, r, "goasm") is .Some(chart) { write_text("$dir/goasm-${theme.name}.svg", chart)? }
-        if runtimes(theme, r) is .Some(chart) { write_text("$dir/runtimes-${theme.name}.svg", chart)? }
+        if runtimes(theme, r, WORKLOADS.to_vec(), "Compared with other runtimes") is .Some(chart) { write_text("$dir/runtimes-${theme.name}.svg", chart)? }
+        if runtimes(theme, r, SIMD.to_vec(), "Programs that use SIMD") is .Some(chart) { write_text("$dir/simd-${theme.name}.svg", chart)? }
     }
 }

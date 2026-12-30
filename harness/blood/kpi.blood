@@ -330,7 +330,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "spec", title: "Official spec tests failed", kind: .Must, limit: .AtMost(0.0), noise: 0.0
-            how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)"
+            how: "Assertions of the official WebAssembly 2.0 tests with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and the bits of a NaN)"
             value: .Failures("spec")
         }
         Kpi {

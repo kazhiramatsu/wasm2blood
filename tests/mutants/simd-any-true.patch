@@ -1,0 +1,11 @@
+--- a/runtime/simd.blood
++++ b/runtime/simd.blood
+@@ -96,7 +96,7 @@
+ @inline(always) priv fn v128_or(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a | b }
+ @inline(always) priv fn v128_xor(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a ^ b }
+ @inline(always) priv fn v128_bitselect(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { a & c | b & ~c }
+-@inline(always) priv fn v128_any_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx16.any(a != std.simd.u8x16.splat(0u8)) { 1i32 } else { 0i32 } }
++@inline(always) priv fn v128_any_true(a: simd<u8, 16>) -> i32 { if std.simd.boolx16.any(a > std.simd.u8x16.splat(1u8)) { 1i32 } else { 0i32 } }
+ 
+ // Whole numbers.
+ @inline(always) @overflow(wrap) priv fn i8x16_add(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_i8(i8s(a) + i8s(b)) }
