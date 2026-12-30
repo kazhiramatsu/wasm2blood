@@ -1,5 +1,17 @@
 namespace harness
 
+// Observe registration under the same lock. A counter updated before
+// wait would sometimes let the notifying worker run too early.
+priv fn observe_waiters(dir: str, name: str) needs { std.sys.Fs } fails { Failure } {
+    make_dir("$dir/$name")?
+    let source = r#"namespace MODULE
+pub fn pending(i: Instance) -> u64 {
+  i.g.shared.state.with_mutex { mut ram => ram.waiters.len() }
+}
+"#
+    write_text("$dir/$name/observe.blood", source.replace("MODULE", name))?
+}
+
 test "workers share bytes, growth and notifications but keep their own globals" {
     provide { Machine } {
         let t = tools()
@@ -32,14 +44,7 @@ test "workers share bytes, growth and notifications but keep their own globals" 
                 (memory.atomic.wait64 (i32.const 8) (local.get 0) (local.get 1)))
             (func (export "pulse") (param i32 i32) (result i32)
                 (memory.atomic.notify (local.get 0) (local.get 1))))"#)?
-        // Observe registration under the same lock. A counter updated before
-        // wait would sometimes let the notifying worker run too early.
-        make_dir("$dir/bank")?
-        write_text("$dir/bank/observe.blood", r#"namespace bank
-pub fn pending(i: Instance) -> u64 {
-  i.g.shared.state.with_mutex { mut ram => ram.waiters.len() }
-}
-"#)?
+        observe_waiters(dir, "bank")?
         let body = r#"
   let a = bank.new()
   let memory = bank.memory_handle(a)
@@ -465,6 +470,7 @@ test "shared memory64 bytes and notifications distinguish addresses four GiB apa
                 (memory.atomic.wait64 offset=4294967296 (i64.const 8) (i64.const 43) (i64.const 5000000000)))
             (func (export "pulse") (param i64) (result i32)
                 (memory.atomic.notify (local.get 0) (i32.const 1))))"#)?
+        observe_waiters(dir, "large")?
         let body = r#"
   let a = large.new()
   let memory = large.memory_handle(a)
@@ -487,10 +493,11 @@ test "shared memory64 bytes and notifications distinguish addresses four GiB apa
         result = large.wait_high(mut i)
       } else {
         let start = std.sync.wait_clock_ns()
-        while std.sync.wait_clock_ns() - start < 5000000000u64 {
-          assert large.pulse(mut i, 8) == 0
-          if large.pulse(mut i, high) == 1 { result = 1; break }
+        while large.pending(i) != 1 {
+          assert std.sync.wait_clock_ns() - start < 5000000000u64
         }
+        assert large.pulse(mut i, 8) == 0
+        result = large.pulse(mut i, high)
       }
       large.close_instance(move i)
       result
