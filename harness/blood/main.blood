@@ -87,6 +87,53 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-shared-simd" => {
+            t.build_converter()?
+            let dir = t.scratch("vector_${rest[0]}")?
+            let wasm = t.lend("simd", dir)?
+            let .Some(module) = share_memory(read_bytes(wasm)?, true)? else { fail Failure { message: "expected a single memory in simd" } }
+            write_bytes(wasm, module)?
+            let plain = rest[0] == "reference"
+            let options: Vec<str> = if plain { ["--strict", "--keep-malloc"] } else { ["--shared"] }
+            if std.os.host_arch_raw() is .Some(.X86_64) { options.push("--x64") }
+            let lib = Library { module: "simd", options }
+            let body = r#"
+  let name = std.sys.Env.arg(0u64).unwrap_or("")
+  let i = simd.new()
+  simd.prepare(mut i)
+  let start = std.perf.now_ns()
+  // CALL
+  let elapsed = std.perf.now_ns() - start
+  let p = simd.output(mut i)
+  let h = fnv(simd.read_bytes(i, p, 262144i32))
+  simd.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${h}\n")?
+"#
+            let calls = ""
+            for name in SIMD { calls.push("  if name == \"$name\" { simd.$name(mut i) }\n") }
+            body = body.replace("  // CALL", calls)
+            if plain { body = body.replace("simd.read_bytes(", "simd.bytes(").replace("simd.close_instance(move i)", "") }
+            let _ = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        }
+        "time-shared-simd" => {
+            t.build_usage()?
+            for task in ["idle", "lines", "blend", "dot8", "matmul", "mandelbrot", "mesh", "chacha20"] {
+                let reference = t.measure(t.bench("tests/vector_reference/app/app").with([task.clone()]))?
+                say("$task strict sample: ${reference.out.trim()}")
+                let answer = reference.out.trim().split(" ")[1].clone()
+                let runs = if task == "idle" { 3u64 } else { 9u64 }
+                for round in 0u64..runs {
+                    for index in 0u64..2u64 {
+                        let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                        let u = t.measure(t.bench("tests/vector_$name/app/app").with([task.clone()]))?
+                        let values = u.out.trim().split(" ")
+                        if values[1] != answer { fail Failure { message: "$task $name expected $answer got ${values[1]}" } }
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                        say("$task $name $round: ${values[0]} ns $instructions million instructions, answer $answer")
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
