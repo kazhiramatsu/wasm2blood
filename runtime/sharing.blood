@@ -72,20 +72,19 @@ pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
   }
 }
 
-// A notification may wake either width of wait at this byte address. Leave
-// removal to the waiter, and never count an already signalled latch twice.
+// Remove each chosen waiter before waking it. Both widths wait in one queue
+// for this address, and the next notification cannot count it again.
 priv fn shared_notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
     let at = within(address, offset, 4u64, ram.pages).to_u32().to_u64()
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
-      if ram.waiters[i].at == at {
-        if ram.waiters[i].gate.with({ gate =>
-          if gate.try_wait() { false } else { gate.count_down(); true }
-        }) { n += 1 }
-      }
-      i += 1
+      if ram.waiters[i].at != at { i += 1; continue }
+      let .Some(line) = ram.waiters.try_remove(i) else { assert false; break }
+      line.gate.with { gate => gate.count_down() }
+      forget_wait(move line)
+      n += 1
     }
     n.to_i32()
   }
@@ -114,16 +113,18 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
     }
   }
   let line = match move registered { .Err(status) => return status, .Ok(item) => move item }
-  line.gate.with { gate =>
-    if limit < 0 { gate.wait() }
-    else { let _ = gate.wait_timeout(std.time.Duration { ns: limit }) }
+  let notified = line.gate.with { gate =>
+    if limit < 0 { gate.wait(); true }
+    else { gate.wait_timeout(std.time.Duration { ns: limit }) }
   }
-  // Resolve a race with a notification under the same lock, then leave the queue.
-  let status = m.state.with_mutex { mut ram =>
-    let i = 0u64
-    while i < ram.waiters.len() && ram.waiters[i].id != line.id { i += 1 }
-    if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
-    if line.gate.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
+  // Only a timeout needs to take the lock again. If notify has already
+  // removed this registration, its notification won the race.
+  let status = if notified { 0i32 } else {
+    m.state.with_mutex { mut ram =>
+      let i = 0u64
+      while i < ram.waiters.len() && ram.waiters[i].id != line.id { i += 1 }
+      if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w); 2i32 } else { 0i32 }
+    }
   }
   forget_wait(move line)
   status
