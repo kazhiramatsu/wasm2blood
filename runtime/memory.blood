@@ -1,12 +1,12 @@
 // Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
 // once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
 // the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
-priv const LEN: u64 = 4311744512u64
+priv const LEN: u64 = 8589934592u64
 
 /// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
-  if w.len() != LEN { assert false }
+  if w.len() & 8589934592u64 == 0u64 { assert false }
   w
 }
 
