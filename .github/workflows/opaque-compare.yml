@@ -1,0 +1,33 @@
+name: Check values that LLVM can forward and compare x64 min and max
+on: [push]
+permissions:
+  contents: read
+jobs:
+  cost:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 -Ei 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$RUNNER_ARCH" = X64 ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+      - name: Check zero signs and NaN selection with and without a preceding store
+        run: ./harness.sh spec zeros
+      - name: Check loop answers and cost
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD~3 -- converter/emit.blood converter/halves.blood converter/compare.blood converter/ir.blood converter/lower.blood converter/runtime.blood runtime/simd.blood runtime/simd_x64.blood
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter/emit.blood converter/halves.blood converter/compare.blood converter/ir.blood converter/lower.blood converter/runtime.blood runtime/simd.blood runtime/simd_x64.blood
+          ./harness.sh build-mask after
+          grep -hE 'f(32x4|64x2)_p(min|max)\w*\(' target/harness/tests/loop_after_*/*/code_*.blood | cut -c1-232 | head -7
+          ./harness.sh compare-mask
+
