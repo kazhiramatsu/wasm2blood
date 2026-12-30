@@ -259,8 +259,8 @@ priv fn find(head: Vec<u32>, func: u32) -> u32 {
 
 const GROUP: u32 = 5000
 const ALWAYS: u32 = 0
-const ONCE: u32 = 1000
-const HINT: u32 = 300
+const ONCE: u32 = 0
+const HINT: u32 = 0
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
