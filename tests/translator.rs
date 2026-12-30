@@ -283,6 +283,34 @@ fn a_sign_does_not_become_part_of_a_number() {
 
 /// Blood does not inline small functions into other units if they call each other in a circle, not even wrappers.
 #[test]
+fn the_last_call_hands_the_view_on() {
+    let text = code(
+        r#"(module
+          (memory 1)
+          (func $next (param i32) (result i32) (i32.load (local.get 0)))
+          (func $void (param i32) (i32.store (local.get 0) (i32.const 1)))
+          (func (export "last") (param i32) (result i32) (call $next (i32.load (local.get 0))))
+          (func (export "early") (param i32) (result i32)
+            (if (i32.load (local.get 0)) (then (return (call $next (local.get 0)))))
+            (i32.add (call $next (local.get 0)) (i32.const 1)))
+          (func (export "arms") (param i32)
+            (if (i32.load (local.get 0)) (then (call $void (i32.const 8))) (else (call $void (i32.const 9)))))
+          (func (export "again") (param i32)
+            (loop $again
+              (call $void (local.get 0))
+              (br_if $again (i32.load (local.get 0))))))"#,
+    );
+    let body = |n: u32| {
+        let from = text.find(&format!("priv fn x{n}(")).unwrap();
+        &text[from..from + text[from..].find("\n}\n").unwrap()]
+    };
+    assert!(body(2).ends_with("\n x0(mut w, mut g, ld32(m, v0, 0u64))"), "{text}");
+    assert!(body(3).contains("return x0(mut w, mut g, v0)") && body(3).contains("f0(mut m, mut g, v0)"), "{text}");
+    assert!(body(4).contains("x1(mut w, mut g, 8i32)") && body(4).contains("x1(mut w, mut g, 9i32)"), "{text}");
+    assert!(body(5).contains("f1(mut m, mut g, v0)") && !body(5).contains("x1("), "{text}");
+}
+
+#[test]
 fn circles_of_small_functions_are_broken() {
     let direct = code(
         r#"(module

@@ -71,6 +71,8 @@ struct Emit<'e, 'f, 'm> {
     uses_memory: bool,
     /// What calls pass on: `m`, or the parameter itself if this function has no use for memory.
     memory: &'static str,
+    /// The function ends right after the current statement, on every path that the borrow checker sees.
+    ends: bool,
     /// Accesses compare with the current size of the memory.
     strict: bool,
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
@@ -109,6 +111,7 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             uses_flag: false,
             uses_memory: false,
             memory: "w",
+            ends: false,
             strict: options.strict,
             piece,
             states: 0,
@@ -246,14 +249,13 @@ impl<'f> Emit<'_, 'f, '_> {
             self.state_machine(body, function.result.is_some());
         }
         let count = if flat { 0 } else { self.ir.items(body).len() };
-        for (i, id) in self.ir.items(body).take(count).enumerate() {
-            match self.ir.get(id) {
-                Node::Return(value) if i + 1 == count => {
-                    self.line();
-                    self.value(value);
-                }
-                _ => self.stmt(id),
-            }
+        if let Some(Node::Return(value)) = self.ir.last(body).filter(|_| count > 0) {
+            self.list(body, count - 1);
+            self.line();
+            self.last_value(value);
+        } else {
+            self.ends = !flat;
+            self.list(body, count);
         }
         if let Some(ty) = function.result
             && (flat || !matches!(self.ir.last(body), Some(Node::Return(_))))
@@ -383,6 +385,28 @@ impl<'f> Emit<'_, 'f, '_> {
         self.value(b);
     }
 
+    /// A value after which the function ends. A call can have `w` then: no other access to the memory follows that would
+    /// have to read it again. If its view is the only thing on the stack, the call becomes a jump.
+    fn last_value(&mut self, id: Id<'f>) {
+        match self.ir.get(id) {
+            Node::Call(func, args) if func >= self.module.imported() => {
+                put!(self, "x");
+                number(self.out, func as u64);
+                put!(self, "(mut w, mut g");
+                self.args(args);
+            }
+            Node::CallIndirect(ty, index, args) => {
+                put!(self, "xci");
+                number(self.out, ty as u64);
+                put!(self, "(mut w, mut g");
+                self.arg_list(args);
+                put!(self, ", ");
+                self.suffix(index, ")");
+            }
+            _ => self.value(id),
+        }
+    }
+
     /// Two functions that call each other are not inlined, not even `f`, so this passes the fresh copy of the view on
     /// right here. Blood wants the arguments to be ready before that.
     fn call_itself(&mut self, args: List<'f>) {
@@ -412,12 +436,16 @@ impl<'f> Emit<'_, 'f, '_> {
     }
 
     fn args(&mut self, args: List<'f>) {
+        self.arg_list(args);
+        put!(self, ")");
+    }
+
+    fn arg_list(&mut self, args: List<'f>) {
         let ir = self.ir;
         for arg in ir.items(args) {
             put!(self, ", ");
             self.value(arg);
         }
-        put!(self, ")");
     }
 
     fn signed(&mut self, value: i64, ty: Ty) {
@@ -600,13 +628,24 @@ impl<'f> Emit<'_, 'f, '_> {
     // ---- statements ----
 
     fn stmts(&mut self, list: List<'f>) {
-        for id in self.ir.items(list) {
+        self.list(list, self.ir.items(list).len());
+    }
+
+    /// The first `count` statements.
+    fn list(&mut self, list: List<'f>, count: usize) {
+        let (ir, ends) = (self.ir, self.ends);
+        for (i, id) in ir.items(list).take(count).enumerate() {
             // Too deep already, so all this will be written again in another way.
             if self.max_cost > self.give_up {
                 return;
             }
+            self.ends = match ir.items(list).nth(i + 1) {
+                Some(next) => matches!(ir.get(next), Node::ReturnVoid),
+                None => ends,
+            };
             self.stmt(id);
         }
+        self.ends = ends;
     }
 
     fn stmt(&mut self, id: Id<'f>) {
@@ -633,6 +672,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 put!(self, " = ");
                 self.value(value);
             }
+            Node::Eval(value) if self.ends => self.last_value(value),
             Node::Eval(value) => self.value(value),
             Node::Store(op, offset, address, value) => {
                 const STORES: [&str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w", "st16w", "st32w"];
@@ -682,7 +722,7 @@ impl<'f> Emit<'_, 'f, '_> {
             Node::BrTable(index, arms) => self.br_table(index, arms, |e, id, _| e.stmt(id)),
             Node::Return(value) => {
                 put!(self, "return ");
-                self.value(value);
+                self.last_value(value);
             }
             Node::ReturnVoid => put!(self, "return"),
             Node::Trap => put!(self, "assert false"),
@@ -691,6 +731,8 @@ impl<'f> Emit<'_, 'f, '_> {
     }
 
     fn region(&mut self, label: Label, is_loop: bool, body: List<'f>) {
+        // What follows a region inside of a loop may start that loop again.
+        self.ends &= !self.buffers.regions.iter().any(|r| r.is_loop);
         self.buffers.regions.push(Region { label, is_loop, hit: false, outermost: usize::MAX });
         put!(self, "while true {");
         self.nested(WHILE_COST, |e| {
