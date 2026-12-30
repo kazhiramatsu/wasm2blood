@@ -783,9 +783,12 @@ test "batches of global initializers keep import order and references" {
 priv fn import_host_first() -> i32 { 41i32 }
 priv fn import_host_text() -> i64 { 55i64 }
 priv fn import_host_last() -> i64 { 77i64 }
+pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
 "#)?
         let body = r#"
   let i = many.new()
+  // The initializers must leave forced collection active on the first call.
+  assert many.small(i)
   many.save(mut i, 23i32)
   let token = many.to_host(i, many.recent(i))
   many.set_saved(mut i, token)

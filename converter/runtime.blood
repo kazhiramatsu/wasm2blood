@@ -1508,9 +1508,14 @@ priv fn to_any(mut m: [u8], mut g: G, sp: i32, x: i64) -> i32 {
 
 // ---- allocation ----
 
+/// During initialization sp is zero. No collection is possible there. Forcing
+/// another chunk each time would disable the test before the first real call.
+@inline(always)
+priv fn force_collection(g: G, sp: i32) -> bool { OFTEN && sp != 0i32 && g.high.to_u32() <= SMALL_HEAP }
+
 /// Whether an object of `size` bytes, a multiple of 8, fits in the lines that are being filled.
 @inline(always) @overflow(wrap)
-priv fn has_room(g: G, size: i32) -> bool { (!OFTEN || g.high.to_u32() > SMALL_HEAP) && g.limit.to_u32() - g.top.to_u32() >= size.to_u32() }
+priv fn has_room(g: G, sp: i32, size: i32) -> bool { !force_collection(g, sp) && g.limit.to_u32() - g.top.to_u32() >= size.to_u32() }
 
 /// How many bytes an array of `count` elements takes that have `1 << shift` each.
 @inline(always) @overflow(wrap)
@@ -1524,7 +1529,7 @@ priv fn array_size(count: i32, shift: u64) -> i32 {
 @inline(always) @overflow(wrap)
 priv fn make(mut m: [u8], mut g: G, sp: i32, type: i32, size: i32) -> i32 {
   let r: i32 = g.top
-  if has_room(g, size) { g.top = r + size } else { r = find_room(move pass(mut m), mut g, sp, size) }
+  if has_room(g, sp, size) { g.top = r + size } else { r = find_room(move pass(mut m), mut g, sp, size) }
   set_field32(mut m, r, 0u64, type)
   r
 }
@@ -1541,7 +1546,7 @@ priv fn make_array(mut m: [u8], mut g: G, sp: i32, type: i32, count: i32, shift:
 @cold @overflow(wrap)
 priv fn find_room(move w: [u8], mut g: G, sp: i32, size: i32) -> i32 {
   let m: [u8] = own(mut w)
-  let r: i32 = if OFTEN && g.high.to_u32() <= SMALL_HEAP { 0i32 } else { next_room(mut m, mut g, size.to_u32()) }
+  let r: i32 = if force_collection(g, sp) { 0i32 } else { next_room(mut m, mut g, size.to_u32()) }
   if r != 0i32 { return r }
   if sp != 0i32 {
     collect(mut m, mut g, sp)
