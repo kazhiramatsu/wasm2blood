@@ -94,7 +94,7 @@ fn Outcome.skips(o: Outcome) -> u64 {
 struct Missing { why: str }
 
 /// Groups messages that differ only in names and numbers.
-priv fn reason(message: str) -> str {
+fn reason(message: str) -> str {
     let out = ""
     for c in message.lines()[0].chars() {
         let code: u32 = c

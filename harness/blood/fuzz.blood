@@ -163,6 +163,7 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
     ]))?
     let r = Random.new(seed)
     let (found, tried, steps): (u64, u64, Vec<Step>) = (0, 0, [])
+    let refused: Map<str, u64> = Map.new()
     while found < count {
         // Two thirds are made so that every mistake shows; the others are more varied in form.
         let (paths, asked, smiths, checks): (Vec<str>, Vec<str>, Vec<Program>, Vec<Program>) = ([], [], [], [])
@@ -202,6 +203,12 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
             if checked[n].code != .Some(0) && checked[n].code != .Some(1) {
                 fail Failure { message: "the converter crashed with ${paths[n]}: ${checked[n].err}" }
             }
+            // Those that [[random_module]] makes have nothing that it does not do.
+            if n % 3 != 2 && !checked[n].ok { fail Failure { message: "the converter refuses ${paths[n]}: ${checked[n].err}" } }
+            if checked[n].code == .Some(1) && exists(paths[n]) {
+                let why = reason(checked[n].err.replace("error: ", ""))
+                refused.insert(why.clone(), 1 + (refused.lookup(why) ?? 0))
+            }
             let case: Option<Case> = if checked[n].ok { choose(mut r, paths[n], asked[n])? } else { .None }
             let .Some(c) = case else {
                 remove(paths[n])?
@@ -239,6 +246,7 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
         }
     }
     say("$found modules from $tried")
+    for (why, times) in refused.entries() { say("$times refused: $why") }
 }
 
 /// The number of a constant as text.

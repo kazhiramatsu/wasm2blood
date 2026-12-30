@@ -201,9 +201,10 @@ fn random_module(mut random: Random, old: bool) -> Module {
             outer[n] = at
         }
     }
-    // The types of tags come before those of blocks.
+    // The types of tags come before those of blocks, and `what` has some of those.
     let blocks: Vec<Vec<u8>> = []
     for tag in tags { blocks.push(signature(tag, [])) }
+    if exceptions == 2 { for n in 0..tags.len() { blocks.push(signature([], tags[tags.len() - 1 - n])) } }
     for index in 0..count {
         let kind = kinds[FIRST + index].clone()
         let locals = kind.params.clone()
@@ -420,18 +421,17 @@ priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     b.out.clone()
 }
 
-/// Throws the exception again to see what is in it.
+/// Throws the exception again to see what is in it. The types of its blocks come after those of the tags.
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
-        out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
+        out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block: 0
         budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, doubles: false, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
-    let last = tags.len() - 1
     for n in 0..tags.len() {
         b.out.push(0x02)
         // The first results are those of the last tag.
-        b.block_type([], tags[last - n])
+        signed(mut b.out, (first_block + tags.len() + n).to_i64())
     }
     b.put([0x1f, 0x40, tags.len().to_u8()])
     for n in 0..tags.len() { b.put([0, n.to_u8(), n.to_u8()]) }
@@ -881,7 +881,7 @@ priv fn Body.extreme(mut b: Body, ty: u8) {
         b.local(0x20, local)
         if !left { b.put(constant) }
         // `pmin` or `pmax`.
-        b.put([0xfd, (if wide { 246 } else { 234 }) - 128 + b.below(2).to_u8(), 1])
+        b.put([0xfd, (if wide { 246 } else { 234 }) + b.below(2).to_u8(), 1])
         return
     }
     for _ in 0..2 {
