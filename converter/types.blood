@@ -45,6 +45,21 @@ fn Ty.name(t: Ty) -> str { TYPE_NAMES[if t.is_known() { t.index() } else { 1 }] 
 
 fn Ty.zero(t: Ty) -> str { TYPE_ZEROS[if t.is_known() { t.index() } else { 1 }] }
 
+/// The result of a function in Blood: `i32`, or `(i32, i64)` if there are several.
+fn write_types(mut out: std.bytes.Bytes, types: [Ty]) { write_all(mut out, types, { t => t.name() }) }
+
+/// Something to return where nothing gets.
+fn write_zeros(mut out: std.bytes.Bytes, types: [Ty]) { write_all(mut out, types, { t => t.zero() }) }
+
+priv fn write_all(mut out: std.bytes.Bytes, types: [Ty], text: Ty -> str) {
+    if types.len() > 1 { out.push_str("(") }
+    for i in 0..types.len() {
+        if i > 0 { out.push_str(", ") }
+        out.push_str(text(types[i]))
+    }
+    if types.len() > 1 { out.push_str(")") }
+}
+
 /// A run of items in a larger array.
 @derive(Copy, Eq)
 pub struct Span { at: u32, len: u32 }
@@ -116,7 +131,6 @@ fn Fault.text(f: Fault) -> str {
 @derive(Copy, Eq)
 pub enum Reason {
     Signature
-    MultiValueBlock
     ValueType
     Bulk
     Memories
@@ -131,8 +145,7 @@ pub enum Reason {
 
 fn Reason.text(u: Reason) -> str {
     match u {
-        .Signature => "reference or multi-value signature"
-        .MultiValueBlock => "multi-value block"
+        .Signature => "reference in the signature"
         .ValueType => "reference type"
         .Bulk => "bulk table or passive segment operation"
         .Memories => "several memories"

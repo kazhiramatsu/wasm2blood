@@ -206,7 +206,10 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         out.push_str("\npub fn $ident(mut i: Instance")
         for i in 0..t.params { out.push_str(", p$i: ${p.module.values[t.at + i].name()}") }
         out.push_str(")")
-        if p.module.result(t) is .Some(ty) { out.push_str(" -> ${ty.name()}") }
+        if t.results > 0 {
+            out.push_str(" -> ")
+            write_types(mut out, p.module.results(t))
+        }
         out.push_str(p.asks.func(export.func).clause())
         out.push_str(" { f${export.func}(mut i.mem, mut i.g")
         write_arguments(mut out, t)
@@ -240,7 +243,10 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             out.push_str(")\n")
         }
         out.push_str("    _ => { assert false")
-        if p.module.result(t) is .Some(ty) { out.push_str("; ${ty.zero()}") }
+        if t.results > 0 {
+            out.push_str("; ")
+            write_zeros(mut out, p.module.results(t))
+        }
         out.push_str(" }\n  }\n}\n")
     }
     // Imports are called by index like any other function.
@@ -278,7 +284,10 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             continue
         }
         out.push_str("\n  assert false")
-        if p.module.result(t) is .Some(ty) { out.push_str("\n  ${ty.zero()}") }
+        if t.results > 0 {
+            out.push_str("\n  ")
+            write_zeros(mut out, p.module.results(t))
+        }
         out.push_str("\n}\n")
     }
 }
@@ -555,6 +564,9 @@ fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     if p.through_f[func] { write_wrapper(mut out, p.module, func, t, p.asks.func(func)) }
     write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
     out.push_str("\n  assert false\n")
-    if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }
+    if t.results > 0 {
+        write_zeros(mut out, p.module.results(t))
+        out.push_str("\n")
+    }
     out.push_str("}\n")
 }

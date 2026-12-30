@@ -158,9 +158,9 @@ fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option
     }
     out.push_str(last)
     out.push_str(")")
-    if m.result(t) is .Some(ty) {
+    if t.results > 0 {
         out.push_str(" -> ")
-        out.push_str(ty.name())
+        write_types(mut out, m.results(t))
     }
     out.push_str(asks.clause())
     out.push_str(" {")
@@ -239,13 +239,13 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
             }
         }
     }
-    if m.result(t) is .Some(ty) {
+    if t.results > 0 {
         let returns = last_node(ir, body) is .Some(last) && last.kind == RETURN
         if flat || !returns {
             e.line()
             e.put("assert false")
             e.line()
-            e.put(ty.zero())
+            write_zeros(mut e.out, m.results(t))
         }
     }
     if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
@@ -362,6 +362,11 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.mark_slot(n)
             e.scan(ir, node_id(n.c))
         }
+        SET_SLOTS => {
+            e.scan_list(ir, list_id(n.a))
+            e.scan(ir, node_id(n.b))
+        }
+        TUPLE => e.scan_list(ir, list_id(n.a))
         MEM_GROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
@@ -715,6 +720,15 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             if n.b == 1 { e.put(".clone()") }
         }
         MEM_SIZE => e.put("g.pages")
+        TUPLE => {
+            let values = list_id(n.a)
+            e.put("(")
+            for i in 0..ir.count(values) {
+                if i > 0 { e.put(", ") }
+                e.value(ir, ir.item(values, i))
+            }
+            e.put(")")
+        }
         MEM_GROW => {
             e.put("grow(mut g, ")
             e.value(ir, node_id(n.a))
@@ -1157,6 +1171,26 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.number(n.a)
             e.put(" = ")
             e.value(ir, node_id(n.b))
+        }
+        SET_SLOTS => {
+            // The braces end the variables: Blood takes only so many in a function.
+            if e.cost + IF_COST > e.max_cost { e.max_cost = e.cost + IF_COST }
+            e.put("{ let (")
+            let slots = list_id(n.a)
+            for i in 0..ir.count(slots) {
+                if i > 0 { e.put(", ") }
+                e.put("r")
+                e.number(i)
+            }
+            e.put(") = ")
+            e.value(ir, node_id(n.b))
+            for i in 0..ir.count(slots) {
+                e.put("; ")
+                e.slot(ir.get(ir.item(slots, i)))
+                e.put(" = r")
+                e.number(i)
+            }
+            e.put(" }")
         }
         EVAL => e.value(ir, node_id(n.a))
         MEM_COPY => {

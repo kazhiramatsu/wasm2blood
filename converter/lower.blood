@@ -52,9 +52,10 @@ priv enum FrameKind { Function, Block, Loop, Then, Else }
 priv struct Frame {
     kind: FrameKind
     label: u32
-    /// Operand stack height at entry; also the slot that receives the result.
+    /// Operand stack height below the parameters; also the slot that receives the first result.
     base: u32
-    result: Option<Ty>
+    params: Span
+    results: Span
     first_stmt: u32
     /// How long `Lower.assigned` was.
     assigned: u64
@@ -113,7 +114,7 @@ fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fail
             w.unassigned.push(ty == .F32 || ty == .F64)
         }
     }
-    w.enter(.Function, m.result(t), .None)
+    w.enter(.Function, Span { at: 0, len: 0 }, t.results_span(), .None)
     w.run(m, mut r)?
 }
 
@@ -165,11 +166,16 @@ priv fn Lower.binary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
 
 // ---- spilling ----
 
-/// Emits `slot = value`, first saving entries below that still read the slot's old value.
-priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
+/// Saves entries below `slot` that still read its old value.
+priv fn Lower.free_slot(mut w: Lower, slot: u32) {
     let mask = bit(slot)
     let below = if slot < w.stack.len() { slot.to_u64() } else { w.stack.len() }
     for i in 0..below { if w.stack[i].deps.slots & mask != 0 { w.spill(i) } }
+}
+
+/// Emits `slot = value`.
+priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
+    w.free_slot(slot)
     w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.index().to_u32(), c: value.raw }, 0)
 }
 
@@ -239,44 +245,61 @@ fn negate(mut ir: Arena, cond: NodeId) -> NodeId {
 
 // ---- control flow ----
 
-priv fn Lower.enter(mut w: Lower, kind: FrameKind, result: Option<Ty>, cond: Option<NodeId>) {
-    w.frames.push(Frame { kind, label: w.labels, base: w.stack.len().to_u32(), result, first_stmt: w.stmts.len().to_u32(), assigned: w.assigned.len(), cond })
+priv fn Lower.enter(mut w: Lower, kind: FrameKind, params: Span, results: Span, cond: Option<NodeId>) {
+    let base = w.stack.len().to_u32() - params.len
+    w.frames.push(Frame { kind, label: w.labels, base, params, results, first_stmt: w.stmts.len().to_u32(), assigned: w.assigned.len(), cond })
     w.labels += 1
 }
 
-/// The type carried by a jump to this frame.
-priv fn Frame.carried(f: Frame) -> Option<Ty> { if f.kind == .Loop { .None } else { f.result } }
+/// Starts a block, a loop or an `if`, whose parameters are on the stack.
+priv fn Lower.open(mut w: Lower, m: Module, kind: FrameKind, types: (Span, Span), cond: Option<NodeId>) fails { Unsupported } {
+    let (params, results) = types
+    for span in [params, results] { for ty in span.of(m.values) { if !ty.is_known() { fail Unsupported { why: .ValueType } } } }
+    w.spill_variables()
+    // A loop finds its parameters in the slots each time, and so does the other arm of an `if`.
+    if kind != .Block { w.spill_top(params.len) }
+    w.enter(kind, params, results, cond)
+}
 
-/// Builds the jump to `depth`. A carried value is read from the top of the stack and stays there.
+/// How many values a jump to this frame takes along.
+priv fn Frame.carried(f: Frame) -> u32 { if f.kind == .Loop { f.params.len } else { f.results.len } }
+
+/// Puts the last `count` operands into their slots.
+priv fn Lower.spill_top(mut w: Lower, count: u32) { for i in w.stack.len() - count.to_u64()..w.stack.len() { w.spill(i) } }
+
+/// The last `count` operands, as the value of a `RETURN`.
+priv fn Lower.returned(mut w: Lower, count: u32) -> NodeId {
+    let first = w.stack.len() - count.to_u64()
+    if count == 1 { return w.stack[first].id }
+    let values = w.ir.list(count)
+    for i in 0..count { w.ir.set_item(values, i, w.stack[first + i.to_u64()].id) }
+    w.ir.node(Node { kind: TUPLE, a: values.raw })
+}
+
+/// Builds the jump to `depth`. The values that it takes along are read from the top of the stack and stay there.
 priv fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
     let target = w.frames.len() - 1 - depth.to_u64()
     let frame = w.frames[target]
     let carried = frame.carried()
-    let top: u32 = 0
-    if carried is .Some(_) {
-        top = w.stack.len().to_u32() - 1
-        w.spill(top.to_u64())
-    }
+    w.spill_top(carried)
     if frame.kind == .Function {
-        return match carried {
-            .Some(ty) => {
-                let value = w.ir.node(slot_node(top, ty))
-                w.ir.node(Node { kind: RETURN, a: value.raw })
-            }
-            .None => w.ir.node(Node { kind: RETURN_VOID })
-        }
+        if carried == 0 { return w.ir.node(Node { kind: RETURN_VOID }) }
+        let value = w.returned(carried)
+        return w.ir.node(Node { kind: RETURN, a: value.raw })
     }
     w.frames[target].uses += 1
     let br = w.ir.node(Node { kind: BR, a: frame.label })
-    if carried is .Some(ty) && top != frame.base {
-        let value = w.ir.node(slot_node(top, ty))
-        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base, b: ty.index().to_u32(), c: value.raw })
-        let both = w.ir.list(2)
-        w.ir.set_item(both, 0, set)
-        w.ir.set_item(both, 1, br)
-        return w.ir.node(Node { kind: SEQ, a: both.raw })
+    let first = w.stack.len().to_u32() - carried
+    if carried == 0 || first == frame.base { return br }
+    // Values only move down, so none overwrites one that still has to move.
+    let all = w.ir.list(carried + 1)
+    for i in 0..carried {
+        let o = w.stack[(first + i).to_u64()]
+        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + i, b: o.ty.index().to_u32(), c: o.id.raw })
+        w.ir.set_item(all, i, set)
     }
-    br
+    w.ir.set_item(all, carried, br)
+    w.ir.node(Node { kind: SEQ, a: all.raw })
 }
 
 /// Removes jumps at the end of a region that only lead to its end. Not for loops, where they lead to the start.
@@ -328,14 +351,14 @@ priv fn Lower.structure_jumps(mut w: Lower, mut frame: Frame) {
     }
 }
 
-/// Moves a value left by the fallthrough path into the frame's result slot.
-priv fn Lower.fall_through(mut w: Lower) {
-    let frame = w.frames[w.frames.len() - 1]
-    if frame.result is .Some(_) { w.spill(frame.base.to_u64()) }
+/// Leaves `types` in the slots from `base` on, as all that is on the stack from there.
+priv fn Lower.leave(mut w: Lower, m: Module, base: u32, types: Span) {
+    w.stack.truncate(base.to_u64())
+    for ty in types.of(m.values) { w.push_slot(w.stack.len().to_u32(), ty) }
 }
 
-priv fn Lower.end(mut w: Lower, dead: bool) {
-    if !dead { w.fall_through() }
+priv fn Lower.end(mut w: Lower, m: Module, dead: bool) {
+    if !dead { w.spill_top(w.frames[w.frames.len() - 1].results.len) }
     let last = w.frames.len() - 1
     let frame = w.frames[last]
     w.frames.truncate(last)
@@ -361,8 +384,7 @@ priv fn Lower.end(mut w: Lower, dead: bool) {
             if frame.uses > 0 { w.wrap(BLOCK, frame.label, w.stmts.len() - 1) }
         }
     }
-    w.stack.truncate(frame.base.to_u64())
-    if frame.result is .Some(ty) { w.push_slot(frame.base, ty) }
+    w.leave(m, frame.base, frame.results)
 }
 
 /// What was assigned in a block may not have been after it.
@@ -377,25 +399,16 @@ priv fn Lower.wrap(mut w: Lower, kind: u32, label: u32, first: u64) {
     w.stmt(Node { kind, a: label, b: body.list.raw }, body.height + 1)
 }
 
-priv fn Lower.else_(mut w: Lower, dead: bool) {
-    if !dead { w.fall_through() }
+priv fn Lower.else_(mut w: Lower, m: Module, dead: bool) {
+    if !dead { w.spill_top(w.frames[w.frames.len() - 1].results.len) }
     let last = w.frames.len() - 1
     let frame = w.frames[last]
     w.forget_assigned(frame.assigned)
     w.strip_trailing_jumps(mut frame)
     frame.then = .Some(w.take_stmts(frame.first_stmt.to_u64()))
     frame.kind = .Else
-    w.stack.truncate(frame.base.to_u64())
+    w.leave(m, frame.base, frame.params)
     w.frames[last] = frame
-}
-
-priv fn block_result(m: Module, mut r: Reader) -> Option<Ty> fails { Unsupported, Fault } {
-    let (params, results) = block_type(m, mut r)?
-    if params.len != 0 || results.len > 1 { fail Unsupported { why: .MultiValueBlock } }
-    if results.len == 0 { return .None }
-    let ty = m.values[results.at]
-    if !ty.is_known() { fail Unsupported { why: .ValueType } }
-    .Some(ty)
 }
 
 /// Interpreters often read the byte that they branch on into a local first. If the index is one, or a constant more or
@@ -460,7 +473,7 @@ priv fn Lower.br_if(mut w: Lower, depth: u32) {
     w.spill_memory(w.stack.len())
     let target = w.frames.len() - 1 - depth.to_u64()
     let frame = w.frames[target]
-    if frame.carried() is .None && frame.kind != .Function {
+    if frame.carried() == 0 && frame.kind != .Function {
         w.frames[target].uses += 1
         w.stmt(Node { kind: BR_IF, a: frame.label, b: cond.raw }, 1)
         return
@@ -485,13 +498,20 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
         .Some(at) => Node { kind: CALL_INDIRECT, a: ty, b: at.raw, c: args.raw }
         .None => Node { kind: CALL, a: callee, b: args.raw }
     })
-    match m.result(t) {
-        .Some(result) => {
-            w.set_slot(first.to_u32(), result, call)
-            w.push_slot(first.to_u32(), result)
+    let results = m.results(t)
+    if results.len() == 0 { w.stmt(Node { kind: EVAL, a: call.raw }, 0) }
+    if results.len() == 1 { w.set_slot(first.to_u32(), results[0], call) }
+    if results.len() > 1 {
+        let slots = w.ir.list(t.results)
+        for i in 0..t.results {
+            let slot = first.to_u32() + i
+            w.free_slot(slot)
+            let node = w.ir.node(slot_node(slot, results[i]))
+            w.ir.set_item(slots, i, node)
         }
-        .None => w.stmt(Node { kind: EVAL, a: call.raw }, 0)
+        w.stmt(Node { kind: SET_SLOTS, a: slots.raw, b: call.raw }, 0)
     }
+    for ty in results { w.push_slot(w.stack.len().to_u32(), ty) }
 }
 
 priv fn Lower.set_local(mut w: Lower, local: u32) {
@@ -549,7 +569,7 @@ priv enum Next {
 priv fn Lower.run(mut w: Lower, m: Module, mut r: Reader) -> ListId fails { Unsupported, Fault } {
     while true {
         let next = w.instruction(m, mut r)?
-        if next == .Instruction || next == .DeadCode && !w.leave_dead_code(mut r)? { continue }
+        if next == .Instruction || next == .DeadCode && !w.leave_dead_code(m, mut r)? { continue }
         return w.finish(next == .End)
     }
     w.finish(false)
@@ -604,20 +624,18 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x01 => ()
             0x02 | 0x03 => {
-                let result = block_result(m, mut r)?
-                w.spill_variables()
-                w.enter(if op == 2 { .Block } else { .Loop }, result, .None)
+                let types = block_type(m, mut r)?
+                w.open(m, if op == 2 { .Block } else { .Loop }, types, .None)?
             }
             0x04 => {
-                let result = block_result(m, mut r)?
+                let types = block_type(m, mut r)?
                 let cond = w.pop().id
-                w.spill_variables()
-                w.enter(.Then, result, .Some(cond))
+                w.open(m, .Then, types, .Some(cond))?
             }
-            0x05 => w.else_(false)
+            0x05 => w.else_(m, false)
             0x0b => {
                 if w.frames.len() == 1 { return .End }
-                w.end(false)
+                w.end(m, false)
             }
             0x0c => {
                 let depth = r.u32()?
@@ -688,22 +706,23 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
 }
 
 priv fn Lower.return_(mut w: Lower) {
-    let node = Node { kind: RETURN_VOID }
-    if w.frames[0].result is .Some(_) { node = Node { kind: RETURN, a: w.pop().id.raw } }
+    let count = w.frames[0].results.len
+    let node = if count == 0 { Node { kind: RETURN_VOID } } else { Node { kind: RETURN, a: w.returned(count).raw } }
+    w.stack.truncate(w.stack.len() - count.to_u64())
     w.spill_memory(w.stack.len())
     w.stmt(node, 0)
 }
 
 /// Continues where code can be reached again. Says whether that is the end of the function.
-priv fn Lower.leave_dead_code(mut w: Lower, mut r: Reader) -> bool fails { Unsupported, Fault } {
+priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Unsupported, Fault } {
     skip_dead_code(mut r)?
     let op = r.byte()?
     if op == 0x05 {
-        w.else_(true)
+        w.else_(m, true)
         return false
     }
     if w.frames.len() == 1 { return true }
-    w.end(true)
+    w.end(m, true)
     false
 }
 
@@ -773,8 +792,8 @@ priv fn Lower.quarters(mut w: Lower, bits: Bits) -> ListId {
 }
 
 priv fn Lower.finish(mut w: Lower, falls: bool) -> ListId {
-    if falls && w.frames[0].result is .Some(_) {
-        let value = w.pop().id
+    if falls && w.frames[0].results.len > 0 {
+        let value = w.returned(w.frames[0].results.len)
         w.stmt(Node { kind: RETURN, a: value.raw }, 0)
     }
     w.take_stmts(0).list

@@ -1,7 +1,7 @@
 // What Wasmtime answers, for `./harness.sh fuzz`: answers MODULE CALLS MEMORY
 //
 // CALLS is a file with one call per line: the export's name as `=` and hexadecimal digits, then an argument such as `i32:5`
-// for each parameter, as the bits of the number. For each call, this prints the results in the same form, and then a hash of
+// for each parameter, as the bits of the number. For each call, this prints the results in the same form, with spaces in between, and then a hash of
 // the memory that is exported as MEMORY (a name in the same form, or `-` for none). The first trap ends it. Prints `refused` if there
 // is no instance.
 #include <inttypes.h>
@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
     wasmtime_extern_t item;
     size_t n = name(function), count = 0;
     if (!wasmtime_instance_export_get(context, &instance, function, n, &item) || item.kind != WASMTIME_EXTERN_FUNC) fail("no such function");
-    wasmtime_val_t values[64], results[1];
+    wasmtime_val_t values[64], results[64];
     for (char *word; (word = strtok_r(NULL, " ", &more)); count++) {
       uint64_t bits = strtoull(word + 4, NULL, 10);
       wasmtime_val_t *v = &values[count];
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
     }
     wasm_functype_t *type = wasmtime_func_type(context, &item.of.func);
     size_t given = wasm_functype_results(type)->size;
-    if (given > 1) fail("more than one result");
+    if (given > 64) fail("too many results");
     if (wasmtime_func_call(context, &item.of.func, values, count, results, given, &trap)) fail("the call is refused");
     if (trap) {
       wasmtime_trap_code_t code;
@@ -93,13 +93,16 @@ int main(int argc, char **argv) {
     uint32_t half;
     uint64_t whole, halves[2];
     if (!given) puts("nothing");
-    else switch (results[0].kind) {
-      case WASMTIME_I32: printf("i32:%" PRIu32 "\n", (uint32_t)results[0].of.i32); break;
-      case WASMTIME_I64: printf("i64:%" PRIu64 "\n", (uint64_t)results[0].of.i64); break;
-      case WASMTIME_F32: memcpy(&half, &results[0].of.f32, 4); printf("f32:%" PRIu32 "\n", half); break;
-      case WASMTIME_F64: memcpy(&whole, &results[0].of.f64, 8); printf("f64:%" PRIu64 "\n", whole); break;
-      case WASMTIME_V128: memcpy(halves, &results[0].of.v128, 16); printf("v128:%" PRIu64 ",%" PRIu64 "\n", halves[0], halves[1]); break;
-      default: fail("a result of another type");
+    for (size_t i = 0; i < given; i++) {
+      switch (results[i].kind) {
+        case WASMTIME_I32: printf("i32:%" PRIu32, (uint32_t)results[i].of.i32); break;
+        case WASMTIME_I64: printf("i64:%" PRIu64, (uint64_t)results[i].of.i64); break;
+        case WASMTIME_F32: memcpy(&half, &results[i].of.f32, 4); printf("f32:%" PRIu32, half); break;
+        case WASMTIME_F64: memcpy(&whole, &results[i].of.f64, 8); printf("f64:%" PRIu64, whole); break;
+        case WASMTIME_V128: memcpy(halves, &results[i].of.v128, 16); printf("v128:%" PRIu64 ",%" PRIu64, halves[0], halves[1]); break;
+        default: fail("a result of another type");
+      }
+      putchar(i + 1 < given ? ' ' : '\n');
     }
     if (memory.kind == WASMTIME_EXTERN_MEMORY) {
       const uint8_t *data = wasmtime_memory_data(context, &memory.of.memory);

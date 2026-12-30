@@ -54,8 +54,8 @@ priv fn lanes_of(op: u8) -> Option<u8> {
     }
 }
 
-/// The type of a function: parameters and one result.
-struct Shape { params: Vec<u8>, result: u8 }
+/// The type of a function: parameters, one result, and sometimes more of them.
+struct Shape { params: Vec<u8>, result: u8, more: Vec<u8> = [] }
 
 struct Body {
     out: Vec<u8>
@@ -71,6 +71,10 @@ struct Body {
     /// A variable that only [[Body.probe]] changes.
     witness: u64
     result: u8
+    more: Vec<u8>
+    /// The types of blocks with parameters or several results, which come after those of all functions.
+    blocks: Vec<Vec<u8>>
+    first_block: u64
     /// Bytes after which only the simplest values and no statements follow, as building takes most of the time.
     budget: u64
     /// Short values, so that more statements fit in, and most of them nest others.
@@ -89,8 +93,11 @@ fn random_module(mut random: Random) -> Vec<u8> {
     for _ in 0..count {
         let params: Vec<u8> = []
         for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
-        kinds.push(Shape { params, result: TYPES[random.below(types)] })
+        let more: Vec<u8> = []
+        if random.below(3) == 0 { for _ in 0..1 + random.below(3) { more.push(TYPES[random.below(types)]) } }
+        kinds.push(Shape { params, result: TYPES[random.below(types)], more })
     }
+    let blocks: Vec<Vec<u8>> = []
     for index in 0..count {
         let kind = kinds[FIRST + index].clone()
         let locals = kind.params.clone()
@@ -101,9 +108,13 @@ fn random_module(mut random: Random) -> Vec<u8> {
         let branchy = random.below(3) == 0
         // Only earlier functions are called, so there is no recursion.
         let callable = kinds.view_of()[0..FIRST + index].to_vec()
-        let b = Body { out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, budget, branchy }
+        let b = Body {
+            out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
+            blocks, first_block: FIRST + 2 * count, budget, branchy
+        }
         bodies.push(b.function(kind.params.len()))
         random = b.random
+        blocks = b.blocks.clone()
     }
     // The exported functions fill the tank first.
     for index in 0..count {
@@ -114,8 +125,8 @@ fn random_module(mut random: Random) -> Vec<u8> {
         for p in 0..kind.params.len() { out.push_bytes([0x20, p.to_u8()]) }
         out.push(0x10)
         unsigned(mut out, FIRST + index)
-        // The bits of a NaN are up to the engine.
-        if canon(kind.result) is .Some(c) { out.push_bytes([0x10, c]) }
+        // The bits of a NaN are up to the engine. A function with several results sees to that itself.
+        if kind.more.is_empty() && canon(kind.result) is .Some(c) { out.push_bytes([0x10, c]) }
         out.push(0x0b)
         kinds.push(kind)
         bodies.push(out)
@@ -123,12 +134,12 @@ fn random_module(mut random: Random) -> Vec<u8> {
     let signatures: Vec<Vec<u8>> = []
     let functions: Vec<Vec<u8>> = []
     for n in 0..kinds.len() {
-        let one: Vec<u8> = [0x60, kinds[n].params.len().to_u8()]
-        one.push_bytes(kinds[n].params)
-        one.push_bytes([1, kinds[n].result])
-        signatures.push(one)
+        let results: Vec<u8> = [kinds[n].result]
+        results.push_bytes(kinds[n].more)
+        signatures.push(signature(kinds[n].params, results))
         functions.push([n.to_u8()])
     }
+    for b in blocks { signatures.push(b.clone()) }
     let exports: Vec<Vec<u8>> = []
     for n in 0..count { exports.push([2, 'f', '0' + n.to_u8(), 0, (FIRST + count + n).to_u8()]) }
     exports.push([6, 'm', 'e', 'm', 'o', 'r', 'y', 2, 0])
@@ -163,6 +174,14 @@ fn random_module(mut random: Random) -> Vec<u8> {
     section(mut out, 9, [elements])
     section(mut out, 10, code)
     section(mut out, 11, [data])
+    out
+}
+
+priv fn signature(params: Vec<u8>, results: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0x60, params.len().to_u8()]
+    out.push_bytes(params)
+    out.push(results.len().to_u8())
+    out.push_bytes(results)
     out
 }
 
@@ -250,11 +269,12 @@ priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
     // Without fuel, return at once.
     b.put([0x23, 0, 0x45, 0x04, 0x40])
     b.constant(b.result)
+    for ty in b.more.clone() { b.constant(ty) }
     b.put([0x0f, 0x0b])
     b.burn()
     let count = 2 + b.below(9)
     b.statements(count, 4)
-    b.mix()
+    b.results()
     b.out.push(0x0b)
     let all: Vec<u8> = []
     unsigned(mut all, b.locals.len() - params)
@@ -263,7 +283,8 @@ priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
     all
 }
 
-priv fn Body.burn(mut b: Body) { b.put([0x23, 0, 0x41, 1, 0x6b, 0x24, 0]) }
+/// Uses up some fuel, if there is any: loops look for 0, and would miss it below that.
+priv fn Body.burn(mut b: Body) { b.put([0x23, 0, 0x23, 0, 0x41, 0, 0x47, 0x6b, 0x24, 0]) }
 
 /// Leaves the result: a number that depends on every variable.
 priv fn Body.mix(mut b: Body) {
@@ -304,6 +325,85 @@ priv fn Body.any_local(mut b: Body, ty: u8) -> Option<u64> {
 }
 
 // ---- statements ----
+
+/// All results of the function.
+priv fn Body.results(mut b: Body) {
+    b.mix()
+    if b.more.is_empty() { return }
+    b.canon(b.result)
+    b.values(b.more.clone(), 2)
+}
+
+/// A value of each type, with the same bits for each NaN.
+priv fn Body.values(mut b: Body, types: Vec<u8>, depth: u64) {
+    for ty in types {
+        b.value(ty, depth)
+        b.canon(ty)
+    }
+}
+
+/// `witness = rotl(witness, 7) ^ x` for each value on the stack, so that their order counts.
+priv fn Body.consume(mut b: Body, types: Vec<u8>) {
+    for n in 0..types.len() {
+        b.bits(types[types.len() - 1 - n])
+        b.local(0x20, b.witness)
+        b.put([0x42, 7, 0x89, 0x85])
+        b.local(0x21, b.witness)
+    }
+}
+
+priv fn Body.some_types(mut b: Body, least: u64, most: u64) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for _ in 0..least + b.below(most - least + 1) { all.push(b.ty()) }
+    all
+}
+
+/// A block, a loop or an `if` with parameters and several results. Jumps take them along, over other values too.
+priv fn Body.bundle(mut b: Body, depth: u64) {
+    let form = b.below(4)
+    let results = b.some_types(1, 3)
+    // An `if` without `else` gives back what it takes.
+    let params = if form == 3 { results.clone() } else { b.some_types(0, 3) }
+    // Constants need no variable, but parameters do.
+    for ty in params { if b.below(2) == 0 { b.constant(ty) } else { b.values([ty], 2) } }
+    if form >= 2 { b.value(I32, 2) }
+    b.out.push([0x02u8, 0x03, 0x04, 0x04][form])
+    let index = b.first_block + b.blocks.len()
+    signed(mut b.out, index.to_i64())
+    b.blocks.push(signature(params, results))
+    b.labels.push(true)
+    let arms = if form == 2 { 2u64 } else { 1u64 }
+    for arm in 0..arms {
+        if arm == 1 { b.out.push(0x05) }
+        if form == 1 { b.burn() }
+        // The parameters wait on the stack or go at once.
+        let waits = b.below(2) == 0
+        if !waits { b.consume(params) }
+        b.nested(depth)
+        if form == 1 {
+            b.values(params, 2)
+            b.value(I32, 2)
+            // While there is fuel.
+            b.put([0x23, 0, 0x41, 0, 0x4a, 0x71, 0x0d, 0])
+            b.consume(params)
+        } else if b.below(2) == 0 {
+            b.values(results, 2)
+            b.value(I32, 2)
+            b.put([0x0d, 0])
+            b.consume(results)
+        } else {
+            b.value(I32, 2)
+            b.put([0x04, 0x40])
+            b.values(results, 2)
+            b.put([0x0c, 1, 0x0b])
+        }
+        if waits { b.consume(params) }
+        b.nested(depth)
+        b.values(results, 2)
+    }
+    b.end()
+    b.consume(results)
+}
 
 priv fn Body.statements(mut b: Body, count: u64, depth: u64) {
     for _ in 0..count { if b.out.len() < b.budget { b.statement(depth) } }
@@ -389,7 +489,7 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         return
     }
     let nests = depth > 0 && b.branchy && b.below(2) == 0
-    let what = if nests { 9 + b.below(8) } else { b.below(if depth == 0 { 9 } else { 18 }) }
+    let what = if nests { 9 + b.below(9) } else { b.below(if depth == 0 { 9 } else { 19 }) }
     if what <= 3 {
         // Loop counters may change too: fuel ends every loop.
         let ty = b.ty()
@@ -456,13 +556,15 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.repeat(depth)
     } else if what == 16 {
         b.switch(depth)
+    } else if what == 17 {
+        b.bundle(depth)
     } else {
         // Leaves the function, sometimes.
         b.value(I32, 2)
         b.masked(15)
         b.put([0x45, 0x04, 0x40])
         b.labels.push(false)
-        b.mix()
+        b.results()
         b.out.push(0x0f)
         b.end()
     }
@@ -805,11 +907,12 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
     for p in params { b.value(p, depth) }
     if b.below(3) > 0 {
         b.put([0x10, function.to_u8()])
-        return
+    } else {
+        // Through the table: this entry or, rarely, any, which traps if the type is another one.
+        if b.below(40) == 0 { b.value(I32, 0) } else { b.put([0x41, function.to_u8()]) }
+        b.put([0x11, function.to_u8(), 0])
     }
-    // Through the table: this entry or, rarely, any, which traps if the type is another one.
-    if b.below(40) == 0 { b.value(I32, 0) } else { b.put([0x41, function.to_u8()]) }
-    b.put([0x11, function.to_u8(), 0])
+    b.consume(b.kinds[function].more.clone())
 }
 
 priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {

@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -965,7 +965,7 @@
+@@ -979,7 +979,7 @@
      let (bits, first) = match left.kind & 255 { SHL_I16X8 => (16u32, 0u32), SHL_I32X4 => (32u32, 1u32), SHL_I64X2 => (64u32, 4u32), _ => { return .None } }
      let (value, same) = (ir.get(node_id(left.a)), ir.get(node_id(right.a)))
      let (by, rest) = (ir.get(node_id(left.b)), ir.get(node_id(right.b)))

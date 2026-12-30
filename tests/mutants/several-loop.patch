@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -257,7 +257,7 @@
+     for span in [params, results] { for ty in span.of(m.values) { if !ty.is_known() { fail Unsupported { why: .ValueType } } } }
+     w.spill_variables()
+     // A loop finds its parameters in the slots each time, and so does the other arm of an `if`.
+-    if kind != .Block { w.spill_top(params.len) }
++    if kind == .Then { w.spill_top(params.len) }
+     w.enter(kind, params, results, cond)
+ }
+ 

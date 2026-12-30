@@ -32,7 +32,7 @@ const BR: u32 = 0x0c
 const BR_IF: u32 = 0x0d
 /// `a`: index, `b`: list of `I32` case values, each run followed by its arm. The last arm is the default.
 const BR_TABLE: u32 = 0x0e
-/// `a`: value.
+/// `a`: value, a `TUPLE` if the function has several results.
 const RETURN: u32 = 0x0f
 const RETURN_VOID: u32 = 0xe4
 /// `a`: local, `b`: value.
@@ -40,6 +40,8 @@ const SET_LOCAL: u32 = 0x21
 const SET_GLOBAL: u32 = 0x24
 /// `a`: slot, `b`: type, `c`: value.
 const SET_SLOT: u32 = 0xe1
+/// `a`: list of the `SLOT`s that take the results, `b`: call of a function with several.
+const SET_SLOTS: u32 = 0xe7
 /// `a`: value.
 const EVAL: u32 = 0xe2
 /// `a`: list.
@@ -72,6 +74,8 @@ const F32: u32 = 0x43
 const F64: u32 = 0x44
 /// `a`: slot, `b`: type.
 const SLOT: u32 = 0xe0
+/// `a`: list of at least two values. Only in a `RETURN`.
+const TUPLE: u32 = 0xe8
 
 /// A jump table on a byte covers all 256 values if it has at least this many cases. LLVM then drops the check for the
 /// range of the table. Fewer cases are better off with comparisons.

@@ -81,10 +81,7 @@ fn Module.func_type(m: Module, func: u32) -> FuncType { m.types[m.funcs[func]] }
 
 fn Module.params(m: Module, t: FuncType) -> [Ty] { t.params_span().of(m.values) }
 
-/// The result of a function that can be translated.
-fn Module.result(m: Module, t: FuncType) -> Option<Ty> {
-    if t.results == 0 { .None } else { .Some(m.values[(t.at + t.params).to_u64()]) }
-}
+fn Module.results(m: Module, t: FuncType) -> [Ty] { t.results_span().of(m.values) }
 
 fn Module.body(m: Module, wasm: [u8], func: u32) -> Reader { Reader.over(wasm, m.bodies[func - m.imported()]) }
 
@@ -186,7 +183,7 @@ fn Module.read_types(mut m: Module, mut r: Reader) fails { Fault, Error } {
         let results = r.u32()?
         for _ in 0..results { m.values.push(r.value_type(m.types.len() + 1)?) }
         let hash = params.to_u64()
-        let unsupported = results > 1
+        let unsupported = false
         for i in first..m.values.len() {
             let ty = m.values[i]
             if !ty.is_known() { unsupported = true }

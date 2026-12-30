@@ -195,7 +195,7 @@ wasm2blood translates the whole first version of WebAssembly, except for importe
 | Saturating conversions | Wasm 2.0 | ✅ works | |
 | SIMD | Wasm 2.0 | ✅ works | all 236 instructions for `v128`, see [SIMD](#simd) |
 | Bulk memory | Wasm 2.0 | 🟡 partly | `memory.copy` and `memory.fill`, but no passive segments and nothing for tables |
-| Multiple results | Wasm 2.0 | next | of functions and blocks, also parameters of blocks |
+| Multiple results | Wasm 2.0 | ✅ works | of functions and blocks, also parameters of blocks |
 | Reference types | Wasm 2.0 | next | also several tables in a module |
 | Imported memories, tables and globals | Wasm 1.0 | later | needed for dynamic linking |
 | Extended constant expressions | Wasm 3.0 | later | needed for dynamic linking |

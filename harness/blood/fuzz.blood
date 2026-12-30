@@ -21,7 +21,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
     // What the converter does not do.
     for off in [
-        "exceptions", "gc", "memory64", "multi-value", "reference-types", "relaxed-simd", "tail-call", "threads"
+        "exceptions", "gc", "memory64", "reference-types", "relaxed-simd", "tail-call", "threads"
         "wide-arithmetic", "extended-const", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
@@ -119,7 +119,8 @@ priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
             break
         }
         let back = step("assert_return", .Some(call.clone()))
-        if cut(answer, ":") is .Some((kind, value)) { back.expected = [constant(kind, value)] }
+        // One word for each result.
+        for word in answer.split(" ") { if cut(word, ":") is .Some((kind, value)) { back.expected.push(constant(kind, value)) } }
         all.push(back)
         if c.memory != "-" {
             let hash = step("assert_return", .Some(Action { kind: "invoke", module: .None, field: MEMORY_HASH }))
