@@ -235,8 +235,8 @@ priv fn Module.object_text(m: Module, mut r: Reader, mut stack: Vec<str>, mut ou
         if op == 7 { out.push_str("  clear(mut mem, g, $name, $length, ${SHIFTS[width]}u64)\n") }
         if op == 6 {
             let value = take_text(mut stack)
-            let n = "field32(mem, $name, 4u64)"
-            out.push_str(if width == 4 { "  array_fill128(mut mem, $name, 0i32, $value, $n)\n" } else { "  array_fill(mut mem, $name, 0i32, ${spread_text(value, width)}, $n, ${SHIFTS[width]}u64)\n" })
+            out.push_str("  { let n: i32 = field32(mem, $name, 4u64); ")
+            out.push_str(if width == 4 { "array_fill128(mut mem, $name, 0i32, $value, n) }\n" } else { "array_fill(mut mem, $name, 0i32, ${spread_text(value, width)}, n, ${SHIFTS[width]}u64) }\n" })
         }
         for i in 0..count { out.push_str("  ${SET_FIELDS[width]}mut mem, $name, ${FIRST_ELEMENT + (i << SHIFTS[width])}u64, ${stack[stack.len() - (count - i).to_u64()]})\n") }
         stack.truncate(stack.len() - count.to_u64())
