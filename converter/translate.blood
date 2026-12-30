@@ -161,15 +161,12 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let shuffles = g.shuffles.clone()
     shuffles.sort_unstable()
     shuffles.dedup()
-    let data = data_pieces(m, wasm, false)
-    let data_files = split_data(data, 0)
-    let (active, active_files) = (data.len().to_u32(), data_files.len())
-    data.append_copy(data_pieces(m, wasm, true))
-    data_files.append_copy(split_data(data, active))
+    let data: Vec<Piece> = []
+    let data_files = split_data(m, wasm, mut data)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
         vectors: g.vectors || has_vector(m), inits: g.inits, shuffles
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files, active_files
+        state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
 
@@ -362,6 +359,7 @@ priv fn report(p: Plan, wasm: [u8], options: Options, outcomes: Vec<Outcome>, mo
         for i in 0..least(r.unsupported.len(), 10) { shown.push("\n  ${r.unsupported[i]}") }
         fail Error { message: "${r.unsupported.len()} function(s) cannot be translated:$shown" }
     }
+    r.imports += p.module.hosts.len()
     for i in 0..p.live.funcs.len().to_u32() {
         if i < p.module.imported() {
             if p.live.funcs[i] && !is_notice(p.module, wasm, i) && !is_provided(p.module, wasm, i) { r.imports += 1 }

@@ -52,10 +52,7 @@ pub struct Plan {
     state_machines: bool
     restructure: bool
     data: Vec<Piece>
-    /// Runs of `data`, one for each file.
-    data_files: Vec<Span>
-    /// How many of the files are for the memory. The others are for passive segments.
-    active_files: u64
+    data_files: Vec<DataFile>
 }
 
 fn write_header(mut out: std.bytes.Bytes, name: str) {
@@ -87,7 +84,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
 // ---- lib.blood ----
 
 /// A field of the allocator with its initial value.
-pub struct Field { name: str, value: u64 }
+pub struct Field { name: str, value: str }
 
 priv fn allocator_fields(p: Plan) -> Vec<Field> {
     let zeros = match p.allocator {
@@ -96,10 +93,10 @@ priv fn allocator_fields(p: Plan) -> Vec<Field> {
         .Original => return []
     }
     let fields: Vec<Field> = []
-    for name in zeros.split(" ") { fields.push(Field { name: name.clone(), value: 0 }) }
+    for name in zeros.split(" ") { fields.push(Field { name: name.clone(), value: "0i32" }) }
     if p.allocator == .Auto {
-        fields.push(Field { name: "heap", value: p.module.pages << 16 })
-        fields.push(Field { name: "low", value: 65536 })
+        fields.push(Field { name: "heap", value: if p.module.host_memory { "pages << 16i32" } else { "${(p.module.pages << 16).to_i32()}i32" } })
+        fields.push(Field { name: "low", value: "65536i32" })
     }
     fields
 }
@@ -124,6 +121,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if passive { out.push_str(", priv passive: Vec<u8>") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", priv d$i: i32") } }
     for i in 0..p.module.tables.len() { if p.module.kept[i] { out.push_str(", priv t$i: Vec<${p.module.tables[i].ty.name()}>") } }
+    for i in 0..p.module.tables.len() { if p.module.kept[i] && p.module.tables[i].host { out.push_str(", priv most$i: i32") } }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
@@ -136,33 +134,43 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(asks.clause())
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
-    out.push_str("  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32")
-    for f in fields { out.push_str(", ${f.name}: ${f.value.to_i32()}i32") }
+    write_values(mut out, p.module, wasm)
+    let most = if extra == 0 { "most" } else { "(if most > ${65535 - pages - extra}i32 { 65535i32 } else { most + ${pages + extra}i32 })" }
+    out.push_str(if p.module.host_memory { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
+    for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
     if passive { out.push_str(", passive: std.Vec.zeroed_u8(${p.module.passive_size}u64)") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", d$i: ${p.module.data[i].bytes.len.to_i32()}i32") } }
     for i in 0..p.module.tables.len() {
         let table = p.module.tables[i]
-        if p.module.kept[i] { out.push_str(", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})") }
+        if p.module.kept[i] { out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), ${table.ty.zero()})" } else { ", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})" }) }
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
     for i in 0..p.module.globals.len() {
-        let global = p.module.globals[i]
         out.push_str(", g$i: ")
-        match global.ty {
-            .I64 | .ExternRef => out.push_str("${global.init.low}u64.to_i64()")
-            .F32 => out.push_str("std.f32.from_bits(${global.init.low}u32)")
-            .F64 => out.push_str("std.f64.from_bits(${global.init.low}u64)")
-            .V128 => out.push_str("v128_const(${global.init.low}u64, ${global.init.high}u64)")
-            _ => out.push_str("${global.init.low}u32.to_i32()")
-        }
+        out.push_str(p.module.global_text(i.to_u32()))
     }
     out.push_str(" }\n")
-    for i in 0..p.data_files.len() { out.push_str(if i < p.active_files { "  data_$i(mut mem)\n" } else { "  data_$i(mut g.passive)\n" }) }
+    for i in 0..p.module.data.len() {
+        let d = p.module.data[i]
+        if d.base is .Some(code) {
+            let size = if p.module.host_memory { "pages.to_u32().to_u64() << 16u64" } else { "${pages << 16}u64" }
+            out.push_str("  let b$i: u64 = ${p.module.code_text(wasm, code)}.to_u32().to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
+        }
+    }
+    for i in 0..p.data_files.len() {
+        out.push_str("  data_$i(mut ")
+        match p.data_files[i].into {
+            .Memory => out.push_str("mem)\n")
+            .Passive => out.push_str("g.passive)\n")
+            .Segment(s) => out.push_str("mem[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
+        }
+    }
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
         if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
-        out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, ${s.at}i32, 0i32, ${s.items.len}i32)\n")
+        let at = if s.base is .Some(code) { p.module.code_text(wasm, code) } else { "${s.at.to_i32()}i32" }
+        out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
     if p.module.start is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
@@ -226,6 +234,7 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
     let reserved = reserved_names(p.name)
+    if has_imports(p, wasm) { for name in import_names(p.module, wasm) { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
     for export in p.module.exports {
         if initializer is .Some(func) && func == export.func { continue }
@@ -256,6 +265,19 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         out.push_str(" { f${export.func}(mut i.mem, mut i.g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
+    }
+    for export in p.module.global_exports {
+        let ident = identifier(text_of(wasm, export.name))
+        while reserved.contains(hash_of(ident)) || !taken.insert(ident.clone()) { ident.push("_") }
+        let global = p.module.globals[export.global]
+        out.push_str("\n/// The global variable `")
+        write_escaped(mut out, text_of(wasm, export.name))
+        out.push_str("`.\npub fn $ident(i: Instance) -> ${global.ty.name()} { i.g.g${export.global}")
+        out.push_str(if global.ty == .V128 { ".clone() }\n" } else { " }\n" })
+        if !global.mutable { continue }
+        let setter = "set_$ident"
+        while reserved.contains(hash_of(setter)) || !taken.insert(setter.clone()) { setter.push("_") }
+        out.push_str("pub fn $setter(mut i: Instance, value: ${global.ty.name()}) { i.g.g${export.global} = value }\n")
     }
 }
 
@@ -312,12 +334,13 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
 /// Imports in use that are left to the host, which decide whether there is an `imports.blood`.
 fn has_imports(p: Plan, wasm: [u8]) -> bool {
+    if !p.module.hosts.is_empty() { return true }
     for i in 0..p.module.imported() { if p.live.funcs[i] && !is_provided(p.module, wasm, i) { return true } }
     false
 }
 
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
-    out.push_str("// Functions this module expects from its host. Fill them in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
+    out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
     let names = import_names(p.module, wasm)
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
@@ -336,15 +359,17 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         }
         out.push_str("\n}\n")
     }
+    write_host_imports(mut out, p.module, names)
 }
 
-/// The host function behind each import. Imports that differ only in punctuation, or in type, get different names.
+/// The host function behind each import: first those of functions, then the others. Imports that differ only in punctuation, or in type, get different names.
 fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
     // The first import of each name.
     let taken: Map<str, u32> = Map.new()
     let names: Vec<str> = []
-    for i in 0..m.imported() {
-        let import = m.imports[i]
+    let imported = m.imported()
+    for i in 0..imported + m.hosts.len().to_u32() {
+        let import = if i < imported { m.imports[i] } else { Import { from: m.hosts[i - imported].from, name: m.hosts[i - imported].name } }
         let name = "import_${plain(text_of(wasm, import.from))}_${plain(text_of(wasm, import.name))}"
         if name.len() >= LONGEST { name = name[..SHORTENED].clone() }
         while true {
@@ -365,6 +390,15 @@ fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
 }
 
 priv fn same_import(m: Module, wasm: [u8], a: u32, b: u32) -> bool {
+    let imported = m.imported()
+    if a >= imported || b >= imported {
+        // Of the others, only constants can be there twice.
+        if a < imported || b < imported { return false }
+        let (x, y) = (m.hosts[a - imported], m.hosts[b - imported])
+        let (.Global(i), .Global(j)) = (x.item, y.item) else { return false }
+        return m.globals[i].ty == m.globals[j].ty && !m.globals[i].mutable && !m.globals[j].mutable
+            && text_of(wasm, x.from) == text_of(wasm, y.from) && text_of(wasm, x.name) == text_of(wasm, y.name)
+    }
     let (x, y) = (m.imports[a], m.imports[b])
     m.funcs[a] == m.funcs[b] && text_of(wasm, x.from) == text_of(wasm, y.from) && text_of(wasm, x.name) == text_of(wasm, y.name)
 }
@@ -509,32 +543,60 @@ priv fn write_escaped(mut out: std.bytes.Bytes, name: str) {
 @derive(Copy)
 pub struct Piece { at: u64, bytes: Span }
 
-/// Splits the segments at long runs of zeros, which fresh memory already contains, and at the size of a literal.
-fn data_pieces(m: Module, wasm: [u8], passive: bool) -> Vec<Piece> {
-    let pieces: Vec<Piece> = []
-    for d in m.data {
-        if d.passive != passive { continue }
-        let end = d.bytes.end()
-        let from = d.bytes.at.to_u64()
-        let start = skip_zeros(wasm, from, end)
-        while start < end {
-            let stop = start
-            let next = start
-            while true {
-                while stop < end && wasm[stop] != 0 { stop += 1 }
-                next = skip_zeros(wasm, stop, end)
-                if next - stop >= ZERO_RUN || next == end { break }
-                stop = next
+/// What a file of data is for: the memory, `G.passive`, or the part of the memory for one segment, whose place is not known yet.
+@derive(Copy, Eq)
+pub enum Into { Memory, Passive, Segment(u32) }
+
+/// A run of pieces.
+@derive(Copy)
+pub struct DataFile { pieces: Span, into: Into }
+
+/// All pieces, and which of them go into which file. The order of the active segments matters, as they may overlap.
+fn split_data(m: Module, wasm: [u8], mut pieces: Vec<Piece>) -> Vec<DataFile> {
+    let files: Vec<DataFile> = []
+    let first: u32 = 0
+    for passive in [false, true] {
+        let i: u64 = 0
+        while i < m.data.len() {
+            let into: Into = if passive { .Passive } else if m.data[i].base is .Some(_) { .Segment(i.to_u32()) } else { .Memory }
+            while i < m.data.len() && (m.data[i].passive != passive || into == .Passive || m.data[i].base is .None && into == .Memory || into == .Segment(i.to_u32())) {
+                if m.data[i].passive == passive { m.data[i].cut(wasm, mut pieces) }
+                i += 1
             }
-            while start < stop {
-                let len = least(stop - start, LITERAL)
-                pieces.push(Piece { at: d.at.to_u64() + start - from, bytes: Span { at: start.to_u32(), len: len.to_u32() } })
-                start += len
+            let size: u64 = 0
+            for n in first..pieces.len().to_u32() {
+                size += pieces[n].bytes.len.to_u64()
+                if size < DATA_FILE && n + 1 < pieces.len().to_u32() { continue }
+                files.push(DataFile { pieces: Span { at: first, len: n + 1 - first }, into })
+                first = n + 1
+                size = 0
             }
-            start = next
         }
     }
-    pieces
+    files
+}
+
+/// Splits a segment at long runs of zeros, which fresh memory already contains, and at the size of a literal.
+priv fn Data.cut(d: Data, wasm: [u8], mut pieces: Vec<Piece>) {
+    let end = d.bytes.end()
+    let from = d.bytes.at.to_u64()
+    let start = skip_zeros(wasm, from, end)
+    while start < end {
+        let stop = start
+        let next = start
+        while true {
+            while stop < end && wasm[stop] != 0 { stop += 1 }
+            next = skip_zeros(wasm, stop, end)
+            if next - stop >= ZERO_RUN || next == end { break }
+            stop = next
+        }
+        while start < stop {
+            let len = least(stop - start, LITERAL)
+            pieces.push(Piece { at: d.at.to_u64() + start - from, bytes: Span { at: start.to_u32(), len: len.to_u32() } })
+            start += len
+        }
+        start = next
+    }
 }
 
 priv fn skip_zeros(bytes: [u8], from: u64, end: u64) -> u64 {
@@ -544,26 +606,10 @@ priv fn skip_zeros(bytes: [u8], from: u64, end: u64) -> u64 {
     at
 }
 
-/// Which pieces go into which file.
-fn split_data(pieces: Vec<Piece>, from: u32) -> Vec<Span> {
-    let files: Vec<Span> = []
-    let first = from
-    let size: u64 = 0
-    for i in from..pieces.len().to_u32() {
-        size += pieces[i].bytes.len.to_u64()
-        if size >= DATA_FILE || i + 1 == pieces.len() {
-            files.push(Span { at: first, len: i + 1 - first })
-            first = i + 1
-            size = 0
-        }
-    }
-    files
-}
-
 fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], file: u32) {
     write_header(mut out, p.name)
     out.push_str("priv fn data_$file(mut m: [u8]) {\n")
-    for piece in p.data_files[file].of(p.data) {
+    for piece in p.data_files[file].pieces.of(p.data) {
         // There may be a hundred thousand pieces, so no string is built for each.
         out.push_str("  unpack(mut m, ")
         out.push_u64(piece.at)

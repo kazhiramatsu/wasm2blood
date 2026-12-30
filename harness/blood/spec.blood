@@ -10,6 +10,12 @@ const SIGNALING: str = "by design: a NaN with other bits"
 const LOOPED: str = "by design: recursion that needs no stack"
 const LINKED: str = "several modules linked together"
 
+/// What the tests expect from their host.
+const SPECTEST: [(str, str); 6] = [
+    ("global_i32", "666i32"), ("global_i64", "666i64"), ("global_f32", "666.6f32"), ("global_f64", "666.6f64"), ("memory", "(1i32, 2i32)")
+    ("table", "(10i32, 20i32)")
+]
+
 /// Packages built into one program.
 const BATCH: u64 = 24
 /// Commands in one Blood function.
@@ -50,8 +56,8 @@ struct Unit {
     calls: Vec<Call>
 }
 
-/// An exported function: what it is called in Blood and its results, or why it cannot be called.
-enum Target { Function { name: str, results: Vec<u8> }, Missing(str) }
+/// An exported function: what it is called in Blood and its results, or why it cannot be called. Or a global variable.
+enum Target { Function { name: str, results: Vec<u8> }, Global(str), Missing(str) }
 
 /// A module of a test: the unit with its exports, or why there is none.
 enum Loaded { Unit { at: u64, exports: Map<str, Target>, stateless: bool }, Missing(str) }
@@ -84,7 +90,6 @@ struct Missing { why: str }
 
 /// Groups messages that differ only in names and numbers.
 priv fn reason(message: str) -> str {
-    if message.contains(" is not a function") { return "imported memories, tables and globals" }
     let out = ""
     for c in message.lines()[0].chars() {
         let code: u32 = c
@@ -139,9 +144,18 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
     if !done.ok { fail Missing { why: reason(done.err.replace("error: ", "")) } }
     for import in o.imports { if import.module != "spectest" && !providers.any({ p => p.name == import.module }) { fail Missing { why: LINKED } } }
     for n in 0..providers.len() { link(package, "${package}_$n", providers[n], o)? }
-    // The test host's functions do nothing.
+    // The test host's functions do nothing. Its memory has one page and may get two, and its table has 10 entries and may get 20.
     let imports = "$package/imports.blood"
-    if exists(imports) { write_text(imports, read_text(imports)?.replace("  assert false\n", ""))? }
+    if exists(imports) {
+        let text = read_text(imports)?.replace("  assert false\n", "")
+        for (name, value) in SPECTEST {
+            let .Some((before, rest)) = cut(text, "fn import_spectest_$name() -> ") else { continue }
+            let .Some((ty, after)) = cut(rest, " {") else { continue }
+            let .Some((_, after)) = cut(after, "}\n") else { continue }
+            text = "${before}fn import_spectest_$name() -> $ty { $value }\n$after"
+        }
+        write_text(imports, text)?
+    }
 
     // `warning: traps when called: function #7 (name): reason`
     let unsupported: Map<str, str> = Map.new()
@@ -167,6 +181,15 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
             continue
         }
         found.insert(e.name.clone(), .Function { name, results: o.signatures[o.functions[e.index]].results.clone() })
+    }
+    // Then the global variables. Those that can change have a second function.
+    for e in o.exports {
+        if e.item != .Global { continue }
+        if next >= written.len() { fail Failure { message: "$package lacks the export ${e.name}" } }
+        let name = written[next].split("(")[0].clone()
+        next += 1
+        if next < written.len() && written[next].starts_with("set_$name") { next += 1 }
+        found.insert(e.name.clone(), .Global(name))
     }
     found
 }
@@ -199,14 +222,15 @@ priv fn argument(c: Constant) -> Option<str> {
     }
 }
 
+const KINDS: [(str, u8); 7] = [("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF)]
+
 /// What a call has to give, or nothing if that cannot be compared.
 priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
     if expected.len() != results.len() { return .None }
     if results.is_empty() { return .Some(.Nothing) }
     let all: Vec<Pattern> = []
     for n in 0..results.len() {
-        let kind = match results[n] { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", V128 => "v128", FUNCREF => "funcref", EXTERNREF => "externref", _ => return .None }
-        if expected[n].kind != kind { return .None }
+        if !KINDS.any({ k => k.0 == expected[n].kind && k.1 == results[n] }) { return .None }
         all.push(expected[n].pattern()?)
     }
     .Some(.Bits(all))
@@ -306,10 +330,6 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             o.skip("other proposals")
             continue
         }
-        if action.kind != "invoke" {
-            o.skip("exported globals")
-            continue
-        }
         let target: Option<u64> = if action.module is .Some(name) { named.lookup(name) } else if modules.is_empty() { .None } else { .Some(modules.len() - 1) }
         let .Some(target) = target else {
             o.skip("unknown module")
@@ -330,6 +350,16 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
         }
         match export {
             .None => o.skip("not a function")
+            .Some(.Global(name)) => {
+                // The expected value tells the type.
+                let results: Vec<u8> = []
+                for c in step.expected { for (kind, ty) in KINDS { if c.kind == kind { results.push(ty) } } }
+                let .Some(expect) = wanted(results, step.expected) else {
+                    o.skip("reference types")
+                    continue
+                }
+                s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(i)", results, expect })
+            }
             .Some(.Missing(why)) => {
                 o.skip(why)
                 // Without this change to a table, later commands would give other answers.

@@ -1,11 +1,11 @@
 --- a/converter/module.blood
 +++ b/converter/module.blood
-@@ -444,7 +444,7 @@
-         m.kept[i] = true
-         m.keeps = true
-     }
+@@ -460,7 +460,7 @@
+ /// Decides which tables there are while the module runs, once all functions are read.
+ fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
+     m.kept = Vec.filled(m.tables.len(), false)
 -    m.fixed = m.tables.is_empty() || !c.written[0]
 +    m.fixed = m.tables.is_empty() || c.written.len() > 0
-     if !m.keeps { return }
-     m.targets.append_copy(c.references)
+     // Segments whose place is not known yet.
      for s in m.elements {
+         if s.mode != .Active || s.base is .None { continue }

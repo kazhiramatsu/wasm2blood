@@ -47,7 +47,9 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out, and `bytes` returns a view without copying.
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
+- An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
+- For an imported global variable, `imports.blood` has a function that returns its initial value, and for an imported memory or table one that returns its size at the start and the most that it may grow to.
 
 When you build your program, `blood build --release --lto thin` is worth a try. It made our SQLite and JSON workloads 5–7% faster and CRC-32 6% slower. The numbers below are without it.
 
@@ -196,7 +198,7 @@ The damage never spreads beyond the linear memory of that instance. The rest of 
 
 ## What works
 
-wasm2blood translates the whole first version of WebAssembly, except for imported memories, tables and globals. This is how far it is with what came later:
+wasm2blood translates WebAssembly 2.0 completely. This is how far it is with what came after the first version:
 
 | Extension | Part of | Status | Notes |
 |---|---|---|---|
@@ -206,9 +208,8 @@ wasm2blood translates the whole first version of WebAssembly, except for importe
 | Bulk memory | Wasm 2.0 | ✅ works | |
 | Multiple results | Wasm 2.0 | ✅ works | of functions and blocks, also parameters of blocks |
 | Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
-| Imported memories, tables and globals | Wasm 1.0 | next | needed for dynamic linking |
-| Extended constant expressions | Wasm 3.0 | next | needed for dynamic linking |
-| Relaxed SIMD | Wasm 3.0 | later | among others, multiplication and addition in one step |
+| Extended constant expressions | Wasm 3.0 | ✅ works | |
+| Relaxed SIMD | Wasm 3.0 | next | among others, multiplication and addition in one step |
 | Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
 | Threads | own proposal | later | shared memory and atomic instructions |
 | Tail calls | Wasm 3.0 | later | |
@@ -227,7 +228,7 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, contain 52,313 assertions. With `--strict`, wasm2blood runs 47,937 of them and passes them all. The others are out of scope because they
 
 - use features listed above as not supported,
-- link several modules together,
+- link several modules together that share a memory, a table or variables (see below),
 - test the text format, while wasm2blood only reads binaries, or
 - expect a stack overflow where Blood needs no stack (see below).
 
@@ -238,6 +239,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **The larger or smaller of two numbers**: for ARM, LLVM turns `if x > C { x } else { C }` into a single instruction, `fmaxnm`. For a constant `C`, that is wrong if `x` is a signaling NaN, and sometimes if `x` and `C` are zeros of different signs. The converter writes such comparisons in a way that prevents it. A small gap is left where only LLVM sees that `C` is constant, for example because it is what an inlined function returns. `--strict` closes it, except for the lanes of vectors.
+- **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.

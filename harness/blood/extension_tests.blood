@@ -3,7 +3,7 @@ namespace harness
 // What the README says about the extensions of WebAssembly has to be true: each has modules here that the converter
 // translates or refuses. "Works" means all of them, "partly" some, and everything else none.
 
-const EXTENSIONS: [(str, str); 32] = [
+const EXTENSIONS: [(str, str); 29] = [
     ("Sign extension", r#"(module (func (export "f") (param i32) (result i32) (i32.extend8_s (local.get 0))))"#)
     ("Saturating conversions", r#"(module (func (export "f") (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0))))"#)
     ("SIMD", r#"(module (func (export "f") (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1))))"#)
@@ -17,9 +17,6 @@ const EXTENSIONS: [(str, str); 32] = [
     ("Reference types", r#"(module (table 1 externref) (func (export "f") (param externref) (table.set 0 (i32.const 0) (local.get 0))))"#)
     ("Reference types", r#"(module (table 1 funcref) (func (export "f") (result i32) (table.size 0)))"#)
     ("Reference types", r#"(module (type $t (func)) (table $a 1 funcref) (table $b 1 funcref) (elem (table $b) (i32.const 0) func $g) (func $g) (func (export "f") (call_indirect $b (type $t) (i32.const 0))))"#)
-    ("Imported memories, tables and globals", r#"(module (import "e" "m" (memory 1)))"#)
-    ("Imported memories, tables and globals", r#"(module (import "e" "t" (table 1 funcref)))"#)
-    ("Imported memories, tables and globals", r#"(module (import "e" "g" (global i32)))"#)
     ("Extended constant expressions", r#"(module (global i32 (i32.add (i32.const 1) (i32.const 2))))"#)
     ("Relaxed SIMD", r#"(module (func (export "f") (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))"#)
     ("Exceptions", r#"(module (tag $e (param i32)) (func (export "f") (throw $e (i32.const 1))))"#)
@@ -70,6 +67,6 @@ test "the README knows which extensions work" {
             rows += 1
         }
         for mistake in mistakes { warn(mistake) }
-        assert mistakes.is_empty() && rows == 17
+        assert mistakes.is_empty() && rows == 16
     }
 }
