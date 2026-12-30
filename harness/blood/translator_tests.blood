@@ -81,6 +81,18 @@ test "forward jumps become ifs" {
     }
 }
 
+test "dropping a computed segment removes its roots" {
+    provide { Machine } {
+        let code = tools().code("drop_roots", r#"(module
+            (type $box (struct (field i32)))
+            (table $t 1 (ref null $box))
+            (elem $s (ref $box) (item (struct.new $box (i32.const 42))))
+            (func (export "copy") (table.init $t $s (i32.const 0) (i32.const 0) (i32.const 1)))
+            (func (export "forget") (elem.drop $s)))"#, [])?
+        assert code.contains("g.l0 = []")
+    }
+}
+
 test "only a jump to the end can resume a block with no fallthrough" {
     provide { Machine } {
         let code = tools().code("fallthrough", r#"(module
