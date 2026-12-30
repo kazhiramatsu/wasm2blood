@@ -1,0 +1,39 @@
+name: Reject selections that silently ran zero tests
+on: [push]
+permissions:
+  contents: read
+jobs:
+  filters:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      SCRIPTS: >-
+        atomics branches combined constants division exceptions exceptions_old extremes hosts lane_stores loops
+        memories objects ordering passive promotion relaxed roots rounding single tails taken typed wide zeros
+        try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8
+        simd_i16x8_cmp simd_i8x16_arith2 simd_conversions simd_i16x8_q15mulr_sat_s
+        simd_i32x4_trunc_sat_f64x2 wide-arithmetic
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh check
+      - name: Both unknown and unavailable modes must fail
+        if: ${{ !cancelled() }}
+        run: |
+          reject_selection() {
+            message="$1"
+            shift
+            if ./harness.sh "$@" > diagnostic.log 2>&1; then exit 1; fi
+            grep -F "$message" diagnostic.log
+          }
+          reject_selection 'spec --mode expects' spec --mode shared
+          reject_selection 'no matching script' spec --mode strict nonexistent
+          reject_selection 'fuzz --mode expects' fuzz --mode typo
+          reject_selection 'no matching script' spec --mode x64 segments
+      - name: Explicit lists in the mutation tests must all select scripts
+        if: ${{ !cancelled() }}
+        run: |
+          ./harness.sh spec $SCRIPTS
+          ./harness.sh spec --mode x64 lane_stores
+          ./harness.sh fuzz --seed 333 --count 240 --mode shared
+          ./harness.sh fuzz --again --mode strict
