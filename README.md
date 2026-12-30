@@ -181,7 +181,7 @@ Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, w
 
 ## Development
 
-The rule for every change: for both running and translating, wasm2blood **must be faster than both modes of wasm2go and need less peak memory**, even in the worst workload. CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
+The rule for every change: for both running and translating, wasm2blood **must be faster than both modes of wasm2go and need less peak memory**, even in the worst workload. CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. GitHub's hosts differ in speed, so run times are compared with the latest commit measured on the same processor. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
 
 ```sh
 cargo harness setup         # download the pinned tools and sample modules into .tools
