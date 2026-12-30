@@ -105,7 +105,7 @@ impl Programs {
         let package = format!("Package {{\n    name: \"bench\"\n    version: \"0.1.0\"\n    entry: \"bench.main\"\n    deps: [{deps}]\n}}\n");
         fs::write(app.join("package.blood"), package)?;
         fs::write(app.join("main.blood"), blood_source())?;
-        run(tools.blood().current_dir(&app).args(["build", "bench.main", "--symbols", "-o", "bench"]))
+        run(tools.blood().current_dir(&app).args(["build", "bench.main", "--symbols", "--lto", "thin", "-o", "bench"]))
     }
 
     fn build_go(&self, tools: &Tools) -> Result<()> {
