@@ -1,0 +1,11 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -224,7 +224,7 @@ priv fn reach_all(mut m: [u8], mut open: Vec<i32>) {
+       }
+       continue
+     }
+-    for i in first..first + count {
++    for i in first + 1u32..first + count {
+       let place: u32 = OBJECT_REFERENCES[i.to_u64()]
+       // An odd one is for a reference of the host, which may be one of an object.
+       let x: i32 = if place & 1u32 == 0u32 { field32(m, r + place.to_i32(), 0u64) } else { inner(field64(m, r + place.to_i32(), 7u64)) }

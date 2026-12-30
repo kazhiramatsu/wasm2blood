@@ -1,0 +1,11 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -544,7 +544,7 @@ priv fn Roots.rewrite(mut r: Roots, mut ir: Arena, s: Structure) {
+         r.at_start(s, b.to_u32(), mut valid, mut equal, mut before)
+         for e in r.starts[b]..r.starts[b + 1] {
+             match r.events[e] {
+-                .Change(home) => { equal[home / 64] = equal[home / 64] & ~(1u64 << (home & 63)) }
++                .Change(_) => ()
+                 .Collection { id, needed, always } => {
+                     let extent = r.extent(r.sets, needed)
+                     r.saves.clear()

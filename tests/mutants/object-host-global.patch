@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -981,7 +981,7 @@ priv fn write_held(mut out: std.bytes.Bytes, m: Module) {
+ 
+ priv fn Module.write_reach(m: Module, mut out: std.bytes.Bytes, ty: Ty, value: str) {
+     if ty.is_exception() { for i in 0..m.held_words.len() { out.push_str("  reach(mut m, mut open, held_$i($value))\n") } }
+-    if m.is_held(ty) { out.push_str(if ty.place() == OF_HOST { "  reach(mut m, mut open, inner($value))\n" } else { "  reach(mut m, mut open, $value)\n" }) }
++    if m.is_held(ty) { out.push_str(if ty.place() == OF_HOST { "  reach(mut m, mut open, inner($value) & 0i32)\n" } else { "  reach(mut m, mut open, $value)\n" }) }
+ }
+ 
+ priv fn Module.write_reach_all(m: Module, mut out: std.bytes.Bytes, ty: Ty, list: str) {

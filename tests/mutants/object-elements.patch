@@ -1,0 +1,11 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -220,7 +220,7 @@ priv fn reach_all(mut m: [u8], mut open: Vec<i32>) {
+       if OBJECT_TYPES[type].shift == 3u32 {
+         for i in 0i32..n { let x: i32 = inner(field64(m, r + i * 8i32, 8u64)); reach(mut m, mut open, x) }
+       } else {
+-        for i in 0i32..n { let x: i32 = field32(m, r + i * 4i32, 8u64); reach(mut m, mut open, x) }
++        for i in 1i32..n { let x: i32 = field32(m, r + i * 4i32, 8u64); reach(mut m, mut open, x) }
+       }
+       continue
+     }

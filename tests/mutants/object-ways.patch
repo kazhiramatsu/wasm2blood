@@ -1,0 +1,11 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -505,7 +505,7 @@ priv fn Roots.at_start(r: Roots, s: Structure, block: u32, mut valid: Vec<u64>,
+                 old_e &= r.equal[at]
+             } else {
+                 v &= r.valid[at]
+-                e &= r.equal[at]
++                if k == r.ends[block] { e &= r.equal[at] }
+             }
+         }
+         if is_head {
