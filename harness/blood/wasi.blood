@@ -18,7 +18,7 @@ pub struct WasiCase {
 priv struct WasiTest { name: str, wasm: str, from: str, dir: str, start: WasiCase }
 
 /// Runs them all, or those whose name contains one of `only`. True if all pass.
-fn Tools.wasi_tests(t: Tools, only: Vec<str>) -> bool needs { Machine } fails { Failure } {
+fn Tools.wasi_tests(t: Tools, only: Vec<str>, shared: bool) -> bool needs { Machine } fails { Failure } {
     let to = t.programs("wasi")
     remove(to)?
     let tests: Vec<WasiTest> = []
@@ -42,7 +42,14 @@ fn Tools.wasi_tests(t: Tools, only: Vec<str>) -> bool needs { Machine } fails { 
     let steps: Vec<Program> = []
     for one in tests {
         make_dir("${one.dir}/app")?
-        steps.push(program(t.converter(), [one.wasm.clone(), "-o", "${one.dir}/m", "--name", "m"]))
+        let input = one.wasm.clone()
+        if shared {
+            let .Some(module) = share_memory(read_bytes(input)?, true)? else { fail Failure { message: "${one.name}: expected one local memory" } }
+            input = "${one.dir}/shared.wasm"
+            write_bytes(input, module)?
+        }
+        let convert = program(t.converter(), [input, "-o", "${one.dir}/m", "--name", "m"])
+        steps.push(if shared { convert.with(["--shared"]) } else { move convert })
     }
     for done in t.batch(steps, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
 
@@ -50,8 +57,9 @@ fn Tools.wasi_tests(t: Tools, only: Vec<str>) -> bool needs { Machine } fails { 
     for one in tests {
         let has_files = read_text("${one.dir}/m/lib.blood")?.contains("directories: Vec<Directory>")
         let (instance, files) = if has_files { ("m.new([m.Directory { name: \"/\", path: \"root\", writable: true }])", ", std.sys.Fs") } else { ("m.new()", "") }
+        let close = if shared { "    m.close_instance(move i)\n" } else { "" }
         let main = "namespace app\n\npub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio$files } {
-  provide { m.Wasi.Process } {\n    let i: m.Instance = $instance\n    m._start(mut i)\n  }\n}\n"
+  provide { m.Wasi.Process } {\n    let i: m.Instance = $instance\n    m._start(mut i)\n$close  }\n}\n"
         steps.push(t.prepare_workspace(one.dir, ["m"], main)?)
     }
     let built = t.batch(steps, 0)?
