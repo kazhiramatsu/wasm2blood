@@ -1,6 +1,6 @@
 --- a/runtime/memory.blood
 +++ b/runtime/memory.blood
-@@ -183,8 +183,8 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
+@@ -183,7 +183,7 @@ priv fn copy_all(mut w: [u8], d: i32, s: i32, n: i32) {
  @inline(always) @overflow(wrap)
  priv fn copy16(mut m: [u8], d: i32, s: i32) {
    let x: i64 = ld64(m, s, 0u64)
@@ -9,4 +9,3 @@
 +  let y: i64 = ld64(m, s, 8u64)
    st64(mut m, d, 8u64, y)
  }
- priv fn fill_all(mut w: [u8], d: i32, v: i32, n: i32) {

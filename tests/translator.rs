@@ -317,3 +317,14 @@ fn circles_of_small_functions_are_broken() {
     let lib = &files["lib.blood"];
     assert!(lib.contains("@inline(never) priv fn xci0(") && lib.contains("\npriv fn xci1("), "{lib}");
 }
+
+/// The run that applies them takes long, so it does not start for every change of what they patch.
+#[test]
+fn known_mistakes_can_still_be_made() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in std::fs::read_dir(root.join("fuzz/mutants")).unwrap() {
+        let path = file.unwrap().path();
+        let done = std::process::Command::new("git").args(["apply", "--check"]).arg(&path).current_dir(root).output().unwrap();
+        assert!(done.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&done.stderr));
+    }
+}
