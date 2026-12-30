@@ -1,0 +1,54 @@
+name: Last
+
+# Temporary: the official tests and those random modules that failed.
+on:
+  push:
+    branches: ['try/last*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spec:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [strict, normal, x64]
+    name: spec (${{ matrix.mode }})
+    runs-on: ${{ matrix.mode == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec --mode ${{ matrix.mode }}
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [103, 104, 105]
+    name: random (${{ matrix.seed }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: ./harness.sh fuzz --seed ${{ matrix.seed }}
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    name: checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh check
+      - run: ./harness.sh modules
+        if: ${{ !cancelled() }}
