@@ -152,18 +152,18 @@ fn Module.group_globals(mut m: Module) {
     if m.globals.len() <= MAX_LETS { return }
     for i in 0..m.globals.len() {
         let place = m.globals[i].ty.place()
-        if place != AN_OBJECT && place != OF_HOST { continue }
+        if place == 4 || place == 5 { continue }
         m.grouped[place] += 1
         m.globals[i].slot = m.grouped[place]
     }
 }
 
-/// The field number, or a vector index and the storage type of that vector.
+/// The field number, or a vector index and one plus the storage type of that vector.
 fn Global.position(g: Global, index: u32) -> (u32, u32) {
-    if g.slot == 0 { (index, 0) } else { (g.slot - 1, g.ty.place().to_u32()) }
+    if g.slot == 0 { (index, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
 }
 
-fn grouped_global(index: u32, group: u32) -> str { "g.refs$group[${index}u64]" }
+fn grouped_global(index: u32, group: u32) -> str { "g.values${group - 1}[${index}u64]" }
 
 fn Module.global_name(m: Module, index: u32) -> str {
     let (at, group) = m.globals[index].position(index)

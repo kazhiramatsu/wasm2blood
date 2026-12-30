@@ -210,8 +210,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         for (name, _) in HEAP_FIELDS { out.push_str(", priv $name: i32") }
     }
     if p.exceptions { out.push_str(", priv thrown: Exception") }
-    for place in [AN_OBJECT, OF_HOST] {
-        if p.module.grouped[place] > 0 { out.push_str(", priv refs$place: Vec<${TYPE_NAMES[place]}>") }
+    for place in 0..p.module.grouped.len() {
+        if p.module.grouped[place] > 0 { out.push_str(", priv values$place: Vec<${TYPE_NAMES[place]}>") }
     }
     for i in 0..p.module.globals.len() {
         if p.module.globals[i].slot == 0 { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
@@ -254,9 +254,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
     }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
-    for place in [AN_OBJECT, OF_HOST] {
+    for place in 0..p.module.grouped.len() {
         let count = p.module.grouped[place]
-        if count > 0 { out.push_str(", refs$place: std.Vec.filled(${count}u64, ${TYPE_ZEROS[place]})") }
+        if count > 0 { out.push_str(", values$place: std.Vec.filled(${count}u64, ${TYPE_ZEROS[place]})") }
     }
     for i in 0..p.module.globals.len() {
         if p.module.globals[i].slot != 0 { continue }

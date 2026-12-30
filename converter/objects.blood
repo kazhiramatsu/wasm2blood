@@ -941,7 +941,7 @@ fn write_object_types(mut out: std.bytes.Bytes, p: Plan) {
     write_held(mut out, m)
     out.push_str("priv fn reach_globals(mut m: [u8], g: G, mut open: Vec<i32>) {\n")
     for place in [AN_OBJECT, OF_HOST] {
-        if m.grouped[place] > 0 { m.write_reach_all(mut out, TYPES[place], "g.refs$place") }
+        if m.grouped[place] > 0 { m.write_reach_all(mut out, TYPES[place], "g.values$place") }
     }
     for i in 0..m.globals.len() {
         if m.globals[i].slot == 0 { m.write_reach(mut out, m.globals[i].ty, "g.g$i") }
