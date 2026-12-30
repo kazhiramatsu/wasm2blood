@@ -19,7 +19,8 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
   speed [--rounds N]             time the converter with different numbers of threads
-  extensions [--rounds N]        time only the programs and loops that use SIMD, exceptions, tail calls or 64-bit memory
+  extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
+                                 objects, or only the programs with these names
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
   definitions                    print what each KPI means
 
@@ -113,8 +114,10 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
             t.build_converter()?
             t.build_programs()?
             let r = Results.new()
-            for _ in 0..line.number("--rounds", 5)? { t.run_extensions(mut r)? }
-            say(extensions(r))
+            let only: Vec<str> = []
+            for i in 0..rest.len() { if !rest[i].starts_with("--") && (i == 0 || rest[i - 1] != "--rounds") { only.push(rest[i].clone()) } }
+            for _ in 0..line.number("--rounds", 5)? { if only.is_empty() { t.run_extensions(mut r)? } else { t.run_programs(only, mut r)? } }
+            say(if only.is_empty() { extensions(r) } else { programs(r, only) })
             return if r.number("mismatches") == .Some(0.0) { 0 } else { 1 }
         }
         "time" => {

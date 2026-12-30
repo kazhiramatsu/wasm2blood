@@ -130,7 +130,7 @@ static uint64_t sqlite(int reps)
 	return h;
 }
 
-// One of the programs in simd.c, errors.cpp, tails.c or wide.c. All addresses in the last one fit into 32 bits, too.
+// One of the programs in simd.c, errors.cpp, tails.c, wide.c or objects.wat. All addresses in wide.c fit into 32 bits, too.
 static uint64_t program(const char* module, const char* name, int reps)
 {
 	load(module);
@@ -187,6 +187,8 @@ int main(int argc, char** argv)
 	else if(w == "parser" || w == "parser_errors") { h = program("errors", argv[1], reps); }
 	else if(w == "interpreter" || w == "lexer") { h = program("tails", argv[1], reps); }
 	else if(w == "tree" || w == "routes") { h = program("wide", argv[1], reps); }
+	else if(w == "box2d") { h = program("box2d", argv[1], reps); }
+	else if(w == "trees" || w == "formulas" || w == "words") { h = program("objects", argv[1], reps); }
 	else { h = program("simd", argv[1], reps); }
 	printf("%.0f %llu 0\n", best, (unsigned long long)h);
 	fflush(stdout);

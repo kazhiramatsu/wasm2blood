@@ -128,6 +128,16 @@ app.release(mut i, list)
 - Collecting stops the instance and visits everything that is still in use. It happens at the earliest when as much has been allocated as was in use after the last collection, and 4 MiB more. Objects do not move.
 - Programs built for browsers also need functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself. See [Known limits](#known-limits) for large programs.
 
+On a Neoverse N2, the four programs below gave the same answers in wasm2blood and Wasmtime. Each pair lists **wasm2blood / Wasmtime**, using the lowest value for each measure in [nine runs](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52779978037).
+
+| Program | Time (ms) | Million instructions | Peak memory (MB) |
+|---|---:|---:|---:|
+| `trees` builds and discards binary trees | 17.0 / 27.7 | 212.7 / 338.4 | 10.9 / 33.6 |
+| `formulas` simplifies and evaluates expressions | 14.4 / 68.4 | 143.2 / 778.3 | 8.9 / 17.2 |
+| `words` counts occurrences of each word | 18.8 / 46.3 | 110.6 / 377.3 | 15.0 / 25.4 |
+| `box2d` simulates a stack of falling boxes | 4.6 / 7.3 | 41.9 / 73.2 | 8.6 / 25.1 |
+
+The first three also agree with their [C versions](tests/fixtures/src/objects.c). Box2D comes from JetStream, compiled from Java with J2CL. The [harness](harness/blood/box2d.blood) supplies the clock and sine function inside the module and compares the positions and velocities of the bodies.
 
 ### Threads
 
@@ -394,7 +404,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh converter      # build the converter into target/converter
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
-./harness.sh extensions     # measure only what uses SIMD, exceptions or tail calls
+./harness.sh extensions     # measure only what uses SIMD, exceptions, tail calls, 64-bit memory or objects
 ./harness.sh definitions    # explain how each KPI is measured
 ./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```

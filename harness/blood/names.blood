@@ -4,10 +4,12 @@ const WORKLOADS: [str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json",
 /// Programs that use SIMD, in `tests/fixtures/src/simd.c`.
 const SIMD: [str; 7] = ["matmul", "dot8", "mandelbrot", "chacha20", "lines", "blend", "mesh"]
 /// C++ programs that use exceptions, in `tests/fixtures/src/errors.cpp`, and C programs that use tail calls, in `tails.c`, or a memory
-/// with 64-bit addresses, in `wide.c`. WAVM and wasm2go do not know their instructions, and Wasmer has no such memory.
+/// with 64-bit addresses, in `wide.c`, and programs with objects that are collected, in `objects.wat`, and one in Java, `box2d`. WAVM and wasm2go do not know
+/// their instructions, and Wasmer has neither such memories nor objects.
 const THROWING: [str; 2] = ["parser", "parser_errors"]
 const TAILS: [str; 2] = ["interpreter", "lexer"]
 const WIDE: [str; 2] = ["tree", "routes"]
+const OBJECTS: [str; 4] = ["trees", "formulas", "words", "box2d"]
 /// A loop for each kind of SIMD instruction, in `tests/fixtures/src/simd_ops.c`. Together they have all of them.
 const LOOPS: [str; 40] = [
     "bitwise", "add_int", "mul_small", "mul_i64", "saturate", "abs_neg", "popcnt", "avgr", "minmax_int", "shift"
@@ -69,3 +71,5 @@ fn modes() -> Vec<Mode> {
         Mode { name: X64, arguments: ["--x64"] }
     ]
 }
+/// Of these, only the module is at hand, not the source it was made from, so there is no native program.
+const WITHOUT_SOURCE: [str; 2] = ["sqlite", "box2d"]

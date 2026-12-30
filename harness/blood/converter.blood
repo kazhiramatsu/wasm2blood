@@ -152,7 +152,7 @@ fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fai
     if only.is_empty() {
         remove(work)?
         make_dir(work)?
-        modules = [t.sample("esbuild"), t.sample("sqlite")]
+        modules = [t.sample("esbuild"), t.sample("sqlite"), t.sample("box2d")]
         let _ = t.official_tests([], "")?
         for dir in [t.fixture(""), t.programs("official/"), t.programs("fuzz/")] {
             for name in names(dir) { if name.ends_with(".wasm") { modules.push("$dir$name") } }

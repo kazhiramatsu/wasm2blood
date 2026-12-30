@@ -71,19 +71,20 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
 }
 
 /// Some programs, once on every engine that knows their instructions.
-priv fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Machine } fails { Failure } {
+fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Machine } fails { Failure } {
     let answers: Map<str, str> = Map.new()
     for workload in names {
         for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
     }
 }
 
-/// All that uses SIMD, exceptions, tail calls or 64-bit addresses, once on every engine.
+/// All that uses SIMD, exceptions, tail calls, 64-bit addresses or objects, once on every engine.
 fn Tools.run_extensions(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
     t.run_programs(SIMD.to_vec(), mut r)?
     t.run_programs(THROWING.to_vec(), mut r)?
     t.run_programs(TAILS.to_vec(), mut r)?
     t.run_programs(WIDE.to_vec(), mut r)?
+    t.run_programs(OBJECTS.to_vec(), mut r)?
     let answers: Map<str, str> = Map.new()
     for engine in t.engines("sqlite")? {
         run_loops(engine, "simd_ops", LOOPS.to_vec(), mut answers, mut r)?

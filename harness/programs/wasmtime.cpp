@@ -30,12 +30,20 @@ static wasm_trap_t* environment(void*, wasmtime_caller_t*, wasmtime_val_raw_t* v
 	return nullptr;
 }
 
+// Only objects have to be turned on.
+static wasm_engine_t* newEngine(bool objects)
+{
+	wasm_config_t* config = wasm_config_new();
+	if(objects) { wasmtime_config_wasm_gc_set(config, true); wasmtime_config_wasm_function_references_set(config, true); }
+	return wasm_engine_new_with_config(config);
+}
+
 #define COMPILES
 static void compile(const char* from, const char* to)
 {
 	std::vector<uint8_t> bytes = readFile(from);
 	wasmtime_module_t* module;
-	check(wasmtime_module_new(wasm_engine_new(), bytes.data(), bytes.size(), &module));
+	check(wasmtime_module_new(newEngine(strstr(from, "objects.wasm") || strstr(from, "box2d.wasm")), bytes.data(), bytes.size(), &module));
 	wasm_byte_vec_t code;
 	check(wasmtime_module_serialize(module, &code));
 	check(bool(std::ofstream(to, std::ios::binary).write(code.data, std::streamsize(code.size))), to);
@@ -43,7 +51,7 @@ static void compile(const char* from, const char* to)
 
 static void load(const std::string& name)
 {
-	engine = wasm_engine_new();
+	engine = newEngine(name == "objects" || name == "box2d");
 	context = wasmtime_store_context(wasmtime_store_new(engine, nullptr, nullptr));
 	wasmtime_module_t* module;
 	check(wasmtime_module_deserialize_file(engine, ("wasmtime/" + name + ".bin").c_str(), &module));
