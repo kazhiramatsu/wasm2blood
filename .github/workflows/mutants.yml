@@ -21,7 +21,7 @@ jobs:
     env:
       SCRIPTS: >-
         atomics branches combined constants division exceptions exceptions_old extremes hosts lane_stores loops
-        memories objects passive promotion relaxed roots rounding single tails taken typed wide zeros
+        memories objects ordering passive promotion relaxed roots rounding single tails taken typed wide zeros
         try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8
         simd_i16x8_cmp simd_i8x16_arith2 simd_conversions simd_i16x8_q15mulr_sat_s
         simd_i32x4_trunc_sat_f64x2 wide-arithmetic
