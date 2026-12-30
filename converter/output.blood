@@ -351,22 +351,29 @@ fn identifier(name: str) -> str {
     ident
 }
 
-/// Every shuffle has a function of its own. LLVM then sees each of them as one instruction before it puts them together. Written
-/// out where they are used, those behind each other fell apart into lanes, with up to 16 instructions for each.
+/// Every shuffle has a function of its own. LLVM then sees each of them as one instruction before it puts them together. It starts
+/// with one of the two vectors and replaces what is different: LLVM 20 leaves lanes that are put into an empty vector as a chain of
+/// instructions, one for each lane.
 priv fn write_shuffles(mut out: std.bytes.Bytes, shuffles: Vec<Bits>) {
     out.push_str("\n// Shuffles. The name has a digit for each lane, in base 32: first those of `a`, then those of `b`.\n")
     for lanes in shuffles {
+        // The first vector has to be among those that lanes come from.
+        let first: u64 = 16
+        for i in 0u64..16u64 { if lanes.lane(i) < 16 { first = 0 } }
         out.push_str("@inline(always) priv fn ")
         write_shuffle_name(mut out, lanes)
-        out.push_str("(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {\n  let (l, r): ([u8; 16], [u8; 16]) = (std.simd.u8x16.to_array(a), std.simd.u8x16.to_array(b))\n  std.simd.u8x16.from_array([")
+        out.push_str("(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {\n  let x: [u8; 16] = std.simd.u8x16.to_array(")
+        out.push_str(if first == 0 { "a)\n" } else { "b)\n" })
         for i in 0u64..16u64 {
             let lane = lanes.lane(i)
-            if i > 0 { out.push_str(", ") }
-            out.push_str(if lane < 16 { "l[" } else { "r[" })
+            if lane == first + i { continue }
+            out.push_str("  x[")
+            out.push_u64(i)
+            out.push_str(if lane < 16 { "] = std.simd.u8x16.lane(a, " } else { "] = std.simd.u8x16.lane(b, " })
             out.push_u64(lane & 15)
-            out.push_str("]")
+            out.push_str(")\n")
         }
-        out.push_str("])\n}\n")
+        out.push_str("  std.simd.u8x16.from_array(x)\n}\n")
     }
 }
 

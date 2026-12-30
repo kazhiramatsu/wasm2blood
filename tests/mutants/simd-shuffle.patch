@@ -1,0 +1,11 @@
+--- a/converter/output.blood
++++ b/converter/output.blood
+@@ -366,7 +366,7 @@
+         out.push_str(if first == 0 { "a)\n" } else { "b)\n" })
+         for i in 0u64..16u64 {
+             let lane = lanes.lane(i)
+-            if lane == first + i { continue }
++            if lane & 15 == i { continue }
+             out.push_str("  x[")
+             out.push_u64(i)
+             out.push_str(if lane < 16 { "] = std.simd.u8x16.lane(a, " } else { "] = std.simd.u8x16.lane(b, " })

@@ -302,6 +302,27 @@ for name, terms in {
             now['x'] = list((total % (1 << 32)).to_bytes(4, 'little')) + [(p + q) % 256 for p, q in zip(now['x'], now['a'])][4:]
         test(f'sum_{name}', [vector('i8x16', a), vector('i8x16', b), f'(i32.const {rounds})'], vector('i8x16', now['x']))
 
+# Shuffles, alone and one after another.
+def shuffled(mask, a, b): return [(a + b)[i] for i in mask]
+
+
+MASKS = {
+    'first': list(range(16)), 'second': list(range(16, 32)), 'turned': [31 - i for i in range(16)], 'only_second': [16 + (5 * i) % 16 for i in range(16)],
+    'only_first': [(3 * i + 1) % 16 for i in range(16)], 'splat': [23] * 16, 'low': [i // 2 + 16 * (i % 2) for i in range(16)],
+    'high': [8 + i // 4 * 2 + i % 2 + 16 * (i // 2 % 2) for i in range(16)], 'words': [4, 5, 6, 7, 20, 21, 22, 23, 12, 13, 14, 15, 28, 29, 30, 31],
+    'one_other': list(range(9)) + [16] + list(range(10, 16)),
+}
+for n in range(6): MASKS[f'random{n}'] = [pick.randrange(32) for _ in range(16)]
+for (name, mask), then in zip(MASKS.items(), list(MASKS.values())[::-1]):
+    one = f'(i8x16.shuffle {" ".join(map(str, mask))} (local.get $a) (local.get $b))'
+    function(f'shuffle_{name}', 'v128', one)
+    function(f'shuffle_{name}_then', 'v128', f'(i8x16.shuffle {" ".join(map(str, then))} {one} (i16x8.shr_u {one} (i32.const 3)))')
+    a, b = some_bytes(), some_bytes()
+    c = shuffled(mask, a, b)
+    d = [x for k in range(0, 16, 2) for x in ((c[k] | c[k + 1] << 8) >> 3).to_bytes(2, 'little')]
+    test(f'shuffle_{name}', [vector('i8x16', a), vector('i8x16', b)], vector('i8x16', c))
+    test(f'shuffle_{name}_then', [vector('i8x16', a), vector('i8x16', b)], vector('i8x16', shuffled(then, c, d)))
+
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
 print(f'{len(functions)} functions, {len(tests)} tests')
