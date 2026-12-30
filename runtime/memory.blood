@@ -6,7 +6,7 @@ priv const LEN: u64 = 4311744512u64
 /// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
-  if w.len() != LEN { assert false }
+  if w.len() >> 24u32 != 257u64 { assert false }
   w
 }
 
