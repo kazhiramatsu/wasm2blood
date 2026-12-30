@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -1407,7 +1407,7 @@
+@@ -1593,7 +1593,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
              e.put("g.thrown = ")
              e.value(ir, node_id(n.a))
              e.line()
@@ -8,4 +8,4 @@
 +            e.put("")
          }
          FAIL => e.put("fail Thrown.Thrown")
-         // A value in statement position.
+         NEW => e.new_object(ir, n)
