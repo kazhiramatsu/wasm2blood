@@ -1,0 +1,38 @@
+name: Loops
+
+# Temporary: only what uses SIMD.
+on:
+  push:
+    branches: ['try/speed*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loops:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+        os: [ubuntu-24.04-arm]
+        include:
+          - { part: 6, os: ubuntu-24.04 }
+          - { part: 7, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -m1 'CPU part\|model name' /proc/cpuinfo
+      - uses: ./.github/actions/tools
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh extensions --rounds 5
+      - run: grep -m1 "CPU part\|model name" /proc/cpuinfo
