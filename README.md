@@ -8,7 +8,7 @@ The idea comes from [wasm2go](https://github.com/goccy/wasm2go), which does the 
 
 ## Usage
 
-You need Blood 0.0.27. wasm2blood is itself written in Blood:
+You need Blood 0.0.28. wasm2blood is itself written in Blood:
 
 ```sh
 cd converter
@@ -330,7 +330,7 @@ Each thread has its own arena, list of calls and output buffer; the lists are me
 
 ### Deep nesting
 
-In Wasm, every case of a `switch` ends a block of its own, so a large `switch` is nested hundreds of blocks deep. Blood 0.0.27 accepts at most 93 nested `if`s. wasm2blood therefore rebuilds functions that nest too deeply from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases become the arms of one `match`, and code that several of them share comes after it. This takes the largest function in SQLite from more than 190 levels down to 42. If the result is still too deep, the function becomes a state machine: numbered pieces of code, with a `match` that jumps from one to the next.
+In Wasm, every case of a `switch` ends a block of its own, so a large `switch` is nested hundreds of blocks deep. Blood 0.0.28 accepts at most 93 nested `if`s. wasm2blood therefore rebuilds functions that nest too deeply from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases become the arms of one `match`, and code that several of them share comes after it. This takes the largest function in SQLite from more than 190 levels down to 42. If the result is still too deep, the function becomes a state machine: numbered pieces of code, with a `match` that jumps from one to the next.
 
 ### Memory
 
