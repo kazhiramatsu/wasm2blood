@@ -135,9 +135,8 @@ pub struct Module {
     later: Vec<Later> = []
     /// Whether arrays are made from element segments.
     takes_items: bool = false
-    /// Whether there are objects, and whether a reference of the host may be one. From here on, see objects.blood.
+    /// Whether there are objects. From here on, see objects.blood.
     heap: bool = false
-    mixes: bool = false
     /// By type, and the places of all fields in their objects.
     layouts: Vec<Layout> = []
     places: Vec<u32> = []

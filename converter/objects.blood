@@ -15,8 +15,9 @@ fn FieldType.width(f: FieldType, signed: bool) -> u32 {
     }
 }
 
-/// Whether the collector has to look at values of this type. One of the host may be an object as well.
-fn Module.is_held(m: Module, t: Ty) -> bool { t.place() == AN_OBJECT || t.place() == OF_HOST && m.mixes }
+/// The host can turn an object into an externref with `to_host` even if the module
+/// itself contains no `extern.convert_any` instruction.
+fn Module.is_held(m: Module, t: Ty) -> bool { m.heap && (t.place() == AN_OBJECT || t.place() == OF_HOST) }
 
 /// The first field of a structure, and the first element of an array.
 const FIRST_FIELD: u32 = 4
@@ -62,7 +63,6 @@ fn Module.lay_out(mut m: Module) {
 fn Module.settle_objects(mut m: Module, c: Calls) {
     if c.takes_items { m.takes_items = true }
     if c.objects { m.heap = true }
-    if c.mixes { m.mixes = true }
     if !m.heap { return }
     m.lay_out()
     let held = Vec.filled(m.exception_words.to_u64(), false)
@@ -177,7 +177,6 @@ fn Validator.object(mut v: Validator, m: Module, mut r: Reader) fails { Fault } 
     // Fields, lengths and numbers are only there if the reference is not null.
     if op >= 2 && op <= 5 || op == 15 || op == 29 || op == 30 { v.insists = true }
     if op == 10 || op == 19 { v.takes_items = true }
-    if op == 26 || op == 27 { v.mixes = true }
     if op <= 1 || op >= 6 && op <= 10 || op == 26 { v.allocates = true }
     match op {
         0 | 1 => {

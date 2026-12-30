@@ -649,6 +649,33 @@ test "each host hold keeps an object and its children alive until released" {
     }
 }
 
+test "an externref from the host can be the last reference to a module object" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("external_root")?
+        // No conversion instruction in the module. The host alone makes the externref.
+        let _ = t.assemble("$dir/tokens", r#"(module
+            (type $box (struct (field i32)))
+            (global (export "saved") (mut externref) (ref.null extern))
+            (func (export "wrap") (param i32) (result (ref $box))
+                (struct.new $box (local.get 0)))
+            (func (export "value") (param (ref $box)) (result i32)
+                (struct.get $box 0 (local.get 0))))"#)?
+        let body = r#"
+  let i = tokens.new()
+  let box = tokens.wrap(mut i, 42i32)
+  let key = tokens.to_host(i, box)
+  tokens.set_saved(mut i, key)
+  let _ = tokens.wrap(mut i, 13i32)
+  let saved = tokens.saved(i)
+  let kept = tokens.from_host(mut i, saved)
+  std.sys.Stdio.write_out("${tokens.value(mut i, kept)}\n")?
+"#
+        let lib = Library { module: "tokens", options: ["--collect-often"] }
+        assert output(program(t.build_app(dir, lib, "", body, "")?, []))? == "42\n"
+    }
+}
+
 test "hundreds of imports and initializers fit in new" {
     provide { Machine } {
         let t = tools()

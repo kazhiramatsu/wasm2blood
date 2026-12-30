@@ -118,7 +118,6 @@ priv fn Module.constant_object(mut m: Module, mut r: Reader, mut stack: Vec<Term
             made.ty = m.reference(ty, false)
         }
         26 | 27 => {
-            m.mixes = true
             let from = m.constant_operand(mut stack, reference(if op == 26 { EXTERN } else { ANY }, true))?
             made.ty = reference(if op == 26 { ANY } else { EXTERN }, from.ty.has_default())
         }
