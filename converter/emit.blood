@@ -103,6 +103,9 @@ pub struct Emit {
     /// The cost beyond which the text will not be used.
     priv give_up: u32 = 0
     priv uses_flag: bool = false
+    /// Whether it has few vectors, and then the amounts by which it turns lanes in loops.
+    priv has_room: bool = false
+    priv turns: Vec<u32> = []
     /// The function has a `TRY_CALL`, or is in one now, and the types of the values that it gives if there was an exception.
     priv catches: bool = false
     priv catching: bool = false
@@ -200,6 +203,10 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.max_cost = 0
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
+    e.turns.clear()
+    let vectors = 0u32
+    for ty in locals { if ty == .V128 { vectors += 1 } }
+    e.has_room = vectors <= MAX_VECTORS
     e.catches = false
     e.uses_memory = false
     e.calls = 0
@@ -261,6 +268,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     }
     if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
     if e.catches { insert(mut e.out, after_lets, "\n let ex: bool = false") }
+    for by in e.turns { insert(mut e.out, after_lets, "\n let r$by: u32 = turn(${by}u32)") }
     e.put("\n}\n")
 }
 
@@ -893,6 +901,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     let op = n.kind & 255
     if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
     if s.count == 2 && e.compare_lanes(ir, n) { return }
+    if op == V128_OR && e.turned(ir, n) { return }
     if combined(ir, n) is .Some(c) {
         e.put(c.name)
         e.value(ir, c.a)
@@ -1056,17 +1065,51 @@ priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
 /// A call of a runtime function that does the work of two or three instructions.
 priv struct Combined { name: str, a: NodeId, b: Option<NodeId> }
 
-/// Two shifts that turn lanes by whole bytes. Moving the bytes is one short instruction instead of two or three.
-priv fn rotated(ir: Arena, n: Node) -> Option<Combined> {
+/// Lanes of `bits` bits that are turned to the left by `by`.
+@derive(Copy)
+priv struct Rotation { a: NodeId, bits: u32, by: u32 }
+
+/// Two shifts of one local that turn its lanes.
+priv fn rotation(ir: Arena, n: Node) -> Option<Rotation> {
     let (x, y) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
     let (left, right) = if x.kind < y.kind { (x, y) } else { (y, x) }
     if left.kind < VECTOR || right.kind != left.kind + 2 { return .None }
-    let (bits, first) = match left.kind & 255 { SHL_I16X8 => (16u32, 0u32), SHL_I32X4 => (32u32, 1u32), SHL_I64X2 => (64u32, 4u32), _ => { return .None } }
+    let bits = match left.kind & 255 { SHL_I16X8 => 16u32, SHL_I32X4 => 32u32, SHL_I64X2 => 64u32, _ => { return .None } }
     let (value, same) = (ir.get(node_id(left.a)), ir.get(node_id(right.a)))
     let (by, rest) = (ir.get(node_id(left.b)), ir.get(node_id(right.b)))
     if value.kind != LOCAL || same.kind != LOCAL || value.a != same.a || by.kind != I32 || rest.kind != I32 { return .None }
-    if by.a == 0 || by.a >= bits || by.a % 8 != 0 || rest.a != bits - by.a { return .None }
-    .Some(Combined { name: ROTATIONS[first + by.a / 8 - 1], a: node_id(left.a), b: .None })
+    if by.a == 0 || by.a >= bits || rest.a != bits - by.a { return .None }
+    .Some(Rotation { a: node_id(left.a), bits, by: by.a })
+}
+
+/// Turning lanes by whole bytes. Moving the bytes is one short instruction instead of two or three.
+priv fn rotated(ir: Arena, n: Node) -> Option<Combined> {
+    let .Some(r) = rotation(ir, n) else { return .None }
+    if r.by % 8 != 0 { return .None }
+    let first = if r.bits == 16 { 0u32 } else if r.bits == 32 { 1 } else { 4 }
+    .Some(Combined { name: ROTATIONS[first + r.by / 8 - 1], a: r.a, b: .None })
+}
+
+/// Each amount takes two registers for vectors. With more vectors or amounts than this, those are worth more for something else: ChaCha20
+/// would become slower.
+const MAX_VECTORS: u32 = 8
+const MAX_TURNS: u64 = 3
+
+/// Turning lanes by other amounts, in a loop. The amount gets a variable in front of it: see `turn` in `runtime/simd.blood`.
+priv fn Emit.turned(mut e: Emit, ir: Arena, n: Node) -> bool {
+    let .Some(r) = rotation(ir, n) else { return false }
+    // Nobody turns lanes of 16 bits like that.
+    if !e.has_room || r.by % 8 == 0 || r.bits == 16 || !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
+    if !e.turns.contains(r.by) {
+        if e.turns.len() == MAX_TURNS { return false }
+        e.turns.push(r.by)
+    }
+    e.put(if r.bits == 32 { "rotate_i32x4(" } else { "rotate_i64x2(" })
+    e.value(ir, r.a)
+    e.put(", r")
+    e.number(r.by)
+    e.put(")")
+    true
 }
 
 const ROTATIONS: [str; 11] = [

@@ -1,11 +1,11 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -1017,7 +1017,7 @@
-     let (bits, first) = match left.kind & 255 { SHL_I16X8 => (16u32, 0u32), SHL_I32X4 => (32u32, 1u32), SHL_I64X2 => (64u32, 4u32), _ => { return .None } }
+@@ -1073,7 +1073,7 @@ priv fn rotation(ir: Arena, n: Node) -> Option<Rotation> {
+     let bits = match left.kind & 255 { SHL_I16X8 => 16u32, SHL_I32X4 => 32u32, SHL_I64X2 => 64u32, _ => { return .None } }
      let (value, same) = (ir.get(node_id(left.a)), ir.get(node_id(right.a)))
      let (by, rest) = (ir.get(node_id(left.b)), ir.get(node_id(right.b)))
 -    if value.kind != LOCAL || same.kind != LOCAL || value.a != same.a || by.kind != I32 || rest.kind != I32 { return .None }
 +    if value.kind != LOCAL || same.kind != LOCAL || by.kind != I32 || rest.kind != I32 { return .None }
-     if by.a == 0 || by.a >= bits || by.a % 8 != 0 || rest.a != bits - by.a { return .None }
-     .Some(Combined { name: ROTATIONS[first + by.a / 8 - 1], a: node_id(left.a), b: .None })
+     if by.a == 0 || by.a >= bits || rest.a != bits - by.a { return .None }
+     .Some(Rotation { a: node_id(left.a), bits, by: by.a })
  }

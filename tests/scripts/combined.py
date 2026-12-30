@@ -130,6 +130,24 @@ for bits in (16, 32, 64):
     ]:
         turned(f'rotate_{shape}_{name}', f"(v128.or {shift('shl', 'a', half)} {right})", shape, answer)
 
+# The same in a loop, with every other amount, and with more amounts than get a variable of their own.
+for bits in (16, 32, 64):
+    shape, mask = f'i{bits}x{128 // bits}', (1 << bits) - 1
+    amounts = [by for by in range(1, bits) if by % 8]
+    for name, some in [*((f'loop_{shape}_{by}', [by]) for by in amounts), (f'loop_{shape}_many', amounts[:20])]:
+        steps = ' '.join(f'(local.set $a (i32x4.add (local.get $b) (v128.or ({shape}.shl (local.get $a) (i32.const {by})) ({shape}.shr_u (local.get $a) (i32.const {bits - by})))))'
+                         for by in some)
+        function(name, 'v128', f'(loop $l {steps} (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))) (local.get $a)',
+                 '(param $a v128) (param $b v128) (param $n i32)')
+        now, b = ([pick.randrange(1 << 32) for _ in range(4)] for _ in range(2))
+        rounds, start = pick.randrange(2, 6), now
+        for by in some * rounds:
+            whole = sum(x << 32 * n for n, x in enumerate(now))
+            lanes = [whole >> bits * n & mask for n in range(128 // bits)]
+            whole = sum(((x << by | x >> bits - by) & mask) << bits * n for n, x in enumerate(lanes))
+            now = [((whole >> 32 * n) + y) % (1 << 32) for n, y in enumerate(b)]
+        test(name, [vector('i32x4', start), vector('i32x4', b), f'(i32.const {rounds})'], vector('i32x4', now))
+
 # `xor` with a comparison, on either side.
 for count in (16, 8, 4, 2):
     shape, bits = f'i{128 // count}x{count}', 128 // count
