@@ -266,6 +266,50 @@ test "the shared modules in both atomic instruction suites" {
     }
 }
 
+test "SIMD loads and stores on shared memory produce the same results and traps" {
+    provide { Machine } {
+        let t = tools()
+        let names: Vec<str> = [
+            "simd_load", "simd_store", "simd_load_zero", "simd_load_extend", "simd_load_splat"
+            "simd_load8_lane", "simd_load16_lane", "simd_load32_lane", "simd_load64_lane"
+            "simd_store8_lane", "simd_store16_lane", "simd_store32_lane", "simd_store64_lane"
+        ]
+        let mode = "shared_vectors"
+        let scripts = t.official_tests(names, mode)?
+        let own = t.own_tests(["lane_stores"], mode)?
+        assert scripts.len() == names.len() && own.len() == 1
+        scripts.push(own[0].clone())
+        // Only change the binaries assembled in this test's scratch folder.
+        // Validation of malformed or invalid modules stays in the original suite.
+        let modules = 0u64
+        for i in 0..scripts.len() {
+            let steps: Vec<Step> = []
+            for step in scripts[i].steps {
+                if step.kind == "assert_invalid" || step.kind == "assert_malformed" { continue }
+                if step.kind == "module" {
+                    let .Some(path) = scripts[i].binary(step) else { fail Failure { message: "expected a binary module" } }
+                    let .Some(wasm) = share_memory(read_bytes(path)?, true)? else { fail Failure { message: "$path: expected one local memory" } }
+                    write_bytes(path, wasm)?
+                    modules += 1
+                }
+                steps.push(step.clone())
+            }
+            scripts[i].steps = steps
+        }
+        assert modules == 31
+        for flags in [["--shared", "--strict"].to_vec(), ["--shared", "--strict", "--restructure", "--state-machines", "--x64"].to_vec()] {
+            let outcomes = t.run_tests(Mode { name: mode.clone(), arguments: flags.clone() }, scripts)?
+            let passed = 0u64
+            for i in 0..outcomes.len() {
+                if !outcomes[i].failures.is_empty() { warn("${scripts[i].name} ${outcomes[i].failures[0]}") }
+                assert outcomes[i].failures.is_empty() && outcomes[i].skipped.is_empty()
+                passed += outcomes[i].passed
+            }
+            assert passed == 486
+        }
+    }
+}
+
 test "WASI input releases the lock and keeps the addresses checked before the host call" {
     provide { Machine } {
         let t = tools()

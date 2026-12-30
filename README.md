@@ -399,6 +399,8 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 
 Separately, [the twelve multithreaded scripts](https://github.com/WebAssembly/threads/tree/cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0/test/core/threads) run with [`--shared` and `--shared-with`](#threads). Each module becomes a separate Blood package. The [test harness](harness/blood/threads_tests.blood) starts and joins the workers, checks 11 return assertions and handles four expected failures to resolve an import in a thread's local registry. These checks are outside the count above.
 
+The [shared memory tests](harness/blood/sharing_tests.blood) also replay 486 load and store assertions from 13 official SIMD scripts and our lane examples. The harness marks the memory in a copy of each binary as shared. It checks the same values and traps with ordinary control flow and again with `--restructure --state-machines --x64`.
+
 ### Known limits
 
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
