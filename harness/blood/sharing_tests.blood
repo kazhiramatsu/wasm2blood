@@ -420,6 +420,25 @@ test "WASI file descriptors and directory permissions stay local while their I/O
     }
 }
 
+test "only the selected memory and file helpers take names away from exports" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_names")?
+        let wasm = t.assemble("$dir/names", r#"(module
+            (memory 1 2 shared)
+            (func (export "shared_memory") (export "new_in") (export "close_instance")
+                  (export "file_store") (export "shared_wasi_fd_read")))"#)?
+        let plain = t.translate(wasm, [])?.file("lib.blood")
+        let shared = t.translate(wasm, ["--shared"])?.file("lib.blood")
+        for name in ["shared_memory", "new_in", "close_instance"] {
+            assert plain.contains("pub fn $name(") && shared.contains("pub fn ${name}_(")
+        }
+        for name in ["file_store", "shared_wasi_fd_read"] {
+            assert plain.contains("pub fn $name(") && shared.contains("pub fn $name(")
+        }
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
