@@ -344,7 +344,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     } else {
         write_copies(mut out, if p.module.heap { ACCESSORS.replace("i.mem", "i.g.m0") } else { ACCESSORS.clone() }, memory.wide, ["at", "len"])
     }
-    write_exports(mut out, p, wasm, initializer)
+    write_exports(mut out, p, wasm, initializer, wasi)
     out.push_str("\n")
     write_dispatchers(mut out, p, wasm)
     if p.module.keeps || p.module.takes_items { write_items(mut out, p.module) }
@@ -434,19 +434,8 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
     }
 }
 
-priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
-    let reserved = reserved_names(p.name, p.module.wide, p.module.heap)
-    if p.shared {
-        for (text, start) in [(SHARING, "fn "), (SHARING, "struct "), (WASI_SHARED, "priv fn ")] {
-            let first = true
-            for part in text.split_views(start.clone()) {
-                if !first { let _ = reserved.insert(hash_of(part[..name_end(part)])) }
-                first = false
-            }
-        }
-        let _ = reserved.insert(hash_of("new_in"))
-        let _ = reserved.insert(hash_of("close_instance"))
-    }
+priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>, wasi: bool) {
+    let reserved = reserved_names(p, wasi)
     for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
     if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
@@ -758,39 +747,40 @@ priv fn hash_of(name: str) -> u64 {
     hash
 }
 
+priv fn reserve_after(mut names: Set<u64>, text: str, start: str) {
+    let first = true
+    for part in text.split_views(start.clone()) {
+        if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
+        first = false
+    }
+}
+
 /// Hashes of the names that exports must not take: the public API and every runtime function. Another name with the same hash would
 /// only get a `_` that it does not need.
-priv fn reserved_names(package: str, wide: bool, objects: bool) -> Set<u64> {
+priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
     for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, REFERENCES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
-        let first = true
-        for part in text.split_views("fn ") {
-            if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
-            first = false
-        }
+        reserve_after(mut names, text, "fn ")
     }
-    for text in [WASI, WASI_FILES, FILE_MEMORY, CALLBACKS] {
-        let first = true
-        for part in text.split_views("priv fn ") {
-            if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
-            first = false
-        }
+    for text in [WASI, WASI_FILES, CALLBACKS] { reserve_after(mut names, text, "priv fn ") }
+    if wasi && p.module.has_files {
+        reserve_after(mut names, if p.shared { FILE_SHARING } else { FILE_MEMORY }, "priv fn ")
+    }
+    if p.shared {
+        reserve_after(mut names, SHARING, "fn ")
+        reserve_after(mut names, SHARING, "struct ")
+        if wasi { reserve_after(mut names, WASI_SHARED, "priv fn ") }
+        for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
-    if wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }
-    if objects {
+    if p.module.wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }
+    if p.module.heap {
         for text in [OBJECTS, OBJECTS_SIMD, HOLDERS] {
-            for start in ["fn ", "const ", "struct "] {
-                let first = true
-                for part in text.split_views(start.clone()) {
-                    if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
-                    first = false
-                }
-            }
+            for start in ["fn ", "const ", "struct "] { reserve_after(mut names, text, start) }
         }
         for name in ["reach_globals", "OBJECT_TYPES", "OBJECT_REFERENCES"] { let _ = names.insert(hash_of(name)) }
     }
-    let _ = names.insert(hash_of(package))
+    let _ = names.insert(hash_of(p.name))
     names
 }
 
