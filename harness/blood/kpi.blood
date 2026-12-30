@@ -537,7 +537,7 @@ fn Kpi.of(k: Kpi, r: Results) -> Option<f64> {
         .MeanOf(pairs) => r.mean(pairs)
         .Failures(group) => {
             let sum = 0.0f64
-            for mode in modes() { sum = sum + r.number("$group.${mode.name}.failed")? }
+            for mode in modes(group) { sum = sum + r.number("$group.${mode.name}.failed")? }
             .Some(sum)
         }
     }

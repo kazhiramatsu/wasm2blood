@@ -252,6 +252,35 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
     for (why, times) in refused.entries() { say("$times refused: $why") }
 }
 
+/// Replay the same calls against a shared memory. The generators never
+/// spawn workers or wait, so Wasmtime's original answers and memory hashes
+/// must still match. Keep the original binaries intact for all other modes.
+fn Tools.shared_cases(t: Tools, all: Vec<Test>) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let dir = t.programs("fuzz-work/shared")
+    remove(dir)?
+    make_dir(dir)?
+    let tests: Vec<Test> = []
+    let count = 0u64
+    for one in all {
+        let steps: Vec<Step> = []
+        let keep = false
+        for step in one.steps {
+            if step.kind == "module" {
+                keep = false
+                let .Some(path) = one.binary(step) else { continue }
+                let .Some(module) = share_memory(read_bytes(path)?)? else { continue }
+                write_bytes("$dir/${file_name(path)}", module)?
+                count += 1
+                keep = true
+            }
+            if keep { steps.push(step.clone()) }
+        }
+        if !steps.is_empty() { tests.push(Test { name: one.name.clone(), dir: dir.clone(), steps, vectors: one.vectors }) }
+    }
+    say("$count modules with one shared 32-bit memory")
+    tests
+}
+
 /// The number of a constant as text.
 fn Constant.text(c: Constant) -> str {
     let .Some(value) = c.value else { return "" }

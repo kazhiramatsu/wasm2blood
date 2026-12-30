@@ -62,14 +62,16 @@ const X64: str = "x64"
 /// A way of translating that has to pass all tests.
 pub struct Mode { name: str, arguments: Vec<str> }
 
-fn modes() -> Vec<Mode> {
-    [
+fn modes(group: str) -> Vec<Mode> {
+    let all: Vec<Mode> = [
         Mode { name: "strict", arguments: ["--strict"] }
         Mode { name: "normal", arguments: [] }
         Mode { name: "restructured", arguments: ["--strict", "--restructure", "--collect-often"] }
         Mode { name: "state_machines", arguments: ["--strict", "--restructure", "--state-machines"] }
         Mode { name: X64, arguments: ["--x64"] }
     ]
+    if group == "fuzz" { all.push(Mode { name: "shared", arguments: ["--shared", "--strict", "--collect-often"] }) }
+    all
 }
 /// Of these, only the module is at hand, not the source it was made from, so there is no native program.
 const WITHOUT_SOURCE: [str; 2] = ["sqlite", "box2d"]
