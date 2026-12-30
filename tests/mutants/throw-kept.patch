@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -326,7 +326,7 @@
+         .Some(d) => {
+             let frame = w.frames.len().to_u32() - 1 - d
+             let kept = 0u32
+-            for t in w.tries { if t.frame == frame { kept = t.kept } }
++            for t in w.tries { if t.frame >= frame { kept = t.kept } }
+             w.ir.node(Node { kind: LOCAL, a: kept })
+         }
+         .None => w.pop().id

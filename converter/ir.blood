@@ -61,6 +61,14 @@ const TABLE_COPY: u32 = 0xed
 const TABLE_FILL: u32 = 0xee
 /// `a`: index, `b`: value, `c`: table.
 const TABLE_SET: u32 = 0x26
+/// `a`: a statement with a call that may come back with an exception. Whether it did is then in `CAUGHT`.
+const TRY_CALL: u32 = 0xf1
+/// `a`: id of the tag, `b`: list of the values as `I64`s. Puts an exception into `G.thrown`.
+const THROW: u32 = 0xf2
+/// `a`: an exception, which goes there too. Null traps.
+const THROW_REF: u32 = 0xf3
+/// Leaves the function with that exception.
+const FAIL: u32 = 0xf4
 
 // Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
 // truncation), holds its operands.
@@ -93,6 +101,15 @@ const F32: u32 = 0x43
 const F64: u32 = 0x44
 /// `a`: slot, `b`: type.
 const SLOT: u32 = 0xe0
+/// Only as a condition.
+const CAUGHT: u32 = 0xf5
+/// The exception in `G.thrown`, the id of its tag, and `a`: one of its values.
+const THROWN: u32 = 0xf6
+const THROWN_TAG: u32 = 0xf7
+const THROWN_VALUE: u32 = 0xf8
+/// `a`: an exception. The id of its tag, 0 for null.
+const TAG_OF: u32 = 0xf9
+const NO_EXCEPTION: u32 = 0xfa
 /// `a`: list of at least two values. Only in a `RETURN`.
 const TUPLE: u32 = 0xe8
 

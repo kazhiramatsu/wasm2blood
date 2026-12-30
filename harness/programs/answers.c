@@ -2,8 +2,8 @@
 //
 // CALLS is a file with one call per line: the export's name as `=` and hexadecimal digits, then an argument such as `i32:5`
 // for each parameter, as the bits of the number. For each call, this prints the results in the same form, with spaces in between, and then a hash of
-// the memory that is exported as MEMORY (a name in the same form, or `-` for none). The first trap ends it. Prints `refused` if there
-// is no instance.
+// the memory that is exported as MEMORY (a name in the same form, or `-` for none). The first trap ends it, but not an exception:
+// that gives `thrown`. Prints `refused` if there is no instance.
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +46,7 @@ int main(int argc, char **argv) {
   // Relaxed SIMD may give one of several results. This is the one that is the same everywhere.
   wasm_config_t *config = wasm_config_new();
   wasmtime_config_wasm_relaxed_simd_deterministic_set(config, true);
+  wasmtime_config_wasm_exceptions_set(config, true);
   wasm_engine_t *engine = wasm_engine_new_with_config(config);
   wasmtime_context_t *context = wasmtime_store_context(wasmtime_store_new(engine, NULL, NULL));
   wasmtime_module_t *module;
@@ -71,10 +72,12 @@ int main(int argc, char **argv) {
       uint64_t bits = strtoull(word + 4, NULL, 10);
       wasmtime_val_t *v = &values[count];
       if (strstr(word, "ref:")) {
-        // Something of the host is a number, and stands for itself plus one, as 0 is null. The only function that can be given is null.
+        // Something of the host is a number, and stands for itself plus one, as 0 is null. The only function or exception that can be
+        // given is null.
         char *text = strchr(word, ':') + 1;
-        v->kind = *word == 'f' ? WASMTIME_FUNCREF : WASMTIME_EXTERNREF;
+        v->kind = *word == 'f' ? WASMTIME_FUNCREF : word[2] == 'n' ? WASMTIME_EXNREF : WASMTIME_EXTERNREF;
         if (*word == 'f') wasmtime_funcref_set_null(&v->of.funcref);
+        else if (word[2] == 'n') wasmtime_exnref_set_null(&v->of.exnref);
         else if (!strcmp(text, "null")) wasmtime_externref_set_null(&v->of.externref);
         else if (!wasmtime_externref_new(context, (void *)(strtoull(text, NULL, 10) + 1), NULL, &v->of.externref)) fail("no reference");
         continue;
@@ -94,8 +97,15 @@ int main(int argc, char **argv) {
     wasm_functype_t *type = wasmtime_func_type(context, &item.of.func);
     size_t given = wasm_functype_results(type)->size;
     if (given > 64) fail("too many results");
-    if (wasmtime_func_call(context, &item.of.func, values, count, results, given, &trap)) fail("the call is refused");
-    if (trap) {
+    wasmtime_error_t *error = wasmtime_func_call(context, &item.of.func, values, count, results, given, &trap);
+    wasmtime_exnref_t exception;
+    int thrown = wasmtime_context_take_exception(context, &exception);
+    if (error && !thrown) fail("the call is refused");
+    if (thrown) {
+      puts("thrown");
+      trap = NULL;
+      given = 0;
+    } else if (trap) {
       wasmtime_trap_code_t code;
       if (!wasmtime_trap_code(trap, &code)) fail("not a trap");
       // Where the stack ends depends on the engine.
@@ -104,7 +114,7 @@ int main(int argc, char **argv) {
     }
     uint32_t half;
     uint64_t whole, halves[2];
-    if (!given) puts("nothing");
+    if (!given && !thrown) puts("nothing");
     for (size_t i = 0; i < given; i++) {
       switch (results[i].kind) {
         case WASMTIME_I32: printf("i32:%" PRIu32, (uint32_t)results[i].of.i32); break;
@@ -113,6 +123,7 @@ int main(int argc, char **argv) {
         case WASMTIME_F64: memcpy(&whole, &results[i].of.f64, 8); printf("f64:%" PRIu64, whole); break;
         case WASMTIME_V128: memcpy(halves, &results[i].of.v128, 16); printf("v128:%" PRIu64 ",%" PRIu64, halves[0], halves[1]); break;
         case WASMTIME_FUNCREF: printf("funcref:%s", wasmtime_funcref_is_null(&results[i].of.funcref) ? "null" : "any"); break;
+        case WASMTIME_EXNREF: printf("exnref:%s", wasmtime_exnref_is_null(&results[i].of.exnref) ? "null" : "any"); break;
         case WASMTIME_EXTERNREF:
           if (wasmtime_externref_is_null(&results[i].of.externref)) printf("externref:null");
           else printf("externref:%" PRIu64, (uint64_t)wasmtime_externref_data(context, &results[i].of.externref) - 1);

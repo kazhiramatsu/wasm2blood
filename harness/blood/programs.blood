@@ -21,12 +21,13 @@ priv fn packages() -> Vec<Package> {
         Package { name: "simd", module: "simd", options: [] }
         Package { name: "simd_ops", module: "simd_ops", options: [] }
         Package { name: "relaxed_ops", module: "relaxed_ops", options: [] }
+        Package { name: "errors", module: "errors", options: [] }
         Package { name: "heap_stress", module: "heap_stress", options: [] }
         Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
     ]
 }
 
-/// The modules that every engine runs. Those in `RUNTIMES` have one more.
+/// The modules that every engine runs. Those in `RUNTIMES` have more.
 const MODULES: [str; 9] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite", "simd", "simd_ops"]
 
 /// wasm2go's two kinds of output. By default it runs the Go compiler while converting and ships what that produced as
@@ -44,12 +45,10 @@ fn Tools.bench(t: Tools, path: str) -> Program { program(t.programs(path), []).i
 struct Engine { name: str, program: Program }
 
 fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fails { Failure } {
-    let all = [
-        Engine { name: "blood", program: t.bench("blood/app/bench") }
-        Engine { name: "go", program: t.bench("go/bench") }
-        Engine { name: "goasm", program: t.bench("goasm/bench") }
-    ]
-    if t.wavm().is_some() { all.push(Engine { name: "wavm", program: t.bench("wavm-bench") }) }
+    let all: Vec<Engine> = [Engine { name: "blood", program: t.bench("blood/app/bench") }]
+    let throws = THROWING.to_vec().contains(workload)
+    if !throws { for mode in go_modes() { all.push(Engine { name: mode.name.clone(), program: t.bench("${mode.name}/bench") }) } }
+    if !throws && t.wavm().is_some() { all.push(Engine { name: "wavm", program: t.bench("wavm-bench") }) }
     for name in RUNTIMES {
         if t.runtime(name)?.is_some() { all.push(Engine { name: name.clone(), program: t.bench("$name-bench") }) }
     }
@@ -62,7 +61,8 @@ fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fa
 
 /// The native program for a workload.
 priv fn native_program(workload: str) -> str {
-    for name in SIMD { if name == workload { return "simd" } }
+    if SIMD.to_vec().contains(workload) { return "simd" }
+    if THROWING.to_vec().contains(workload) { return "errors" }
     if workload == "json_small" { "json" } else { workload.clone() }
 }
 
@@ -112,7 +112,7 @@ priv fn bench_source(template: str) -> str {
     let (out, calls, block, kind) = ("", "", "", "")
     for line in template.lines() {
         if kind.is_empty() {
-            for k in ["HASH", "ZSTD", "CJSON", "HEAP", "LOOPS"] { if line.starts_with("// $k ") { kind = k.clone() } }
+            for k in ["HASH", "ZSTD", "CJSON", "HEAP", "PROGRAMS", "LOOPS"] { if line.starts_with("// $k ") { kind = k.clone() } }
             if kind.is_empty() { out.push("$line\n") }
             continue
         }
@@ -135,6 +135,19 @@ priv fn bench_source(template: str) -> str {
                 let release = if fast { "cjson_fast.arena_reset(mut i, mark)" } else { "$name.del(mut i, r)" }
                 out.push(block.replace("NAME", name).replace("RELEASE", release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" }))
             }
+        } else if kind == "PROGRAMS" {
+            for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec())] {
+                // Whatever the program throws, it catches.
+                let caught = if module == "errors" { " catch { _ => { assert false } }" } else { "" }
+                let runs = ""
+                for name in names {
+                    runs.push("    if name == \"$name\" { $module.$name(mut i)$caught }\n")
+                    let run = "run_$module(name, reps)?"
+                    calls.push("  if name == \"$name\" { ${if module == "errors" { "provide { errors.Wasi.Nothing } { $run }" } else { run }} }\n")
+                }
+                let prepared = block.replace("NAME.prepare(mut i)", "NAME.prepare(mut i)$caught")
+                out.push(prepared.replace("NEEDS", if module == "errors" { ", errors.Wasi" } else { "" }).replace("NAME", module).replace("    // EACH\n", runs))
+            }
         } else if kind == "LOOPS" {
             for (module, names) in [("simd_ops", LOOPS.to_vec()), ("relaxed_ops", RELAXED_LOOPS.to_vec())] {
                 let runs = ""
@@ -149,12 +162,7 @@ priv fn bench_source(template: str) -> str {
         kind = ""
         block = ""
     }
-    let (programs, dispatch) = ("", "")
-    for name in SIMD {
-        programs.push("    if name == \"$name\" { simd.$name(mut i) }\n")
-        dispatch.push("  if name == \"$name\" { run_simd(name, reps)? }\n")
-    }
-    out.replace("  // DISPATCH\n", calls).replace("    // SIMD\n", programs).replace("  // PROGRAMS\n", dispatch)
+    out.replace("  // DISPATCH\n", calls)
 }
 
 priv fn Tools.build_go(t: Tools) needs { Machine } fails { Failure } {
@@ -191,11 +199,12 @@ priv fn Tools.build_runtime(t: Tools, name: str, dir: str) needs { Machine } fai
     ]))?
     let modules = MODULES.to_vec()
     modules.push("relaxed_ops")
+    modules.push("errors")
     for module in modules {
         let (from, to) = (t.module(module), "$code/$module.bin")
         if name == "wasmer" {
             // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
-            run(program("$dir/bin/wasmer", ["compile", "--llvm", "--enable-relaxed-simd", from, "-o", to]).set("WASMER_DIR", t.programs("wasmer-home")))?
+            run(program("$dir/bin/wasmer", ["compile", "--llvm", "--enable-relaxed-simd", "--enable-exceptions", from, "-o", to]).set("WASMER_DIR", t.programs("wasmer-home")))?
         } else {
             run(program(bench, ["compile", from, to]))?
         }
@@ -217,6 +226,7 @@ fn Tools.build_native(t: Tools) needs { Machine } fails { Failure } {
     // With the sums and products as they are written, so that the answers are the same.
     run(program("clang", ["-O3", "-ffp-contract=off", "-DNDEBUG", "-c", "$sources/simd.c", "-o", "$dir/simd.o"]))?
     run(program("clang++", ["-O3", "-DNDEBUG", "$dir/simd.o", "$sources/meshoptimizer/vertexcodec.cpp", "-o", "$dir/simd"]))?
+    run(program("clang++", ["-O3", "-std=c++17", "$sources/errors.cpp", "-o", "$dir/errors"]))?
     let zstd = "${t.fetched("zstd")?}/lib"
     let files: Vec<str> = []
     for part in ["common", "compress", "decompress"] {

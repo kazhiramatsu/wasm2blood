@@ -308,6 +308,21 @@ fn kpis() -> Vec<Kpi> {
             value: .Mean { group: "simd", base: "native", what: "ms" }
         }
         Kpi {
+            id: "throw.wasmer.time.worst", title: "Exceptions: run time vs Wasmer (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Worst time ratio of a parser in C++ with exceptions, once for lines without mistakes and once for lines most of which have some"
+            value: .Worst { group: "throw", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "throw.wasmtime.time.worst", title: "Exceptions: run time vs Wasmtime (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Worst time ratio of the same two"
+            value: .Worst { group: "throw", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "throw.native.mean", title: "Exceptions: run time vs native (mean)", kind: .Record, limit: .AtMost(1.0), noise: TIME
+            how: "Geometric mean of the ratios to the same C++ source built with `clang++ -O3`, where throwing is slow because it searches the stack for the handler"
+            value: .Mean { group: "throw", base: "native", what: "ms" }
+        }
+        Kpi {
             id: "alloc.default", title: "Default arena vs original malloc", kind: .Goal, limit: .AtMost(0.90), noise: TIME
             how: "Time ratio for cJSON (geometric mean of one 6 MB document and 20,000 documents of 1 KB)"
             value: .MeanOf([("run.blood.json.ms", "run.blood.json.own.ms"), ("run.blood.json_small.ms", "run.blood.json_small.own.ms")])
@@ -417,13 +432,14 @@ priv fn Results.quotient(r: Results, over: str, under: str) -> Option<f64> { .So
 priv fn covered(group: str, base: str) -> Vec<str> {
     if group == "convert" { return CONVERTED.to_vec() }
     if group == "simd" { return SIMD.to_vec() }
+    if group == "throw" { return THROWING.to_vec() }
     if group == "loop" { return loops_for(base) }
     if base == "native" { WORKLOADS[0..7].to_vec() } else { WORKLOADS.to_vec() }
 }
 
 priv fn Results.pairs(r: Results, group: str, base: str, what: str) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
-    let measured = if group == "simd" { "run" } else { group }
+    let measured = if group == "simd" || group == "throw" { "run" } else { group }
     for name in covered(group, base) { all.push(("$measured.blood.$name.$what", "$measured.$base.$name.$what")) }
     all
 }
@@ -495,7 +511,7 @@ priv fn Kpi.scope(k: Kpi) -> Option<(str, f64)> {
     match k.value {
         .Worst { group, .. } | .Mean { group, .. } => if group == "run" {
             .Some(("workloads", WORKLOADS.len().to_f64()))
-        } else if group == "convert" { .None } else { .Some(("simd.covered", (SIMD.len() + loops_for("blood").len()).to_f64())) }
+        } else if group == "convert" || group == "throw" { .None } else { .Some(("simd.covered", (SIMD.len() + loops_for("blood").len()).to_f64())) }
         .Slower { .. } => .Some(("loop.counted", (loops_for("blood").len() - SKIPPED.len()).to_f64()))
         _ => .None
     }
@@ -583,16 +599,19 @@ fn details(r: Results) -> str {
     }
     let both = WORKLOADS.to_vec()
     for name in SIMD { both.push(name.clone()) }
+    for name in THROWING { both.push(name.clone()) }
     out.push(side_by_side(r, both))
     out.push(loops(r))
     out.push(converter(r))
     out
 }
 
-/// Only what uses SIMD.
-fn vectors(r: Results) -> str {
-    let (out, ratios) = (side_by_side(r, SIMD.to_vec()), "")
-    for name in SIMD {
+/// Only what uses SIMD or exceptions.
+fn extensions(r: Results) -> str {
+    let names = SIMD.to_vec()
+    for name in THROWING { names.push(name.clone()) }
+    let (out, ratios) = (side_by_side(r, names.clone()), "")
+    for name in names {
         for engine in ["wasmer", "wasmtime", "wavm", "go", "goasm", "native"] {
             if r.ratio("run", "blood", engine, name, "ms") is .Some(v) { ratios.push(" $engine ${fixed(v, 2)}") }
         }

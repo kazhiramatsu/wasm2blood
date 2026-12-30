@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -315,7 +315,7 @@
+ /// Ends a `try` whose exceptions go to the block at `depth`, counted from outside of it.
+ fn Lower.delegate(mut w: Lower, m: Module, depth: u32, dead: bool) {
+     let frame = w.frames.len().to_u32() - 1
+-    let gone = w.end_try(m, dead, .Some(frame - 1 - depth))
++    let gone = w.end_try(m, dead, .None)
+     w.frames[frame].kind = .Block
+     w.end(m, dead || gone)
+ }

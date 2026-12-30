@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -111,7 +111,7 @@
+         if t.old { frame = t.frame }
+         for i in t.clauses.at..t.clauses.at + t.clauses.len {
+             let c = w.clauses[i]
+-            if !c.all && m.tags[c.tag].id != tag.id { continue }
++            if !c.all && m.tags[c.tag].ty != tag.ty { continue }
+             if c.reference {
+                 w.raise(m, tag, types)
+                 w.deliver(m, c)

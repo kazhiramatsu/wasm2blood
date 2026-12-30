@@ -33,3 +33,13 @@ static int32_t answer(const std::string& name)
 	if(name == "__syscall_openat") { return -44; }
 	return name == "environ_sizes_get" ? 52 : 0;
 }
+
+// The libraries of C++ end the program at that answer. This one says instead that there are no variables, at the addresses in the
+// arguments.
+static bool isEnvironment(const std::string& name) { return name == "environ_sizes_get"; }
+
+static void leaveEmpty(uint8_t* memory, int32_t count, int32_t size)
+{
+	memset(memory + uint32_t(count), 0, 4);
+	memset(memory + uint32_t(size), 0, 4);
+}

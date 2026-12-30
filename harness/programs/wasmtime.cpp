@@ -23,6 +23,13 @@ static wasm_trap_t* host(void* answer, wasmtime_caller_t*, wasmtime_val_raw_t* v
 	return nullptr;
 }
 
+static wasm_trap_t* environment(void*, wasmtime_caller_t*, wasmtime_val_raw_t* values, size_t)
+{
+	leaveEmpty(wasmtime_memory_data(context, &memory), values[0].i32, values[1].i32);
+	values[0].i32 = 0;
+	return nullptr;
+}
+
 #define COMPILES
 static void compile(const char* from, const char* to)
 {
@@ -48,9 +55,10 @@ static void load(const std::string& name)
 		const wasm_functype_t* type = wasm_externtype_as_functype_const(wasm_importtype_type(wanted.data[i]));
 		check(type, "an import that is not a function");
 		const wasm_name_t* import = wasm_importtype_name(wanted.data[i]);
-		void* result = (void*)intptr_t(answer(std::string(import->data, import->size)));
+		std::string called(import->data, import->size);
+		void* result = (void*)intptr_t(answer(called));
 		imports[i].kind = WASMTIME_EXTERN_FUNC;
-		wasmtime_func_new_unchecked(context, type, host, result, nullptr, &imports[i].of.func);
+		wasmtime_func_new_unchecked(context, type, isEnvironment(called) ? environment : host, result, nullptr, &imports[i].of.func);
 	}
 	wasm_trap_t* trap = nullptr;
 	wasmtime_error_t* error = wasmtime_instance_new(context, module, imports.data(), imports.size(), &instance, &trap);

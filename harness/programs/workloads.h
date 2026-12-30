@@ -130,10 +130,10 @@ static uint64_t sqlite(int reps)
 	return h;
 }
 
-// One of the programs in simd.c.
-static uint64_t simd(const char* name, int reps)
+// One of the programs in simd.c or errors.cpp.
+static uint64_t program(const char* module, const char* name, int reps)
 {
-	load("simd");
+	load(module);
 	Export("_initialize")();
 	Export("prepare")();
 	Export run(name);
@@ -184,7 +184,8 @@ int main(int argc, char** argv)
 	else if(w == "sqlite") { h = sqlite(reps); }
 	else if(w == "json") { h = json("data/large.json", 1, true, reps); }
 	else if(w == "json_small") { h = json("data/small.json", 20000, false, reps); }
-	else { h = simd(argv[1], reps); }
+	else if(w == "parser" || w == "parser_errors") { h = program("errors", argv[1], reps); }
+	else { h = program("simd", argv[1], reps); }
 	printf("%.0f %llu 0\n", best, (unsigned long long)h);
 	fflush(stdout);
 	_Exit(0);

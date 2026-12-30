@@ -9,7 +9,7 @@ const WASM2GO: str = "v0.9.1"
 const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
 /// The same at the tag wg-3.0, for the folders of `RECENT`: what came later and is supported.
 const SPEC3: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
-const RECENT: [str; 1] = ["relaxed-simd"]
+const RECENT: [str; 2] = ["relaxed-simd", "exceptions"]
 
 /// The runtimes that have a program of their own in `programs/`, next to WAVM.
 const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]

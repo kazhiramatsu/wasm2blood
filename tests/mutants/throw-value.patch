@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -293,7 +293,7 @@
+     let word = 0u32
+     for ty in types.of(m.values) {
+         let value = w.thrown_value(ty, word)
+-        w.stack.push(Operand { id: value, ty, deps: Deps { memory: true }, depth: 2, constant: false })
++        w.stack.push(Operand { id: value, ty, deps: Deps {}, depth: 2, constant: false })
+         word += words_of(ty)
+     }
+     true
