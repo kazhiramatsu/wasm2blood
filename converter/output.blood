@@ -218,7 +218,6 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
     write_sizes(mut out, p.module, p.imports)
-    let made: u32 = 0
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
@@ -250,15 +249,15 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", l$i: []") } }
     }
     out.push_str(" }\n")
-    write_initializers(mut out, p.module, wasm, p.imports, mut made)
-    write_lists(mut out, p.module, wasm, mut made)
+    write_initializers(mut out, p.module, wasm, p.imports)
+    write_lists(mut out, p.module, wasm)
     for i in 0..p.module.data.len() {
         let d = p.module.data[i]
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
             let size = if of.host { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             let narrow = if of.wide { "" } else { ".to_u32()" }
-            let place = p.module.code_text(wasm, code, mut out, mut made)
+            let place = p.module.code_text(wasm, code, mut out)
             out.push_str("  let b$i: u64 = $place$narrow.to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
         }
     }
@@ -273,7 +272,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
         if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
-        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out, mut made) } else { "${s.at.to_i32()}i32" }
+        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out) } else { "${s.at.to_i32()}i32" }
         out.push_str("  table_init(mut g.t${s.table}, ${if s.computed { "l" } else { "ITEMS_" }}$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
@@ -295,7 +294,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 priv fn Module.memory_name(m: Module, memory: u32) -> str { if memory == 0 && !m.heap { "mem" } else { "g.m$memory" } }
 
 /// The lists of the element segments that depend on something. Those that nothing copies from later are gone after `new`.
-priv fn write_lists(mut out: std.bytes.Bytes, m: Module, wasm: [u8], mut made: u32) {
+priv fn write_lists(mut out: std.bytes.Bytes, m: Module, wasm: [u8]) {
     let next = 0u64
     for i in 0..m.elements.len() {
         let s = m.elements[i]
@@ -305,12 +304,15 @@ priv fn write_lists(mut out: std.bytes.Bytes, m: Module, wasm: [u8], mut made: u
         let list = if s.mode == .Active { "l$i" } else { "g.l$i" }
         if s.mode == .Active { out.push_str("  let l$i: Vec<${s.ty.name()}> = []\n") }
         for item in s.items.at..s.items.end().to_u32() {
-            let text = literal(s.ty, Bits { low: m.items[item].to_u64() })
             if next < m.later.len() && m.later[next].item == item {
-                text = m.code_text(wasm, m.later[next].code, mut out, mut made)
+                out.push_str("  {\n")
+                let text = m.code_text(wasm, m.later[next].code, mut out)
+                out.push_str("  $list.push($text)\n  }\n")
                 next += 1
+            } else {
+                let text = literal(s.ty, Bits { low: m.items[item].to_u64() })
+                out.push_str("  $list.push($text)\n")
             }
-            out.push_str("  $list.push($text)\n")
         }
     }
 }

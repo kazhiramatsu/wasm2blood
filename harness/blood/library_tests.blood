@@ -653,6 +653,37 @@ priv fn import_host_last() -> i64 { 77i64 }
     }
 }
 
+test "a single initializer and a table can each make hundreds of objects" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_objects")?
+        let wat = r#"(module
+            (type $box (struct (field i32)))
+            (type $refs (array externref))
+            (global $all (ref $refs) (array.new_fixed $refs 600
+"#
+        for n in 0..600 { wat.push("  (extern.convert_any (struct.new 0 (i32.const $n)))\n") }
+        wat.push(r#"))
+            (table $t 600 (ref null $box))
+            (elem (table $t) (i32.const 0) (ref $box)
+"#)
+        for n in 0..600 { wat.push("  (item (struct.new 0 (i32.const ${1000 + n})))\n") }
+        wat.push(r#")
+            (func (export "get") (param i32) (result i32)
+                (i32.add (struct.get $box 0 (table.get $t (local.get 0)))
+                    (struct.get $box 0 (ref.cast (ref $box)
+                        (any.convert_extern (array.get $refs (global.get $all) (local.get 0))))))))"#)
+        let _ = t.assemble("$dir/large", wat)?
+        let body = r#"
+  let i = large.new()
+  for n in [0i32, 127i32, 128i32, 599i32] {
+    assert large.get(mut i, n) == 1000i32 + n * 2i32
+  }
+"#
+        run(program(t.build_app(dir, library("large"), "", body, "")?, []))?
+    }
+}
+
 test "exceptions go through the host in both directions" {
     provide { Machine } {
         let t = tools()
