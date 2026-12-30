@@ -303,7 +303,8 @@ Seven small programs written with SIMD instructions, and 50 loops that each repe
 The measurements above are for ARM. For x64, translate with `--x64`. It selects different SIMD operations and still produces a portable Blood package. The results depend on the processor.
 
 - On an [AMD EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52804038959/job/163448585840), 47 of the 50 loops were within 5% of both runtimes or faster. The other three took longer than in Wasmtime. The time ratios were 2.84 for `nearest`, 2.06 for `relaxed_q15mulr` and 1.34 for `q15mulr`.
-- On an [Intel Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52797109208/job/163424953076), five more exceeded the 5% limit against Wasmtime. They were `pairwise`, `pminmax`, `popcnt`, `abs_neg` and `splat`. On both processors `store_lane` and `relaxed_to_int` took less time than in either runtime.
+- On an [AMD EPYC 9V45](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52818441034/job/163497778810), 38 of 50 met that limit. In addition to those three, `mul_i64`, `abs_neg`, `popcnt`, `shift`, `extend`, `to_float`, `lanes_int`, `relaxed_swizzle` and `relaxed_to_int` exceeded it against at least one runtime.
+- On an [Intel Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52797109208/job/163424953076), 42 of 50 met the limit. In addition to the three on the 9V74, Wasmtime was more than 5% faster at `pairwise`, `pminmax`, `popcnt`, `abs_neg` and `splat`. On the 9V74 and 6975P-C, `store_lane` and `relaxed_to_int` took less time than in either runtime.
 
 ### Translating and building
 
