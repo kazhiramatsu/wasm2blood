@@ -1,0 +1,11 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -122,7 +122,7 @@
+     let constant = if left { a } else { b }
+     if left && is_float(b) { return false }
+     if !is_float(constant) {
+-        if !e.strict { return false }
++        if !e.strict || left == false { return false }
+         e.value(ir, node_id(n.a))
+         e.put(FLOAT_COMPARISONS[index])
+         e.put(if n.kind >= 0x61 { "std.f64.black_box(" } else { "std.f32.black_box(" })

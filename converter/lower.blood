@@ -56,6 +56,8 @@ priv struct Frame {
     base: u32
     result: Option<Ty>
     first_stmt: u32
+    /// How long `Lower.assigned` was.
+    assigned: u64
     /// Jumps to this label that are still in the IR.
     uses: u32 = 0
     cond: Option<NodeId>
@@ -70,6 +72,11 @@ pub struct Lower {
     ir: Arena = Arena {}
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
+    /// Some instruction may read a local with a floating-point number that nothing has been assigned to.
+    reads_zeros: bool = false
+    /// For each local whether it is one that is not surely assigned to yet, and those that are, in this order.
+    priv unassigned: Vec<bool> = []
+    priv assigned: Vec<u32> = []
     priv stack: Vec<Operand> = []
     priv stmts: Vec<Stmt> = []
     priv frames: Vec<Frame> = []
@@ -90,12 +97,21 @@ fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fail
     w.stmts.clear()
     w.frames.clear()
     w.labels = 0
-    for ty in m.params(t) { w.locals.push(ty) }
+    w.reads_zeros = false
+    w.unassigned.clear()
+    w.assigned.clear()
+    for ty in m.params(t) {
+        w.locals.push(ty)
+        w.unassigned.push(false)
+    }
     for _ in 0..r.u32()? {
         let count = r.u32()?
         let ty = r.value_type(m.types.len())?
         if !ty.is_known() { fail Unsupported { why: .ValueType } }
-        for _ in 0..count { w.locals.push(ty) }
+        for _ in 0..count {
+            w.locals.push(ty)
+            w.unassigned.push(ty == .F32 || ty == .F64)
+        }
     }
     w.enter(.Function, m.result(t), .None)
     w.run(m, mut r)?
@@ -224,7 +240,7 @@ fn negate(mut ir: Arena, cond: NodeId) -> NodeId {
 // ---- control flow ----
 
 priv fn Lower.enter(mut w: Lower, kind: FrameKind, result: Option<Ty>, cond: Option<NodeId>) {
-    w.frames.push(Frame { kind, label: w.labels, base: w.stack.len().to_u32(), result, first_stmt: w.stmts.len().to_u32(), cond })
+    w.frames.push(Frame { kind, label: w.labels, base: w.stack.len().to_u32(), result, first_stmt: w.stmts.len().to_u32(), assigned: w.assigned.len(), cond })
     w.labels += 1
 }
 
@@ -323,6 +339,7 @@ priv fn Lower.end(mut w: Lower, dead: bool) {
     let last = w.frames.len() - 1
     let frame = w.frames[last]
     w.frames.truncate(last)
+    w.forget_assigned(frame.assigned)
     if frame.kind != .Loop { w.strip_trailing_jumps(mut frame) }
     match frame.kind {
         .Function => { assert false }
@@ -348,6 +365,12 @@ priv fn Lower.end(mut w: Lower, dead: bool) {
     if frame.result is .Some(ty) { w.push_slot(frame.base, ty) }
 }
 
+/// What was assigned in a block may not have been after it.
+priv fn Lower.forget_assigned(mut w: Lower, from: u64) {
+    for i in from..w.assigned.len() { w.unassigned[w.assigned[i]] = true }
+    w.assigned.truncate(from)
+}
+
 /// Puts the statements from `first` on into a block or a loop.
 priv fn Lower.wrap(mut w: Lower, kind: u32, label: u32, first: u64) {
     let body = w.take_stmts(first)
@@ -358,6 +381,7 @@ priv fn Lower.else_(mut w: Lower, dead: bool) {
     if !dead { w.fall_through() }
     let last = w.frames.len() - 1
     let frame = w.frames[last]
+    w.forget_assigned(frame.assigned)
     w.strip_trailing_jumps(mut frame)
     frame.then = .Some(w.take_stmts(frame.first_stmt.to_u64()))
     frame.kind = .Else
@@ -484,6 +508,10 @@ priv fn Lower.set_local(mut w: Lower, local: u32) {
             value = NodeId { raw: set.c }
         }
     }
+    if w.unassigned[local] {
+        w.unassigned[local] = false
+        w.assigned.push(local)
+    }
     w.stmt(Node { kind: SET_LOCAL, a: local, b: value.raw }, 0)
 }
 
@@ -550,6 +578,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
         match op {
             0x20 => {
                 let local = r.u32()?
+                if w.unassigned[local] { w.reads_zeros = true }
                 w.push(Node { kind: LOCAL, a: local }, w.locals[local], Deps { locals: bit(local) }, 0)
             }
             0x21 => w.set_local(r.u32()?)

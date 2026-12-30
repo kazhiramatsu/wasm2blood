@@ -1,0 +1,11 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -64,7 +64,7 @@
+ /// Whether to compare with a neighbor of `n` instead. `zeros`: the function may read a local that nothing has been assigned to.
+ fn Floats.matter(f: Floats, n: Node, zeros: bool) -> bool {
+     let bits = without_sign_of_zero(bits_of(n), n.kind)
+-    if f.any || zeros && bits == 0 { return true }
++    if f.any || false { return true }
+     for b in f.found[wide_index(n)] { if b == bits { return true } }
+     false
+ }

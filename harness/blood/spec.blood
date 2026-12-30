@@ -141,14 +141,15 @@ priv fn uses_module(kind: str) -> bool {
 /// The units of a run, and what is known of every test.
 struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome> }
 
-/// How a constant is written in Blood, after a comma.
+/// How a constant is written in Blood, after a comma. LLVM must not see its value: it would work out the answer itself, and the
+/// instructions that programs run would never be tested.
 priv fn argument(c: Constant) -> Option<str> {
     let Bits { low, high } = c.pattern()?.want
     match c.kind {
-        "i32" => .Some(", ${low}u32.to_i32()")
-        "i64" => .Some(", ${low}u64.to_i64()")
-        "f32" => .Some(", std.f32.from_bits(${low}u32)")
-        "f64" => .Some(", std.f64.from_bits(${low}u64)")
+        "i32" => .Some(", std.u32.black_box(${low}u32).to_i32()")
+        "i64" => .Some(", std.u64.black_box(${low}u64).to_i64()")
+        "f32" => .Some(", std.f32.from_bits(std.u32.black_box(${low}u32))")
+        "f64" => .Some(", std.f64.from_bits(std.u64.black_box(${low}u64))")
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }
 }
@@ -317,7 +318,7 @@ priv fn wide(id: u64, v: simd<u8, 16>) needs { std.sys.Stdio } fails { std.sys.I
 }
 priv fn v128(low: u64, high: u64) -> simd<u8, 16> {
   let a: [u8; 16] = [0u8; 16]
-  std.simd.u64x2.store(std.simd.u64x2.from_array([low, high]), mut a, 0u64)
+  std.simd.u64x2.store(std.simd.u64x2.from_array([std.u64.black_box(low), std.u64.black_box(high)]), mut a, 0u64)
   std.simd.u8x16.from_array(a)
 }
 @overflow(wrap)

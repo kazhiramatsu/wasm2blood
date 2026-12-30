@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -969,7 +969,7 @@
+@@ -992,7 +992,7 @@
      let signless = op - PAIRWISE_I16X8_S
      if inner == PAIRWISE_I8X16_S + signless {
          .Some(Combined { name: if signless == 0 { "sums_s(" } else { "sums_u(" }, a: node_id(x.a), b: .None })

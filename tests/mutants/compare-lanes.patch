@@ -1,0 +1,11 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -153,7 +153,7 @@
+ 
+ /// Writes comparisons of lanes with constants, which all matter, and `pmin` and `pmax` of them.
+ fn Emit.compare_lanes(mut e: Emit, ir: Arena, n: Node) -> bool {
+-    let op = n.kind & 255
++    let op = 0u32
+     let wide = op >= F64X2_EQ && op < F64X2_EQ + 6 || op == F64X2_PMIN || op == F64X2_PMIN + 1
+     let least = if wide { F64X2_PMIN } else { F32X4_PMIN }
+     if op == least || op == least + 1 {

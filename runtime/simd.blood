@@ -492,6 +492,9 @@
 }
 @inline(always) priv fn f32x4_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(b) < f32s(a), f32s(b), f32s(a))) }
 @inline(always) priv fn f32x4_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(a) < f32s(b), f32s(b), f32s(a))) }
+// The same with a constant for `a`, and with the next number below or above it for `c`: see `converter/compare.blood`.
+@inline(always) priv fn f32x4_pmin_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(b) <= f32s(c), f32s(b), f32s(a))) }
+@inline(always) priv fn f32x4_pmax_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.f32x4.select(f32s(c) <= f32s(b), f32s(b), f32s(a))) }
 @inline(always) priv fn f32x4_ceil(a: simd<u8, 16>) -> simd<u8, 16> {
   let x: [f32; 4] = std.simd.f32x4.to_array(f32s(a))
   of_f32(std.simd.f32x4.from_array([std.f32.ceil(x[0]), std.f32.ceil(x[1]), std.f32.ceil(x[2]), std.f32.ceil(x[3])]))
@@ -523,6 +526,8 @@
 }
 @inline(always) priv fn f64x2_pmin(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(b) < f64s(a), f64s(b), f64s(a))) }
 @inline(always) priv fn f64x2_pmax(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(a) < f64s(b), f64s(b), f64s(a))) }
+@inline(always) priv fn f64x2_pmin_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(b) <= f64s(c), f64s(b), f64s(a))) }
+@inline(always) priv fn f64x2_pmax_limit(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { of_f64(std.simd.f64x2.select(f64s(c) <= f64s(b), f64s(b), f64s(a))) }
 @inline(always) priv fn f64x2_ceil(a: simd<u8, 16>) -> simd<u8, 16> {
   let x: [f64; 2] = std.simd.f64x2.to_array(f64s(a))
   of_f64(std.simd.f64x2.from_array([std.f64.ceil(x[0]), std.f64.ceil(x[1])]))

@@ -1,0 +1,187 @@
+namespace wasm2blood
+
+// Comparisons of floating-point numbers with a constant.
+//
+// For ARM, LLVM turns `if x > C { x } else { C }` into the instruction `fmaxnm`, wherever it finds these pieces: in a `select`, in
+// an `if` that sets a local, in lanes. That is wrong if `x` is a signaling NaN, where `C` is the answer and `fmaxnm` gives a NaN, and
+// with zeros of different signs: `if x < 0.0 { x } else { 0.0 }` is 0.0 for -0.0. So the constant in the comparison becomes another one.
+// `x > C` is the same as `x >= D` for the next number `D` above `C`, whatever `x` is, and takes no more instructions.
+//
+// LLVM also finds constants that the converter does not see, where one function becomes a part of another. So those that a function
+// with comparisons is called with are hidden from it. `--strict` hides one side of every other comparison instead.
+
+/// The next number above `bits`, or below, where `infinity` has the bits of infinity and tells the type. None if there is no such
+/// number. A NaN stays what it is, as all these comparisons with it are false.
+fn neighbor(bits: u64, above: bool, infinity: u64) -> Option<u64> {
+    let sign = if infinity >> 32 == 0 { 1u64 << 31 } else { 1u64 << 63 }
+    let size = bits & (sign - 1)
+    let negative = bits & sign != 0
+    if size > infinity { return .Some(bits) }
+    if size == 0 { return .Some(if above { 1 } else { sign | 1 }) }
+    if negative == above { return .Some(bits - 1) }
+    if size == infinity { .None } else { .Some(bits + 1) }
+}
+
+const INFINITY_32: u64 = 0x7f80_0000
+const INFINITY_64: u64 = 0x7ff0_0000_0000_0000
+
+/// Comparisons have an index from 0 to 5: eq, ne, lt, gt, le, ge. This one changes places with the one that includes, or leaves out,
+/// what is equal.
+@inline
+fn swapped(index: u32) -> u32 { if index < 4 { index + 2 } else { index - 2 } }
+
+/// Whether the new constant is above the old one, which was on the `left` or on the right.
+@inline
+fn looks_above(index: u32, left: bool) -> bool { (index == 3 || index == 4) != left }
+
+/// The constants of a function that are more than something to compare with. LLVM can only find the pieces with one of these.
+struct Floats {
+    priv found: [Vec<u64>; 2] = [[], []]
+    /// It may be any constant.
+    any: bool = false
+}
+
+/// Long lists take time to search.
+const MANY_FLOATS: u64 = 32
+
+fn Floats.reset(mut f: Floats) {
+    f.found[0].clear()
+    f.found[1].clear()
+    f.any = false
+}
+
+/// Zeros of both signs count as one.
+fn Floats.note(mut f: Floats, n: Node) {
+    if f.any { return }
+    let wide = wide_index(n)
+    if f.found[wide].len() == MANY_FLOATS {
+        f.any = true
+    } else {
+        f.found[wide].push(without_sign_of_zero(bits_of(n), n.kind))
+    }
+}
+
+/// Whether to compare with a neighbor of `n` instead. `zeros`: the function may read a local that nothing has been assigned to.
+fn Floats.matter(f: Floats, n: Node, zeros: bool) -> bool {
+    let bits = without_sign_of_zero(bits_of(n), n.kind)
+    if f.any || zeros && bits == 0 { return true }
+    for b in f.found[wide_index(n)] { if b == bits { return true } }
+    false
+}
+
+@inline
+priv fn without_sign_of_zero(bits: u64, kind: u32) -> u64 {
+    if bits << (if kind == F64 { 1 } else { 33 }) == 0 { 0 } else { bits }
+}
+
+@inline
+priv fn wide_index(n: Node) -> u64 { if n.kind == F64 { 1 } else { 0 } }
+
+@inline
+fn is_float(n: Node) -> bool { n.kind == F32 || n.kind == F64 }
+
+/// The lanes of a constant vector, 32 bits each if not `wide`.
+fn constant_lanes(ir: Arena, n: Node, wide: bool) -> Option<Bits> {
+    if n.kind == VECTOR | V128_CONST { return .Some(Bits { low: quarters(ir, list_id(n.a), 0), high: quarters(ir, list_id(n.a), 2) }) }
+    if n.kind != VECTOR | (if wide { F64X2_SPLAT } else { F32X4_SPLAT }) { return .None }
+    let number = ir.get(node_id(n.a))
+    if !is_float(number) { return .None }
+    let half = if wide { bits_of(number) } else { bits_of(number) << 32 | bits_of(number) }
+    .Some(Bits { low: half, high: half })
+}
+
+/// The neighbor of each lane. Where there is none, a NaN if `or_nan`, as the comparison is false then too.
+fn neighbors(b: Bits, wide: bool, above: bool, or_nan: bool) -> Option<Bits> {
+    let halves = [b.low, b.high]
+    for i in 0..2 {
+        if wide {
+            halves[i] = match neighbor(halves[i], above, INFINITY_64) {
+                .Some(bits) => bits
+                .None => if or_nan { INFINITY_64 + 1 } else { return .None }
+            }
+            continue
+        }
+        let both = 0u64
+        for shift in [0u64, 32] {
+            both = both | (match neighbor(halves[i] >> shift & 0xffff_ffff, above, INFINITY_32) {
+                .Some(bits) => bits
+                .None => if or_nan { INFINITY_32 + 1 } else { return .None }
+            }) << shift
+        }
+        halves[i] = both
+    }
+    .Some(Bits { low: halves[0], high: halves[1] })
+}
+
+/// Writes `x > C` and the like, if one side is a constant that matters, or with `--strict`.
+fn Emit.compare(mut e: Emit, ir: Arena, n: Node) -> bool {
+    let index = (n.kind - 0x5b) % 6
+    if index < 2 { return false }
+    let (a, b) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    let left = is_float(a)
+    let constant = if left { a } else { b }
+    if left && is_float(b) { return false }
+    if !is_float(constant) {
+        if !e.strict { return false }
+        e.value(ir, node_id(n.a))
+        e.put(FLOAT_COMPARISONS[index])
+        e.put(if n.kind >= 0x61 { "std.f64.black_box(" } else { "std.f32.black_box(" })
+        e.value(ir, node_id(n.b))
+        e.put(")")
+        return true
+    }
+    if !e.strict && !e.floats.matter(constant, e.reads_zeros) { return false }
+    let infinity = if constant.kind == F64 { INFINITY_64 } else { INFINITY_32 }
+    let .Some(bits) = neighbor(bits_of(constant), looks_above(index, left), infinity) else { return false }
+    if left { e.float(constant.kind, bits) } else { e.value(ir, node_id(n.a)) }
+    e.put(FLOAT_COMPARISONS[swapped(index)])
+    if left { e.value(ir, node_id(n.b)) } else { e.float(constant.kind, bits) }
+    true
+}
+
+/// Writes a value that `func` is called with.
+fn Emit.argument(mut e: Emit, ir: Arena, id: NodeId, func: u32) {
+    let n = ir.get(id)
+    if e.strict || !is_float(n) || func == NO_FUNCTION || !e.comparing[func] {
+        e.value(ir, id)
+        return
+    }
+    e.put(if n.kind == F64 { "std.f64.black_box(" } else { "std.f32.black_box(" })
+    e.float(n.kind, bits_of(n))
+    e.put(")")
+}
+
+/// Writes comparisons of lanes with constants, which all matter, and `pmin` and `pmax` of them.
+fn Emit.compare_lanes(mut e: Emit, ir: Arena, n: Node) -> bool {
+    let op = n.kind & 255
+    let wide = op >= F64X2_EQ && op < F64X2_EQ + 6 || op == F64X2_PMIN || op == F64X2_PMIN + 1
+    let least = if wide { F64X2_PMIN } else { F32X4_PMIN }
+    if op == least || op == least + 1 {
+        // `pmin(C, x)` is `if x < C { x } else { C }`.
+        let .Some(lanes) = constant_lanes(ir, ir.get(node_id(n.a)), wide) else { return false }
+        let .Some(limit) = neighbors(lanes, wide, op != least, true) else { return false }
+        e.put(VECTOR_NAMES[op])
+        e.put("_limit(")
+        e.value(ir, node_id(n.a))
+        e.put(", ")
+        e.value(ir, node_id(n.b))
+        e.put(", ")
+        e.constant_vector(limit)
+        e.put(")")
+        return true
+    }
+    let first = if wide { F64X2_EQ } else { F32X4_EQ }
+    if op < first + 2 || op >= first + 6 { return false }
+    let index = op - first
+    let (a, b) = (constant_lanes(ir, ir.get(node_id(n.a)), wide), constant_lanes(ir, ir.get(node_id(n.b)), wide))
+    let left = a is .Some(_)
+    let .Some(lanes) = (if left { a } else { b }) else { return false }
+    let .Some(limit) = neighbors(lanes, wide, looks_above(index, left), false) else { return false }
+    e.put(VECTOR_NAMES[first + swapped(index)])
+    e.put("(")
+    if left { e.constant_vector(limit) } else { e.value(ir, node_id(n.a)) }
+    e.put(", ")
+    if left { e.value(ir, node_id(n.b)) } else { e.constant_vector(limit) }
+    e.put(")")
+    true
+}

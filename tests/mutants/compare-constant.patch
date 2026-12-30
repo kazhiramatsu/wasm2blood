@@ -1,0 +1,11 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -116,7 +116,7 @@
+ /// Writes `x > C` and the like, if one side is a constant that matters, or with `--strict`.
+ fn Emit.compare(mut e: Emit, ir: Arena, n: Node) -> bool {
+     let index = (n.kind - 0x5b) % 6
+-    if index < 2 { return false }
++    if index < 6 { return false }
+     let (a, b) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+     let left = is_float(a)
+     let constant = if left { a } else { b }

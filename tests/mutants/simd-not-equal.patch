@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -921,7 +921,7 @@
+@@ -944,7 +944,7 @@
  /// An operand of `v128.xor`.
  priv fn Emit.flipped(mut e: Emit, ir: Arena, id: NodeId) {
      let n = ir.get(id)

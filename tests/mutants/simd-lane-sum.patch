@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -849,7 +849,7 @@
+@@ -872,7 +872,7 @@
          if !is_small_lane(x) { return false }
          let from = ir.get(node_id(x.a))
          if from.kind != LOCAL { return false }

@@ -146,6 +146,14 @@ const VECTOR_NAMES: [str; 256] = [
     "i32x4_trunc_sat_f64x2_s_zero", "i32x4_trunc_sat_f64x2_u_zero", "f64x2_convert_low_i32x4_s", "f64x2_convert_low_i32x4_u",
 ]
 
+/// Opcodes of comparisons, followed by those of ne, lt, gt, le and ge, and of `pmin`, followed by `pmax`.
+const F32X4_EQ: u32 = 65
+const F64X2_EQ: u32 = 71
+const F32X4_PMIN: u32 = 234
+const F64X2_PMIN: u32 = 246
+const F32X4_SPLAT: u32 = 19
+const F64X2_SPLAT: u32 = 20
+
 /// Opcodes that the converter looks for. Of the last two, there are four each: low and high with signs, low and high without.
 const I64X2_EXTRACT_LANE: u32 = 29
 const V128_OR: u32 = 80

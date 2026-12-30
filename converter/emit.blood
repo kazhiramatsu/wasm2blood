@@ -19,6 +19,8 @@ const WHILE_COST: u32 = 3
 const MATCH_COST: u32 = 6
 const MAX_COST: u32 = 360
 
+const NO_FUNCTION: u32 = 0xffff_ffff
+
 /// "No region."
 const NO_REGION: u32 = 0xffff_ffff
 
@@ -68,6 +70,8 @@ pub struct Emit {
     outlined: bool = false
     /// It is to be inlined wherever it is called.
     inlined: bool = false
+    /// For each function whether it compares floating-point numbers.
+    comparing: Vec<bool>
     /// The next function needs an `f`.
     through_f: bool = false
     /// The services that the function needs.
@@ -94,6 +98,10 @@ pub struct Emit {
     /// The cost beyond which the text will not be used.
     priv give_up: u32 = 0
     priv uses_flag: bool = false
+    /// The next function may read a local with a floating-point number that nothing has been assigned to, which is 0.0.
+    reads_zeros: bool = false
+    /// Its constants.
+    floats: Floats = Floats {}
     /// The function reads or writes memory itself, so it holds its own view of it (`m`). Otherwise calls pass on `w`.
     priv uses_memory: bool = false
     /// How many calls there are.
@@ -192,6 +200,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.slots.clear()
     e.multiplies = false
     e.takes_lanes = false
+    e.floats.reset()
     e.scan_all(ir, body)
     e.halves.clear()
     if e.multiplies { e.halves = halved_locals(ir, body, locals, m.func_type(func).params) }
@@ -312,8 +321,16 @@ priv fn Emit.scan_list(mut e: Emit, ir: Arena, list: ListId) {
 priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
     let n = ir.get(id)
     if n.kind >= 0x45 && n.kind <= 0xc4 {
+        let two = SIGNATURES[n.kind].count == 2
+        if n.kind >= 0x5b && n.kind <= 0x66 {
+            // What a constant is compared with does not count as a use of it.
+            for x in [node_id(n.a), node_id(n.b)] { if !is_float(ir.get(x)) { e.scan(ir, x) } }
+            return
+        }
+        // A constant may also be there as an integer.
+        if n.kind >= 0xbc && n.kind <= 0xbf { e.floats.any = true }
         e.scan(ir, node_id(n.a))
-        if SIGNATURES[n.kind].count == 2 { e.scan(ir, node_id(n.b)) }
+        if two { e.scan(ir, node_id(n.b)) }
         return
     }
     if n.kind >= 0x28 && n.kind <= 0x3e {
@@ -335,6 +352,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
     }
     match n.kind {
         LOCAL => { e.locals[n.a] = true }
+        F32 | F64 => e.floats.note(n)
         SLOT => e.mark_slot(n)
         SET_LOCAL => {
             e.locals[n.a] = true
@@ -454,6 +472,7 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, b)
         if unsigned { e.unsigned(wide) }
     } else if op >= 0x5b && op <= 0x66 {
+        if e.compare(ir, n) { return }
         e.value(ir, a)
         e.put(FLOAT_COMPARISONS[(op - 0x5b) % 6])
         e.value(ir, b)
@@ -490,7 +509,7 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
             e.put("let a")
             e.number(i)
             e.put(" = ")
-            e.value(ir, ir.item(args, i))
+            e.argument(ir, ir.item(args, i), func)
             e.put("; ")
         }
     }
@@ -498,7 +517,7 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
     e.number(func)
     e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
     if !early {
-        e.args(ir, args)
+        e.args(ir, args, func)
         return
     }
     for i in 0..count {
@@ -525,10 +544,10 @@ priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
     }
 }
 
-priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
+priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId, func: u32) {
     for i in 0..ir.count(args) {
         e.put(", ")
-        e.value(ir, ir.item(args, i))
+        e.argument(ir, ir.item(args, i), func)
     }
     e.put(")")
 }
@@ -671,19 +690,24 @@ fn Emit.long(mut e: Emit, v: u64) {
     }
 }
 
+fn Emit.float(mut e: Emit, kind: u32, bits: u64) {
+    e.put(if kind == F64 { "std.f64.from_bits(" } else { "std.f32.from_bits(" })
+    e.out.push_u64(bits)
+    e.put(if kind == F64 { "u64)" } else { "u32)" })
+}
+
+fn Emit.constant_vector(mut e: Emit, b: Bits) {
+    e.put("v128_const(")
+    e.out.push_u64(b.low)
+    e.put("u64, ")
+    e.out.push_u64(b.high)
+    e.put("u64)")
+}
+
 priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
         I64 => e.long(bits_of(n))
-        F32 => {
-            e.put("std.f32.from_bits(")
-            e.number(n.a)
-            e.put("u32)")
-        }
-        F64 => {
-            e.put("std.f64.from_bits(")
-            e.out.push_u64(bits_of(n))
-            e.put("u64)")
-        }
+        F32 | F64 => e.float(n.kind, bits_of(n))
         GLOBAL => {
             e.put("g.g")
             e.number(n.a)
@@ -713,7 +737,7 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put("f")
             e.number(n.a)
             e.context()
-            e.args(ir, list_id(n.b))
+            e.args(ir, list_id(n.b), n.a)
         }
         CALL_INDIRECT => {
             e.put("ci")
@@ -721,7 +745,7 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.context()
             e.put(", ")
             e.value(ir, node_id(n.b))
-            e.args(ir, list_id(n.c))
+            e.args(ir, list_id(n.c), NO_FUNCTION)
         }
         // Saturating truncation: Blood's conversions already saturate and map NaN to 0.
         0xd0 | 0xd2 => e.converted(ir, n, ".to_i32()")
@@ -769,6 +793,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     }
     let op = n.kind & 255
     if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
+    if s.count == 2 && e.compare_lanes(ir, n) { return }
     if combined(ir, n) is .Some(c) {
         e.put(c.name)
         e.value(ir, c.a)
@@ -781,6 +806,10 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     }
     let quiet = if e.strict { quiet_lanes(n.kind & 255) } else { 0u32 }
     if quiet != 0 { e.put(if quiet == 1 { "quiet_f32x4(" } else { "quiet_f64x2(" }) }
+    if s.form == .Const {
+        e.constant_vector(Bits { low: quarters(ir, list_id(n.a), 0), high: quarters(ir, list_id(n.a), 2) })
+        return
+    }
     e.put(VECTOR_NAMES[n.kind & 255])
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
     if accesses {
@@ -792,12 +821,6 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
             e.put(", ")
             e.value(ir, node_id(n.c))
         }
-    } else if s.form == .Const {
-        e.put("(")
-        e.out.push_u64(quarters(ir, list_id(n.a), 0))
-        e.put("u64, ")
-        e.out.push_u64(quarters(ir, list_id(n.a), 2))
-        e.put("u64")
     } else if n.kind & 255 == V128_XOR {
         e.put("(")
         e.flipped(ir, node_id(n.a))
@@ -980,7 +1003,7 @@ priv fn combined(ir: Arena, n: Node) -> Option<Combined> {
 const DOTS: [str; 4] = ["dot_low_s(", "dot_high_s(", "dot_low_u(", "dot_high_u("]
 
 /// Two items of a list of 16 bytes.
-priv fn quarters(ir: Arena, list: ListId, first: u32) -> u64 {
+fn quarters(ir: Arena, list: ListId, first: u32) -> u64 {
     ir.item(list, first).raw.to_u64() | ir.item(list, first + 1).raw.to_u64() << 32
 }
 

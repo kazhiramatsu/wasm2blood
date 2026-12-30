@@ -38,6 +38,8 @@ pub struct Plan {
     inlined: Vec<bool>
     /// Functions that need an `f`; see [[find_through_f]].
     through_f: Vec<bool>
+    /// Functions that compare floating-point numbers.
+    comparing: Vec<bool>
     /// The services that functions need.
     asks: Asks
     strict: bool

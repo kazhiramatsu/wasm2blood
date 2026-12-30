@@ -102,6 +102,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
         v.callees.sort_unstable()
         part.calls.record(v.callees, v.indirect)
         if v.calls > MAX_DIRECT { part.calls.busy.push(m.imported() + i) }
+        if v.compares { part.calls.comparing.push(m.imported() + i) }
     }
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
@@ -149,6 +150,8 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
     let inlined = find_inlined(g, m, live.funcs, outlined, choice.family.funcs())
     let through_f = find_through_f(g, m, live.funcs, choice.family.funcs())
+    let comparing = Vec.filled(m.funcs.len(), false)
+    for func in g.comparing { comparing[func] = true }
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     // The same order and no repetitions, however many threads there were.
     let shuffles = g.shuffles.clone()
@@ -157,7 +160,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, asks, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
         vectors: g.vectors || has_vector(m), shuffles
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
@@ -223,7 +226,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let lower = Lower {}
-    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines }
+    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone() }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]
         emit.out.clear()
@@ -281,6 +284,7 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
             emit.inlined = p.inlined[func]
             emit.through_f = p.through_f[func]
             emit.asks = p.asks.func(func)
+            emit.reads_zeros = lower.reads_zeros
             let as_is = !p.state_machines && !p.restructure
             if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { continue }
             // Too deep for Blood. If even the rebuilt nesting is, a state machine always works.

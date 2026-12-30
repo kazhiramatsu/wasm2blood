@@ -91,6 +91,8 @@ pub struct Validator {
     indirect: Vec<u32> = []
     /// How many direct calls the last body has.
     calls: u32 = 0
+    /// Whether it compares floating-point numbers.
+    compares: bool = false
     /// How many calls of each function there are in all bodies so far.
     sites: Vec<u32> = []
     /// For each function, the last body in which a call of it was seen, plus one.
@@ -117,6 +119,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.callees.clear()
     v.indirect.clear()
     v.calls = 0
+    v.compares = false
     v.scanning = true
     if v.seen.len() != m.funcs.len() {
         v.seen = Vec.filled(m.funcs.len(), 0u32)
@@ -135,6 +138,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
         let op = r.byte()?
         let s = SIGNATURES[op]
         if s.count == 2 {
+            if op >= 0x5d && op <= 0x66 { v.compares = true }
             v.pop(s.b)?
             v.pop(s.a)?
             v.stack.push(s.out)

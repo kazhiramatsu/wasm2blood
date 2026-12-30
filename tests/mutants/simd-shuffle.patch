@@ -1,6 +1,6 @@
 --- a/converter/output.blood
 +++ b/converter/output.blood
-@@ -366,7 +366,7 @@
+@@ -368,7 +368,7 @@
          out.push_str(if first == 0 { "a)\n" } else { "b)\n" })
          for i in 0u64..16u64 {
              let lane = lanes.lane(i)

@@ -1,0 +1,11 @@
+--- a/converter/compare.blood
++++ b/converter/compare.blood
+@@ -142,7 +142,7 @@
+ /// Writes a value that `func` is called with.
+ fn Emit.argument(mut e: Emit, ir: Arena, id: NodeId, func: u32) {
+     let n = ir.get(id)
+-    if e.strict || !is_float(n) || func == NO_FUNCTION || !e.comparing[func] {
++    if true || !is_float(n) || func == NO_FUNCTION || !e.comparing[func] {
+         e.value(ir, id)
+         return
+     }

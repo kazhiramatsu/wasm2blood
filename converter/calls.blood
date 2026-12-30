@@ -9,6 +9,8 @@ pub struct Calls {
     words: Vec<u32>
     /// Functions with more than [[MAX_DIRECT]] calls.
     busy: Vec<u32>
+    /// Functions that compare floating-point numbers.
+    comparing: Vec<u32>
     /// How many calls of each function there are.
     sites: Vec<u32>
     /// Whether any function has instructions for vectors.
@@ -29,7 +31,7 @@ fn Calls.start(g: Calls, func: u32) -> u32 { g.starts[func] }
 @inline
 fn Calls.at(g: Calls, index: u32) -> u32 { g.words[index] }
 
-fn Calls.new() -> Calls { Calls { starts: [], words: [0], busy: [], sites: [] } }
+fn Calls.new() -> Calls { Calls { starts: [], words: [0], busy: [], comparing: [], sites: [] } }
 
 /// Notes the calls of the function after the last one noted. Each list must be sorted.
 fn Calls.record(mut c: Calls, direct: Vec<u32>, indirect: Vec<u32>) {
@@ -52,6 +54,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.words.reserve(more.words.len())
     for i in 1..more.words.len() { c.words.push(more.words[i]) }
     c.busy.append_copy(more.busy)
+    c.comparing.append_copy(more.comparing)
     if more.vectors { c.vectors = true }
     c.shuffles.append_copy(more.shuffles)
     if c.sites.is_empty() { c.sites.append_copy(more.sites) } else { for i in 0..more.sites.len() { c.sites[i] += more.sites[i] } }
