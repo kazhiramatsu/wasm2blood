@@ -1,0 +1,23 @@
+name: Loops in cycles
+
+on:
+  push:
+    branches: ['try/cycles*']
+
+permissions:
+  contents: read
+
+jobs:
+  cycles:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          grep -m1 "CPU part" /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=1
+          gcc -O2 -march=armv8.2-a+sha3 trial/loops.c -o loops && ./loops
