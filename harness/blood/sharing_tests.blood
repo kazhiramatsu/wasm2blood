@@ -574,6 +574,35 @@ pub fn main() {
     }
 }
 
+test "a scoped fork borrows a handle before creating its own instance" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_fork")?
+        let _ = t.assemble("$dir/worker", r#"(module
+            (memory 1 1 shared)
+            (func (export "publish") (i32.store8 (i32.const 0) (i32.const 76))))"#)?
+        let body = r#"
+  let memory = worker.shared_memory(1, 1)
+  provide { std.tasks.PoolTasks } {
+    scope {
+      let task = fork {
+        let i = worker.new_in(memory)
+        worker.publish(mut i)
+        worker.close_instance(move i)
+      }
+      std.tasks.Task.join_ok(move task)
+    }
+  }
+  let i = worker.new_in(memory)
+  memory.release()
+  assert worker.read_bytes(i, 0, 1) == b"L"
+  worker.close_instance(move i)
+"#
+        let lib = Library { module: "worker", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "only the selected memory and file helpers take names away from exports" {
     provide { Machine } {
         let t = tools()
