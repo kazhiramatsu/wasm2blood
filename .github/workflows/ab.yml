@@ -1,0 +1,30 @@
+name: Compare
+
+# Several versions of the converter on one host. For branches whose name begins with "ab/".
+on:
+  push:
+    branches: ['ab/**']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [1, 2, 3] # GitHub gives out different processors.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 40
+      - uses: ./.github/actions/tools
+      - run: bash ab.sh
+        env: { HOST: "${{ matrix.host }}" }
