@@ -1,0 +1,86 @@
+namespace harness
+
+// Lets the plugin in `wasmify/` make a package for a C++ library that wasmify has wrapped, and uses it from Blood.
+// `fixtures/simplelib.request` is what protoc sends to a plugin.
+
+priv fn varint(bytes: Vec<u8>, mut at: u64) -> u64 {
+    let (value, shift) = (0u64, 0u32)
+    while true {
+        let byte = bytes[at]
+        at += 1
+        value = value | ((byte & 127).to_u64() << shift)
+        shift += 7
+        if byte < 128 { break }
+    }
+    value
+}
+
+struct Field { number: u64, bytes: Vec<u8> }
+
+/// The fields of a protobuf message that hold bytes.
+priv fn fields(message: Vec<u8>) -> Vec<Field> {
+    let all: Vec<Field> = []
+    let at = 0u64
+    while at < message.len() {
+        let key = varint(message, mut at)
+        let len = varint(message, mut at)
+        // The number of a field of type 0 is its value.
+        if key & 7 == 2 {
+            all.push(Field { number: key >> 3, bytes: message.view_of()[at..at + len].to_vec() })
+            at += len
+        }
+    }
+    all
+}
+
+/// Asks the plugin for a package in `dir`. Returns its message if it refuses.
+priv fn generate(t: Tools, plugin: str, options: str, dir: str) -> str needs { Machine } fails { Failure, std.Malformed } {
+    let request = read_bytes(t.fixture("simplelib.request"))?
+    // The options are field 2. Of a field that is there twice, the last one counts.
+    request.push(2 << 3 | 2)
+    request.push(options.len().to_u8())
+    request.push_bytes(std.bytes.of_str(options))
+    write_bytes("$dir/request", request)?
+    run(program("/bin/sh", ["-c", "\"$$0\" < \"$$1\" > \"$$2\"", plugin.clone(), "$dir/request", "$dir/response"]))?
+    for f in fields(read_bytes("$dir/response")?) {
+        if f.number == 1 { return std.text.from_utf8_slice(f.bytes)? }
+        let file = fields(f.bytes)
+        let path = "$dir/${std.text.from_utf8_slice(file[0].bytes)?}"
+        make_dir(path[0..path.len() - file_name(path).len()])?
+        write_bytes(path, file[1].bytes)?
+    }
+    ""
+}
+
+test "a package for a C++ library" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wasmify")?
+        let plugin = "$dir/protoc-gen-wasmify-blood"
+        run(t.blood(["build", "-o", plugin.clone()]).in_dir(t.at("wasmify")))?
+        assert generate(t, plugin, "names=calc", dir)? == "unknown option \"names=calc\"; there are name=PACKAGE, wasm=PACKAGE and wasi=false"
+        assert generate(t, plugin, "name=calc,wasm=simplelib", dir)? == ""
+        // Methods of a second base class would write to wrong places.
+        let library = read_text("$dir/calc/lib.blood")?
+        assert library.contains("pub fn Product.set_named_name(") && !library.contains("pub fn Product.set_priced_price(")
+
+        run(program(t.converter(), [t.fixture("simplelib.wasm"), "-o", "$dir/simplelib"]))?
+        let app = t.build_workspace(dir, ["simplelib", "calc"], read_text(t.at("tests/wasmify.blood"))?)?
+        assert output(program(app, []))? == "add 42.0, version 1
+results 1.5 2.0, of nothing 0
+Result: 2.5
+history [1.5, 2.5, 3.5], then []
+name greeter
+total 60 after 3 calls of 42
+child 7 persist
+dog canis 4 shiba -7 canis
+product tea 3
+3 shapes
+area 3.141592653589793, a circle: true
+area 5.5, a circle: false
+## title
+logger 7: hello from Blood
+level 7
+"
+    }
+}

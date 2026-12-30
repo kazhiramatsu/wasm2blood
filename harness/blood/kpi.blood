@@ -1,0 +1,504 @@
+namespace harness
+
+// The KPIs: what each one means, its limit, and how a run is judged.
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Has to hold. The harness fails otherwise.
+    Must
+    /// A goal. Missing it is reported, not failed; getting worse than the previous commit fails.
+    Goal
+    /// Written down only: mostly decided by the Blood compiler, not by this project.
+    Record
+}
+
+@derive(Copy)
+pub enum Limit { Below(f64), AtMost(f64), AtLeast(f64) }
+
+/// How a KPI comes from the raw numbers. Of two tools, wasm2blood is divided by the other one, so below 1 is better.
+pub enum Value {
+    /// How many workloads there are.
+    Workloads
+    /// One of the raw numbers.
+    Number(str)
+    /// The largest of some raw numbers.
+    Largest(Vec<str>)
+    /// One raw number divided by another.
+    Ratio { over: str, under: str }
+    /// How much more the second one is.
+    Growth { from: str, to: str }
+    /// A part of the sum of others, in percent.
+    Share { part: str, all: Vec<str> }
+    /// The worst ratio, or the geometric mean, over the workloads or the converted modules.
+    Worst { group: str, base: str, what: str }
+    Mean { group: str, base: str, what: str }
+    /// The same for these pairs.
+    WorstOf(Vec<(str, str)>)
+    MeanOf(Vec<(str, str)>)
+    /// What failed in all modes of the official tests, or of the random ones.
+    Failures(str)
+}
+
+pub struct Kpi {
+    id: str
+    title: str
+    kind: Kind
+    limit: Limit
+    /// How much worse than the previous commit still counts as noise, as a fraction.
+    noise: f64
+    how: str
+    value: Value
+}
+
+const TIME: f64 = 0.10
+const COUNT: f64 = 0.02
+const MEMORY: f64 = 0.06
+
+fn kpis() -> Vec<Kpi> {
+    [
+        Kpi {
+            id: "workloads", title: "Workloads", kind: .Record, limit: .AtLeast(8.0), noise: 0.0
+            how: "Number of workloads that the run-time KPIs cover. When it changes, those are not compared with the previous commit"
+            value: .Workloads
+        }
+        Kpi {
+            id: "host", title: "Processor of the host", kind: .Record, limit: .AtLeast(0.0), noise: 0.0
+            how: "The part number that Linux reports. GitHub's hosts differ in speed, and not every engine by as much, so times are compared with the latest earlier commit measured on the same processor"
+            value: .Number("host.cpu")
+        }
+        Kpi {
+            id: "correct", title: "Wrong results", kind: .Must, limit: .AtMost(0.0), noise: 0.0
+            how: "How often the answer of any workload differs from wasm2go or between allocators, plus the corruption that heap_stress finds"
+            value: .Number("mismatches")
+        }
+        Kpi {
+            id: "run.time.worst", title: "Run time vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Worst time ratio among the 8 workloads"
+            value: .Worst { group: "run", base: "go", what: "ms" }
+        }
+        Kpi {
+            id: "run.memory.worst", title: "Peak memory at run time vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: MEMORY
+            how: "Worst ratio of the maximum RSS of processes that run the same workload"
+            value: .Worst { group: "run", base: "go", what: "peak_mb" }
+        }
+        Kpi {
+            id: "convert.time.worst", title: "Translation time vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: 0.5
+            how: "Worst ratio of the time to translate zstd, cJSON and SQLite"
+            value: .Worst { group: "convert", base: "go", what: "ms" }
+        }
+        Kpi {
+            id: "convert.memory.worst", title: "Peak memory of translation vs wasm2go (worst)", kind: .Must, limit: .Below(1.0), noise: 0.2
+            how: "Worst ratio of the maximum RSS during the same translations"
+            value: .Worst { group: "convert", base: "go", what: "peak_mb" }
+        }
+        Kpi {
+            id: "whole.time", title: "Translate + build time vs wasm2go", kind: .Record, limit: .Below(1.0), noise: 0.2
+            how: "Ratio of the time until a small program that uses zstd is finished, starting with empty caches. Blood needs about 40% of this even for an empty program"
+            value: .Ratio { over: "whole.blood.zstd.ms", under: "whole.go.zstd.ms" }
+        }
+        Kpi {
+            id: "whole.memory", title: "Peak memory of translate + build vs wasm2go", kind: .Record, limit: .Below(1.0), noise: 0.2
+            how: "Ratio of the maximum RSS of the steps above. On a clean machine, Blood needs about 240 MB for an empty program alone"
+            value: .Ratio { over: "whole.blood.zstd.peak_mb", under: "whole.go.zstd.peak_mb" }
+        }
+        Kpi {
+            id: "heap.leak", title: "Memory growth over repetitions", kind: .Must, limit: .AtMost(0.0), noise: 0.0
+            how: "Difference in linear memory between the 2nd and the 12th round of JSON processing (pages)"
+            value: .Growth { from: "heap.json.2.pages", to: "heap.json.12.pages" }
+        }
+        Kpi {
+            id: "run.time.mean", title: "Run time vs wasm2go (mean)", kind: .Goal, limit: .AtMost(0.80), noise: TIME
+            how: "Geometric mean of the time ratios of the 8 workloads"
+            value: .Mean { group: "run", base: "go", what: "ms" }
+        }
+        Kpi {
+            id: "run.memory.mean", title: "Peak memory at run time vs wasm2go (mean)", kind: .Goal, limit: .AtMost(0.70), noise: MEMORY
+            how: "Geometric mean of the ratios of maximum RSS"
+            value: .Mean { group: "run", base: "go", what: "peak_mb" }
+        }
+        Kpi {
+            id: "run.count.worst", title: "Instructions vs wasm2go (worst)", kind: .Goal, limit: .AtMost(1.0), noise: COUNT
+            how: "Worst ratio of CPU instructions executed when the same Wasm function is called with the same input"
+            value: .Worst { group: "run", base: "go", what: "minstr" }
+        }
+        Kpi {
+            id: "run.count.mean", title: "Instructions vs wasm2go (mean)", kind: .Goal, limit: .AtMost(0.80), noise: COUNT
+            how: "Geometric mean of the instruction ratios"
+            value: .Mean { group: "run", base: "go", what: "minstr" }
+        }
+        Kpi {
+            id: "goasm.time.worst", title: "Run time vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: TIME
+            how: "Ratio to wasm2go without `-pure`, the mode that writes the output of the Go compiler as assembly during translation"
+            value: .Worst { group: "run", base: "goasm", what: "ms" }
+        }
+        Kpi {
+            id: "goasm.memory.worst", title: "Peak memory at run time vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: MEMORY
+            how: "Worst ratio of maximum RSS"
+            value: .Worst { group: "run", base: "goasm", what: "peak_mb" }
+        }
+        Kpi {
+            id: "goasm.convert.time.worst", title: "Translation time vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: 0.5
+            how: "Worst ratio of the time to translate zstd, cJSON and SQLite, including the Go compiler that wasm2go calls"
+            value: .Worst { group: "convert", base: "goasm", what: "ms" }
+        }
+        Kpi {
+            id: "goasm.convert.memory.worst", title: "Peak memory of translation vs wasm2go default (worst)", kind: .Must, limit: .Below(1.0), noise: 0.2
+            how: "Worst ratio of the maximum RSS during the same translations"
+            value: .Worst { group: "convert", base: "goasm", what: "peak_mb" }
+        }
+        Kpi {
+            id: "goasm.whole.time", title: "Translate + build time vs wasm2go default", kind: .Record, limit: .Below(1.0), noise: 0.2
+            how: "Ratio to the steps of `whole.time` in the default mode"
+            value: .Ratio { over: "whole.blood.zstd.ms", under: "whole.goasm.zstd.ms" }
+        }
+        Kpi {
+            id: "goasm.whole.memory", title: "Peak memory of translate + build vs wasm2go default", kind: .Record, limit: .Below(1.0), noise: 0.2
+            how: "Ratio of the maximum RSS of the steps above"
+            value: .Ratio { over: "whole.blood.zstd.peak_mb", under: "whole.goasm.zstd.peak_mb" }
+        }
+        Kpi {
+            id: "goasm.time.mean", title: "Run time vs wasm2go default (mean)", kind: .Goal, limit: .AtMost(0.80), noise: TIME
+            how: "Geometric mean of the time ratios of the 8 workloads"
+            value: .Mean { group: "run", base: "goasm", what: "ms" }
+        }
+        Kpi {
+            id: "goasm.count.mean", title: "Instructions vs wasm2go default (mean)", kind: .Goal, limit: .AtMost(0.80), noise: COUNT
+            how: "Geometric mean of the instruction ratios"
+            value: .Mean { group: "run", base: "goasm", what: "minstr" }
+        }
+        Kpi {
+            id: "wavm.time.mean", title: "Run time vs WAVM (mean)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Geometric mean of the ratios to the time that WAVM needs for the same Wasm. WAVM compiles ahead of time, and only execution is measured"
+            value: .Mean { group: "run", base: "wavm", what: "ms" }
+        }
+        Kpi {
+            id: "wavm.time.worst", title: "Run time vs WAVM (worst)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Worst time ratio among the 8 workloads"
+            value: .Worst { group: "run", base: "wavm", what: "ms" }
+        }
+        Kpi {
+            id: "wavm.count.mean", title: "Instructions vs WAVM (mean)", kind: .Goal, limit: .AtMost(1.0), noise: COUNT
+            how: "Geometric mean of the instruction ratios for the same work"
+            value: .Mean { group: "run", base: "wavm", what: "minstr" }
+        }
+        Kpi {
+            id: "wasmer.time.mean", title: "Run time vs Wasmer (mean)", kind: .Goal, limit: .AtMost(0.9), noise: TIME
+            how: "Geometric mean of the ratios to the time that Wasmer needs for the same Wasm, compiled ahead of time with LLVM, its best compiler. Only execution is measured"
+            value: .Mean { group: "run", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "wasmer.time.worst", title: "Run time vs Wasmer (worst)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Worst time ratio among the 8 workloads"
+            value: .Worst { group: "run", base: "wasmer", what: "ms" }
+        }
+        Kpi {
+            id: "wasmer.count.mean", title: "Instructions vs Wasmer (mean)", kind: .Goal, limit: .AtMost(0.9), noise: COUNT
+            how: "Geometric mean of the instruction ratios for the same work"
+            value: .Mean { group: "run", base: "wasmer", what: "minstr" }
+        }
+        Kpi {
+            id: "wasmtime.time.mean", title: "Run time vs Wasmtime (mean)", kind: .Goal, limit: .AtMost(0.8), noise: TIME
+            how: "Geometric mean of the ratios to the time that Wasmtime needs for the same Wasm, compiled ahead of time with its default settings. Only execution is measured"
+            value: .Mean { group: "run", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "wasmtime.time.worst", title: "Run time vs Wasmtime (worst)", kind: .Goal, limit: .AtMost(1.0), noise: TIME
+            how: "Worst time ratio among the 8 workloads"
+            value: .Worst { group: "run", base: "wasmtime", what: "ms" }
+        }
+        Kpi {
+            id: "wasmtime.count.mean", title: "Instructions vs Wasmtime (mean)", kind: .Goal, limit: .AtMost(0.8), noise: COUNT
+            how: "Geometric mean of the instruction ratios for the same work"
+            value: .Mean { group: "run", base: "wasmtime", what: "minstr" }
+        }
+        Kpi {
+            id: "native.time.mean", title: "Run time vs native (mean)", kind: .Record, limit: .AtMost(1.0), noise: TIME
+            how: "Ratio to the same C source built directly with `clang -O3` (without SQLite). Shows how much room is left"
+            value: .Mean { group: "run", base: "native", what: "ms" }
+        }
+        Kpi {
+            id: "alloc.default", title: "Default arena vs original malloc", kind: .Goal, limit: .AtMost(0.90), noise: TIME
+            how: "Time ratio for cJSON (geometric mean of one 6 MB document and 20,000 documents of 1 KB)"
+            value: .MeanOf([("run.blood.json.ms", "run.blood.json.own.ms"), ("run.blood.json_small.ms", "run.blood.json_small.own.ms")])
+        }
+        Kpi {
+            id: "alloc.fast", title: "--fast vs default", kind: .Goal, limit: .AtMost(0.95), noise: TIME
+            how: "As above. Close to 1, --fast is not worth its risks"
+            value: .MeanOf([("run.blood.json.fast.ms", "run.blood.json.ms"), ("run.blood.json_small.fast.ms", "run.blood.json_small.ms")])
+        }
+        Kpi {
+            id: "heap.worst", title: "Heap size vs original malloc (worst)", kind: .Goal, limit: .AtMost(1.5), noise: 0.0
+            how: "Ratio of the largest number of linear memory pages in four patterns: random, with long-lived blocks, changing sizes, JSON"
+            value: .WorstOf([
+                ("heap.random.pages", "heap.random.own.pages"), ("heap.pinned.pages", "heap.pinned.own.pages")
+                ("heap.sizes.pages", "heap.sizes.own.pages"), ("heap.json.12.pages", "heap.json.own.12.pages")
+            ])
+        }
+        Kpi {
+            id: "instance.kb", title: "Physical memory per instance (KB)", kind: .Goal, limit: .AtMost(64.0), noise: 0.1
+            how: "Growth of the RSS per instance from 1024 to 3072 zstd instances"
+            value: .Number("instance.kb")
+        }
+        Kpi {
+            id: "convert.covered", title: "Functions translated (%)", kind: .Goal, limit: .AtLeast(100.0), noise: 0.0
+            how: "Of all functions in esbuild 0.28.2"
+            value: .Number("convert.esbuild.covered")
+        }
+        Kpi {
+            id: "convert.growth", title: "Source growth (worst, factor)", kind: .Goal, limit: .AtMost(8.0), noise: 0.01
+            how: "Generated code ÷ Wasm, for zstd, cJSON, SQLite and esbuild"
+            value: .Largest(["convert.zstd.growth", "convert.cjson.growth", "convert.sqlite.growth", "convert.esbuild.growth"])
+        }
+        Kpi {
+            id: "convert.allocations", title: "Allocations in the translator (per function)", kind: .Goal, limit: .AtMost(0.5), noise: 0.05
+            how: "Heap allocations while translating esbuild on one thread ÷ number of functions"
+            value: .Number("convert.esbuild.allocations")
+        }
+        Kpi {
+            id: "spec", title: "Official spec tests failed", kind: .Must, limit: .AtMost(0.0), noise: 0.0
+            how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)"
+            value: .Failures("spec")
+        }
+        Kpi {
+            id: "spec.coverage", title: "Official spec tests covered (%)", kind: .Record, limit: .AtLeast(100.0), noise: 0.0
+            how: "Share of all assertions that ran and passed (`--strict`). The others need unsupported features, link modules or test the text format"
+            value: .Share { part: "spec.strict.passed", all: ["spec.strict.passed", "spec.strict.failed", "spec.strict.skipped"] }
+        }
+        Kpi {
+            id: "fuzz", title: "Differences from wasmtime in fuzzing", kind: .Must, limit: .AtMost(0.0), noise: 0.0
+            how: "Calls the functions of 240 random modules, a third of them from wasm-smith, and counts differences from wasmtime in results, traps and the whole memory. Total for the same four modes as the spec tests. The modules change with every commit"
+            value: .Failures("fuzz")
+        }
+        Kpi {
+            id: "strict", title: "Out-of-bounds accesses that trap with `--strict` (%)", kind: .Must, limit: .AtLeast(100.0), noise: 0.0
+            how: "Share of the out-of-bounds memory accesses in the official spec tests that trapped"
+            value: .Share { part: "spec.strict.stopped", all: ["spec.strict.accesses"] }
+        }
+        Kpi {
+            id: "strict.time", title: "Run time with `--strict` vs default", kind: .Record, limit: .AtMost(1.0), noise: TIME
+            how: "Time ratio for zstd and cJSON with a 6 MB document (geometric mean)"
+            value: .MeanOf([("run.blood.zstd.strict.ms", "run.blood.zstd.ms"), ("run.blood.json.strict.ms", "run.blood.json.ms")])
+        }
+    ]
+}
+
+/// Raw numbers by name.
+pub struct Results { numbers: Map<str, f64> }
+
+fn Results.new() -> Results { Results { numbers: Map.new() } }
+
+fn Results.number(r: Results, name: str) -> Option<f64> { r.numbers.lookup(name) }
+
+fn Results.set(mut r: Results, name: str, value: f64) { r.numbers.insert(name.clone(), value) }
+
+/// Keeps the smallest value: noise only ever adds.
+fn Results.least(mut r: Results, name: str, value: f64) {
+    r.set(name, std.f64.min(value, r.number(name) ?? value))
+}
+
+fn Results.add(mut r: Results, name: str, value: f64) { r.set(name, value + (r.number(name) ?? 0.0)) }
+
+/// Lines of a name and a number, in the order of the names.
+fn Results.lines(r: Results) -> str {
+    let order: Vec<str> = []
+    for name in r.numbers.keys_view() { order.push(name.clone()) }
+    order.sort()
+    let out = ""
+    for name in order { out.push("$name\t${fixed(r.number(name) ?? 0.0, 4)}\n") }
+    out
+}
+
+/// Takes in what [[Results.lines]] wrote.
+fn Results.read(mut r: Results, text: str) fails { Failure } {
+    for line in text.lines() {
+        if cut(line, "\t") is .Some((name, value)) { r.set(name, number(value)?) }
+    }
+}
+
+/// `run.TOOL.WORKLOAD.WHAT` of one tool divided by that of another.
+fn Results.ratio(r: Results, group: str, tool: str, base: str, name: str, what: str) -> Option<f64> {
+    r.quotient("$group.$tool.$name.$what", "$group.$base.$name.$what")
+}
+
+priv fn Results.quotient(r: Results, over: str, under: str) -> Option<f64> { .Some(r.number(over)? / r.number(under)?) }
+
+/// What a group of KPIs covers. There is no native SQLite: only the module is at hand, not the source it was made from.
+priv fn covered(group: str, base: str) -> Vec<str> {
+    if group == "convert" { return CONVERTED.to_vec() }
+    if base == "native" { WORKLOADS[0..7].to_vec() } else { WORKLOADS.to_vec() }
+}
+
+priv fn Results.pairs(r: Results, group: str, base: str, what: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    for name in covered(group, base) { all.push(("$group.blood.$name.$what", "$group.$base.$name.$what")) }
+    all
+}
+
+priv fn Results.worst(r: Results, pairs: Vec<(str, str)>) -> Option<f64> {
+    let most = 0.0f64
+    for (over, under) in pairs { most = std.f64.max(most, r.quotient(over, under)?) }
+    .Some(most)
+}
+
+priv fn Results.mean(r: Results, pairs: Vec<(str, str)>) -> Option<f64> {
+    let sum = 0.0f64
+    for (over, under) in pairs { sum = sum + std.f64.ln(r.quotient(over, under)?) }
+    .Some(std.f64.exp(sum / pairs.len().to_f64()))
+}
+
+fn Kpi.of(k: Kpi, r: Results) -> Option<f64> {
+    match k.value {
+        .Workloads => .Some(WORKLOADS.len().to_f64())
+        .Number(name) => r.number(name)
+        .Largest(names) => {
+            let most = 0.0f64
+            for name in names { most = std.f64.max(most, r.number(name)?) }
+            .Some(most)
+        }
+        .Ratio { over, under } => r.quotient(over, under)
+        .Growth { from, to } => .Some(r.number(to)? - r.number(from)?)
+        .Share { part, all } => {
+            let sum = 0.0f64
+            for name in all { sum = sum + r.number(name)? }
+            .Some(100.0 * r.number(part)? / sum)
+        }
+        .Worst { group, base, what } => r.worst(r.pairs(group, base, what))
+        .Mean { group, base, what } => r.mean(r.pairs(group, base, what))
+        .WorstOf(pairs) => r.worst(pairs)
+        .MeanOf(pairs) => r.mean(pairs)
+        .Failures(group) => {
+            let sum = 0.0f64
+            for mode in modes() { sum = sum + r.number("$group.${mode.name}.failed")? }
+            .Some(sum)
+        }
+    }
+}
+
+priv fn Kpi.met(k: Kpi, value: f64) -> bool {
+    match k.limit { .Below(l) => value < l, .AtMost(l) => value <= l, .AtLeast(l) => value >= l }
+}
+
+/// Whether the value depends on how fast the host is.
+fn Kpi.depends_on_host(k: Kpi) -> bool { k.noise == TIME }
+
+/// Whether it sums up all workloads, so that adding one changes it.
+priv fn Kpi.covers_workloads(k: Kpi) -> bool {
+    match k.value { .Worst { group, .. } | .Mean { group, .. } => group == "run", _ => false }
+}
+
+priv fn Kpi.worse(k: Kpi, value: f64, before: f64) -> bool {
+    // The history keeps four digits.
+    let now = std.f64.round(value * 1e4) / 1e4
+    if k.limit is .AtLeast(_) { now < before * (1.0 - k.noise) - 1e-9 } else { now > before * (1.0 + k.noise) + 1e-9 }
+}
+
+priv fn shown(value: Option<f64>) -> str {
+    let .Some(v) = value else { return "—" }
+    fixed(v, if v == std.f64.trunc(v) || std.f64.abs(v) >= 100.0 { 0 } else { 2 })
+}
+
+pub struct Verdict { markdown: str, failures: Vec<str> }
+
+/// Judges a run against the limits and against the earlier commits, the latest of which is last.
+fn judge(r: Results, earlier: [Row], host: Option<f64>) -> Verdict {
+    let failures: Vec<str> = []
+    let out = "| Kind | KPI | Limit | Before | Now | Verdict |\n|---|---|---|---|---|---|\n"
+    for k in kpis() {
+        let limit = match k.limit {
+            .Below(l) => "below ${shown(.Some(l))}"
+            .AtMost(l) => "at most ${shown(.Some(l))}"
+            .AtLeast(l) => "at least ${shown(.Some(l))}"
+        }
+        let kind = match k.kind { .Must => "**must**", .Goal => "goal", .Record => "record" }
+        let value = k.of(r)
+        let before: Option<f64> = .None
+        let comparable = false
+        for i in 0..earlier.len() {
+            let row = earlier[earlier.len() - 1 - i]
+            // Times are compared with the latest commit that was measured on the same processor.
+            if k.depends_on_host() && (host.is_none() || row.number("host") != host) { continue }
+            before = row.number(k.id)
+            comparable = !k.covers_workloads() || row.number("workloads") == .Some(WORKLOADS.len().to_f64())
+            break
+        }
+        let worse = match (value, before) { (.Some(v), .Some(b)) => comparable && k.worse(v, b), _ => false }
+        let state = match value {
+            .None => if k.kind == .Must { "❌ could not be measured" } else { "— not measured" }
+            .Some(v) => if k.kind == .Record { "—" }
+                else if k.kind == .Must && !k.met(v) { "❌ required, but missed" }
+                else if worse { "❌ worse than before" }
+                else if !k.met(v) { "⚠️ not reached yet" }
+                else { "✅" }
+        }
+        if state.starts_with("❌") {
+            failures.push("${k.title}: ${shown(value)} ($state, limit: $limit, before: ${shown(before)})")
+        }
+        out.push("| $kind | ${k.title} | $limit | ${shown(before)} | ${shown(value)} | $state |\n")
+    }
+    Verdict { markdown: out, failures }
+}
+
+fn definitions() -> str {
+    let out = "| ID | KPI | How it is measured |\n|---|---|---|\n"
+    for k in kpis() { out.push("| `${k.id}` | ${k.title} | ${k.how} |\n") }
+    out
+}
+
+/// Raw numbers side by side, for reading a KPI's cause.
+fn details(r: Results) -> str {
+    let out = ""
+    let steps: Vec<(str, str, str)> = []
+    for w in WORKLOADS { steps.push(("run", "run", w.clone())) }
+    for w in CONVERTED { steps.push(("convert", "translate", w.clone())) }
+    steps.push(("whole", "translate + build", "zstd"))
+    for (tool, title) in [("go", "wasm2go -pure"), ("goasm", "wasm2go default")] {
+        out.push("**Compared with $title** (blood / wasm2go / ratio)\n\n| Step | Time, ms | Peak, MB | Million instructions |\n|---|---|---|---|\n")
+        for (group, step, name) in steps {
+            out.push("| $step $name |")
+            for what in ["ms", "peak_mb", "minstr"] {
+                match (r.number("$group.blood.$name.$what"), r.number("$group.$tool.$name.$what")) {
+                    (.Some(a), .Some(b)) => out.push(" ${fixed(a, 1)} / ${fixed(b, 1)} / **${fixed(a / b, 2)}** |")
+                    _ => out.push(" — |")
+                }
+            }
+            out.push("\n")
+        }
+        out.push("\n")
+    }
+    let engines = [("blood", "blood"), ("wavm", "WAVM"), ("wasmer", "Wasmer"), ("wasmtime", "Wasmtime"), ("native", "native")]
+    let titles: Vec<str> = []
+    for (_, title) in engines { titles.push(title.clone()) }
+    let all = std.text.join(titles, " / ")
+    out.push("| Run | Time, ms ($all) | Million instructions ($all) | Peak, MB ($all) |\n|---|---|---|---|\n")
+    for name in WORKLOADS {
+        out.push("| $name |")
+        for what in ["ms", "minstr", "peak_mb"] {
+            let sides: Vec<str> = []
+            for (engine, _) in engines { sides.push(tenths(r.number("run.$engine.$name.$what"))) }
+            out.push(" ${std.text.join(sides, " / ")} |")
+        }
+        out.push("\n")
+    }
+    out.push(converter(r))
+    out
+}
+
+priv fn tenths(value: Option<f64>) -> str { if value is .Some(v) { fixed(v, 1) } else { "—" } }
+
+/// The converter with different numbers of threads.
+fn converter(r: Results) -> str {
+    let out = "\n**The converter**, by number of threads (time, ms / peak, MB / million instructions)\n\n| Module |"
+    for threads in THREADS { out.push(" $threads |") }
+    out.push("\n|---|")
+    for _ in THREADS { out.push("---|") }
+    out.push("\n")
+    for name in TIMED {
+        out.push("| $name |")
+        for threads in THREADS {
+            let value = "self.blood.$name.$threads"
+            out.push(" ${tenths(r.number("$value.ms"))} / ${tenths(r.number("$value.peak_mb"))} / ${tenths(r.number("$value.minstr"))} |")
+        }
+        out.push("\n")
+    }
+    out
+}

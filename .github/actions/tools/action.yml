@@ -1,5 +1,5 @@
 name: Tools
-description: Rust, Go, a linker for Blood, and the pinned downloads of `cargo harness setup`
+description: Go, a linker for Blood, Wasmtime for random tests, and the pinned downloads of `./harness.sh setup`
 
 runs:
   using: composite
@@ -15,9 +15,10 @@ runs:
           .tools/bin
           .tools/samples
           .tools/spec
-          ~/.cargo/registry
-          target
-        key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/blood.txt', 'harness/src/tools.rs', 'Cargo.lock', 'fuzz/Cargo.lock', 'rust-toolchain.toml') }}
+          .tools/runtimes/wasm-tools-*
+          .tools/runtimes/wasmtime-*
+          .tools/runtimes/zstd-*
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/blood.txt', 'harness/runtimes.txt', 'harness/blood/tools.blood') }}
     - name: Linker
       if: runner.os == 'Linux'
       shell: bash
@@ -29,5 +30,5 @@ runs:
     - name: Pinned tools
       shell: bash
       run: |
-        rustup component add clippy rustfmt
-        cargo harness setup
+        ./harness.sh setup
+        ./harness.sh runtimes wasmtime

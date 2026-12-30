@@ -1,0 +1,118 @@
+/// Decides whether a change to wasm2blood is good: tests, KPIs, their history and the charts.
+namespace harness
+
+const USAGE: str = "usage: ./harness.sh COMMAND
+
+  setup                          download the pinned tools and sample modules into .tools
+  runtimes [NAME]                download the other runtimes that `measure` compares with, or one of them
+  blood [--update]               is there a newer release of Blood? Pins it if asked to
+  converter                      build the converter
+  check                          types, lints and all tests but the following two
+  spec [FILE...]                 run the official WebAssembly tests, or only the named files
+  fuzz [--seed N] [--count N]    run random modules and compare with Wasmtime
+       [--again] [--mode MODE]     the modules of the last run; only one way of translating
+  modules [WASM...]              translate all test modules and thousands of damaged ones, or the given files:
+                                   does it refuse what is invalid, and nothing else?
+  measure [--out DIR]            measure the KPIs, judge them, add this commit to the history, draw the charts
+          [--rounds N]
+  record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
+  render --out DIR               draw the charts again from the data in DIR
+  speed [--rounds N]             time the converter with different numbers of threads
+  time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
+  definitions                    print what each KPI means
+
+The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
+"
+
+pub fn main() -> u8 {
+    provide { Machine, std.os.Libc } {
+        try { dispatch(std.os.args())? } catch {
+            Failure { message } => { warn("error: $message"); 1 }
+        }
+    }
+}
+
+/// What the command line says.
+struct Line { words: Vec<str> }
+
+/// The word behind `name`.
+priv fn Line.option(l: Line, name: str) -> Option<str> {
+    for n in 1..l.words.len() { if l.words[n - 1] == name { return .Some(l.words[n].clone()) } }
+    .None
+}
+
+priv fn Line.number(l: Line, name: str, otherwise: u64) -> u64 fails { Failure } {
+    if l.option(name) is .Some(text) { whole(text)? } else { otherwise }
+}
+
+priv fn verdict(failed: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for f in failed { warn("failed: $f") }
+    if failed.is_empty() { 0 } else { 1 }
+}
+
+priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { Failure } {
+    let t = Tools { root: std.sys.Env.var("HARNESS_ROOT") ?? ".", width: std.num.min(std.os.cpu_count(), 8) }
+    let command = if words.is_empty() { "" } else { words[0].clone() }
+    let rest = if words.is_empty() { [] } else { words[1..words.len()].to_vec() }
+    let line = Line { words: rest.clone() }
+    let out = line.option("--out") ?? t.at("target/kpi")
+    t.trim()?
+    match command {
+        "setup" => t.setup()?
+        "runtimes" => t.fetch(true, line.words)?
+        "blood" => t.releases(line.words.contains("--update"))?
+        "converter" => t.build_converter()?
+        "check" => return verdict(t.check()?)
+        "spec" => {
+            t.require()?
+            t.build_converter()?
+            return if t.test_all("spec", t.official_tests(rest)?, "")? { 0 } else { 1 }
+        }
+        "fuzz" => {
+            t.build_converter()?
+            if !line.words.contains("--again") { t.make_random(line.number("--seed", 0)?, line.number("--count", 240)?)? }
+            return if t.test_all("fuzz", read_tests(t.programs("fuzz"), [])?, line.option("--mode") ?? "")? { 0 } else { 1 }
+        }
+        "modules" => {
+            t.require()?
+            t.build_converter()?
+            return verdict(t.try_modules(rest)?)
+        }
+        "measure" => {
+            t.require()?
+            t.build_converter()?
+            let r = t.measure_all(line.number("--rounds", 5)?)?
+            write_results(t.programs("results.tsv"), r)?
+            make_dir(out)?
+            return verdict(t.record(out, r)?)
+        }
+        "record" => {
+            let .Some(file) = line.option("--results") else { fail Failure { message: "record needs --results FILE" } }
+            // Whoever measured has already said what is missed.
+            let _ = t.record(out, read_results(file)?)?
+        }
+        "render" => render(out)?
+        "speed" => {
+            t.build_converter()?
+            t.build_usage()?
+            let r = Results.new()
+            t.time_converter(line.number("--rounds", 5)?, mut r)?
+            say(converter(r))
+        }
+        "time" => {
+            if rest.is_empty() { fail Failure { message: "time needs a program" } }
+            t.build_usage()?
+            let u = t.measure(program(rest[0], rest[1..rest.len()].to_vec()))?
+            say("${u.out}${fixed(u.ms, 2)} ms, ${fixed(u.peak_mb, 2)} MB, ${if u.minstr is .Some(n) { fixed(n, 3) } else { "unknown" }} million instructions")
+        }
+        "definitions" => say(definitions())
+        // Steps of `measure` that run as separate processes.
+        "build-programs" => t.build_programs()?
+        "facts" => t.write_facts()?
+        _ => {
+            say(USAGE)
+            return 2
+        }
+    }
+    0
+}

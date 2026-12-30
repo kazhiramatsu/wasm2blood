@@ -1,4 +1,4 @@
-/// Uses a C++ library through the package that the plugin in `wasmify/` has made; see `wasmify.rs`.
+/// Uses a C++ library through the package that the plugin in `wasmify/` has made; see `wasmify_tests.blood`.
 namespace app
 
 /// A logger whose level is its number.

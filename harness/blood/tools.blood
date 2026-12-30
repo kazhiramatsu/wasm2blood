@@ -1,0 +1,270 @@
+namespace harness
+
+// Pinned outside tools and sample modules, all kept in `.tools` inside the project. Only `setup` and `runtimes` use the
+// network, and every download is checked against its SHA-256.
+
+const WASM2GO: str = "v0.9.1"
+
+/// The WebAssembly specification with its tests, at the tag wg-2.0.
+const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
+
+/// The runtimes that have a program of their own in `programs/`, next to WAVM.
+const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]
+
+pub struct Sample { name: str, url: str, sha: str, inside: str }
+
+/// Sample modules for the converter, from npm.
+priv fn samples() -> Vec<Sample> {
+    [
+        Sample {
+            name: "esbuild", url: "https://registry.npmjs.org/esbuild-wasm/-/esbuild-wasm-0.28.2.tgz"
+            sha: "61594de12ce998652be2aa0ab72dda54bfa49407fb37ee3464468a2aac306baa", inside: "package/esbuild.wasm"
+        }
+        Sample {
+            name: "sqlite", url: "https://registry.npmjs.org/sql.js/-/sql.js-1.17.0.tgz"
+            sha: "0764479cba502816fe07510a9499a941899fe3bd71c51ccf56bb8a7afdc293bc", inside: "package/dist/sql-wasm-debug.wasm"
+        }
+    ]
+}
+
+/// Where everything is, and how many programs to run at once.
+pub struct Tools { root: str, width: u64 }
+
+fn Tools.at(t: Tools, path: str) -> str { "${t.root}/$path" }
+
+/// The converter.
+fn Tools.converter(t: Tools) -> str { t.at("target/converter/wasm2blood") }
+
+fn Tools.fixture(t: Tools, name: str) -> str { t.at("tests/fixtures/$name") }
+
+fn Tools.sample(t: Tools, name: str) -> str { t.at(".tools/samples/$name.wasm") }
+
+/// A module by name, wherever it comes from.
+fn Tools.module(t: Tools, name: str) -> str needs { std.sys.Fs } {
+    let fixture = t.fixture("$name.wasm")
+    if exists(fixture) { fixture } else { t.sample(name) }
+}
+
+fn Tools.official(t: Tools) -> str { t.at(".tools/spec/$SPEC/test/core") }
+
+/// The Blood compiler, with its cache kept out of the user's home directory.
+fn Tools.blood(t: Tools, arguments: Vec<str>) -> Program { program(t.at(".tools/bin/blood"), arguments) }
+
+/// Go, with everything it downloads or caches kept in `.tools`.
+fn Tools.go(t: Tools, arguments: Vec<str>) -> Program { t.with_go(program("go", arguments)) }
+
+fn Tools.wasm2go(t: Tools) -> str { t.at(".tools/bin/wasm2go") }
+
+/// Converts one module into `package/m.go`, and assembly next to it unless `-pure` is among the arguments.
+fn Tools.convert_to_go(t: Tools, arguments: Vec<str>, name: str, wasm: str, package: str) -> Program {
+    t.with_go(program(t.wasm2go(), arguments).with(["-pkg", "$name", "-import", "bench/$name", "-i", "$wasm", "-o", "$package/m.go"]))
+}
+
+priv fn Tools.with_go(t: Tools, move p: Program) -> Program {
+    p.set("GOPATH", t.at(".tools/go")).set("GOCACHE", t.at(".tools/go-cache")).set("GOBIN", t.at(".tools/bin")).set("GOFLAGS", "-modcacherw").set("GOTOOLCHAIN", "local")
+}
+
+/// WAVM's install directory, where there is one.
+fn Tools.wavm(t: Tools) -> Option<str> needs { std.sys.Fs } {
+    let dir = t.at(".tools/wavm")
+    if exists("$dir/bin/wavm") { .Some(dir) } else { .None }
+}
+
+/// A line of `runtimes.txt`.
+pub struct Archive { name: str, version: str, sha: str, url: str }
+
+/// What this machine is called there.
+fn platform() -> str {
+    let os = if std.os.linux() { "linux" } else { "macos" }
+    let cpu = match std.os.host_cpu() { .X86_64 => "x86_64", _ => "aarch64" }
+    "$os-$cpu"
+}
+
+/// The programs that others have built, for this platform.
+priv fn Tools.archives(t: Tools) -> Vec<Archive> needs { std.sys.Fs } fails { Failure } {
+    let all: Vec<Archive> = []
+    for line in read_text(t.at("harness/runtimes.txt"))?.lines() {
+        let words = line.split(" ")
+        if words.len() == 5 && (words[2] == platform() || words[2] == "any") {
+            all.push(Archive { name: words[0].clone(), version: words[1].clone(), sha: words[3].clone(), url: words[4].clone() })
+        }
+    }
+    all
+}
+
+/// Where another runtime or tool is, if it has been fetched.
+fn Tools.runtime(t: Tools, name: str) -> Option<str> needs { std.sys.Fs } fails { Failure } {
+    for a in t.archives()? {
+        let dir = t.at(".tools/runtimes/$name-${a.version}")
+        if a.name == name && exists(dir) { return .Some(dir) }
+    }
+    .None
+}
+
+/// Where one of these is that `setup` fetches.
+fn Tools.fetched(t: Tools, name: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let .Some(dir) = t.runtime(name)? else { fail Failure { message: "$name is missing. Run `./harness.sh setup` first." } }
+    dir
+}
+
+fn Tools.wasm_tools(t: Tools, arguments: Vec<str>) -> Program needs { std.sys.Fs } fails { Failure } {
+    program("${t.fetched("wasm-tools")?}/wasm-tools", arguments)
+}
+
+fn Tools.require(t: Tools) needs { std.sys.Fs } fails { Failure } {
+    for path in [t.wasm2go(), t.sample("esbuild"), t.sample("sqlite"), t.official()] {
+        if !exists(path) { fail Failure { message: "$path is missing. Run `./harness.sh setup` first." } }
+    }
+}
+
+/// Fetches what `runtimes.txt` names: the tools, or the runtimes, or only those in `names`. The runtimes are needed for
+/// measuring, and one of them has 300 MB.
+fn Tools.fetch(t: Tools, runtimes: bool, only: Vec<str>) needs { Machine } fails { Failure } {
+    for a in t.archives()? {
+        if (a.name != "wasm-tools" && a.name != "zstd") != runtimes || !only.is_empty() && !only.contains(a.name) { continue }
+        let dir = t.at(".tools/runtimes/${a.name}-${a.version}")
+        if !exists(dir) {
+            let from = t.unpack(a.url, a.sha)?
+            // The programs link with the shared library. The static ones have a gigabyte.
+            for file in names("$from/lib") { if file.ends_with(".a") { remove("$from/lib/$file")? } }
+            make_dir(t.at(".tools/runtimes"))?
+            rename(from, dir)?
+        }
+        say("${a.name} ${a.version}")
+    }
+}
+
+/// Downloads an archive and unpacks it. It may or may not have a single directory at the top.
+priv fn Tools.unpack(t: Tools, url: str, sha: str) -> str needs { Machine } fails { Failure } {
+    let archive = t.download(url, sha)?
+    let dir = t.at(".tools/unpack")
+    remove(dir)?
+    make_dir(dir)?
+    run(program("tar", ["xf", "$archive", "-C", "$dir"]))?
+    remove(archive)?
+    let inside = names(dir)
+    if inside.len() == 1 && is_dir("$dir/${inside[0]}") { "$dir/${inside[0]}" } else { dir }
+}
+
+fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
+    make_dir(t.at(".tools/samples"))?
+    say(output(t.blood(["--version"]))?.trim())
+    t.fetch(false, [])?
+    for s in samples() {
+        if exists(t.sample(s.name)) { continue }
+        let archive = t.download(s.url, s.sha)?
+        let dir = t.at(".tools/unpack")
+        remove(dir)?
+        make_dir(dir)?
+        run(program("tar", ["xzf", "$archive", "-C", "$dir", s.inside.clone()]))?
+        rename("$dir/${s.inside}", t.sample(s.name))?
+        remove(archive)?
+    }
+    if !exists(t.wasm2go()) {
+        say("building wasm2go $WASM2GO")
+        run(t.go(["install", "github.com/goccy/wasm2go/cmd/wasm2go@$WASM2GO"]))?
+    }
+    if !exists(t.official()) {
+        say("fetching the WebAssembly tests")
+        let dir = t.at(".tools/spec/$SPEC")
+        make_dir(dir)?
+        run(program("git", ["init", "-q"]).in_dir(dir))?
+        // Git checks that the content belongs to this commit.
+        run(program("git", ["fetch", "-q", "--depth", "1", "https://github.com/WebAssembly/spec.git", SPEC]).in_dir(dir))?
+        run(program("git", ["checkout", "-q", "FETCH_HEAD", "--", "test/core"]).in_dir(dir))?
+    }
+    say("ready: ${t.root}/.tools")
+}
+
+priv fn Tools.download(t: Tools, url: str, sha: str) -> str needs { Machine } fails { Failure } {
+    say("downloading $url")
+    let path = t.at(".tools/download")
+    run(program("curl", ["-fsSL", "--retry", "2", "-o", "$path", "$url"]))?
+    let hash = std.crypto.Sha256.new()
+    hash.update(read_bytes(path)?)
+    let actual = std.enc.hex_str(hash.finish())
+    if actual != sha {
+        remove(path)?
+        fail Failure { message: "$url: expected SHA-256 $sha, got $actual" }
+    }
+    path
+}
+
+// ---- which version of Blood this project uses, and whether there is a newer one ----
+
+const RELEASES: str = "https://github.com/anomalyco/blood/releases"
+
+priv fn curl(arguments: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    output(program("curl", ["-fsS", "--retry", "2"]).with(arguments))?
+}
+
+/// Says whether there is a newer release than the pinned one, and pins it if asked to.
+fn Tools.releases(t: Tools, update: bool) needs { Machine } fails { Failure } {
+    let file = t.at("harness/blood.txt")
+    // The version in the first line, then the SHA-256 of the archive for each platform.
+    let pinned = read_text(file)?.lines()
+    let version = pinned[0].clone()
+    // This address leads to the one of the latest release. Unlike GitHub's API, it has no limit that hosts of CI share.
+    let to = curl(["-o", "/dev/null", "-w", "%{redirect_url}", "$RELEASES/latest"])?
+    let latest = if cut(to, "/tag/v") is .Some((_, v)) { v.trim() } else { "" }
+    let odd = latest.is_empty()
+    for i in 0..latest.len() {
+        let c = latest.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c == '.' || c == '-' || c == '+') { odd = true }
+    }
+    if odd { fail Failure { message: "$RELEASES/latest leads to \"$to\"" } }
+    if latest == version {
+        say("Blood $latest is the latest release, and the one in use.")
+        return
+    }
+    // On GitHub Actions, this line becomes a note on the page of the run.
+    let note = if std.sys.Env.var("GITHUB_ACTIONS").is_some() { "::notice title=Blood::" } else { "" }
+    say("${note}Blood $latest is out, and $version is in use. What is new: $RELEASES/tag/v$latest")
+    if update {
+        let sums = curl(["-L", "$RELEASES/download/v$latest/SHA256SUMS.txt"])?.lines()
+        let pin = "$latest\n"
+        for i in 1..pinned.len() {
+            let .Some((_, platform)) = cut(pinned[i], "  ") else { continue }
+            let found = false
+            for line in sums {
+                if cut(line, "  ") is .Some((sha, name)) && name == "blood-$latest-$platform.tar.gz" {
+                    pin.push("$sha  $platform\n")
+                    found = true
+                }
+            }
+            if !found { fail Failure { message: "Blood $latest has no archive for $platform" } }
+        }
+        write_text(file, pin)?
+        say("harness/blood.txt now names it. The next run of `./harness.sh` downloads it.")
+    }
+}
+
+// ---- keeping caches small ----
+
+/// A full build of everything takes about a tenth of this, so a cache this large is mostly outdated files.
+const TARGET_LIMIT: u64 = 2 << 30
+const BLOOD_LIMIT: u64 = 1 << 30
+
+/// Empties each cache that has outgrown its limit. Measurements in `target/kpi` are results, not cache, and stay, as does the
+/// harness itself.
+fn Tools.trim(t: Tools) needs { Machine } fails { Failure } {
+    if size(t.at("target"))? > TARGET_LIMIT {
+        for name in names(t.at("target")) {
+            if name != "kpi" && name != "harness.exe" { drop_cache(t.at("target/$name"))? }
+        }
+    }
+    let cache = t.at(".tools/home/.cache")
+    if size(cache)? > BLOOD_LIMIT { drop_cache(cache)? }
+}
+
+priv fn drop_cache(path: str) needs { Machine } fails { Failure } {
+    warn("cache too large, removing $path")
+    remove(path)?
+}
+
+/// Disk space used below a path, in bytes. Linked files count nothing.
+priv fn size(path: str) -> u64 needs { Machine } fails { Failure } {
+    if !exists(path) { return 0 }
+    let text = output(program("du", ["-sk", "$path"]))?
+    whole(text.split("\t")[0])? * 1024
+}

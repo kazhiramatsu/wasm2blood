@@ -1,0 +1,230 @@
+namespace harness
+
+// Runs everything and collects raw numbers under stable names. What they mean is decided in `kpi.blood`.
+
+const VARIANTS: [str; 6] = ["json.fast", "json_small.fast", "json.own", "json_small.own", "zstd.strict", "json.strict"]
+const HEAPS: [str; 6] = ["random", "random.own", "pinned", "pinned.own", "sizes", "sizes.own"]
+/// Repetitions inside one process. A run with a single one is subtracted when counting instructions.
+const REPEAT: u64 = 4
+
+/// Keeps the best of what a program needed so far, as `NAME.ms` and so on.
+fn Results.take(mut r: Results, name: str, u: Usage) {
+    r.least("$name.ms", u.ms)
+    r.least("$name.peak_mb", u.peak_mb)
+    if u.minstr is .Some(n) { r.least("$name.minstr", n) }
+}
+
+/// Which processor this is, where Linux tells.
+priv fn processor() -> Option<u64> needs { std.sys.Fs } {
+    let info = read_text("/proc/cpuinfo") catch { _ => return .None }
+    for line in info.lines() {
+        if line.starts_with("CPU part") {
+            let digits = cut(line, "0x")?.1
+            return .Some(std.num.parse_u64_radix(digits.trim(), 16) catch { _ => return .None })
+        }
+    }
+    .None
+}
+
+/// Another process of this program.
+priv fn Tools.other(t: Tools, arguments: Vec<str>) -> Program needs { std.sys.Process } fails { Failure } {
+    let this = std.sys.Process.self_path() catch { _ => fail Failure { message: "where is this program?" } }
+    program(this, arguments).in_dir(t.root)
+}
+
+fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails { Failure } {
+    let r = Results.new()
+    if processor() is .Some(part) { r.set("host.cpu", part.to_f64()) }
+    for step in ["build-programs", "facts"] {
+        warn("== $step")
+        run(t.other([step.clone()])?)?
+    }
+    r.read(read_text(t.programs("facts.tsv"))?)?
+    // Failed tests are judged by the KPIs, so only their number matters here. Every commit gets other random modules.
+    let commit = output(program("git", ["rev-parse", "--short=8", "HEAD"]).in_dir(t.root))?
+    let seed = std.num.parse_u64_radix(commit.trim(), 16) catch { _ => fail Failure { message: "git names no commit" } }
+    let steps: Vec<Vec<str>> = [["spec"], ["fuzz", "--seed", "$seed"]]
+    for step in steps {
+        warn("== ${step[0]}")
+        let name = t.programs("${step[0]}.tsv")
+        remove(name)?
+        let _ = watch(t.other(step)?)?
+        r.read(read_text(name)?)?
+    }
+    t.build_go_cache()?
+    t.conversions(rounds, mut r)?
+    t.time_converter(rounds, mut r)?
+    for round in 0..rounds {
+        warn("round ${round + 1} of $rounds")
+        let answers: Map<str, str> = Map.new()
+        for workload in WORKLOADS {
+            for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
+        }
+        for variant in VARIANTS {
+            t.run_workload(Engine { name: "blood", program: t.bench("blood/app/bench") }, variant, mut answers, mut r)?
+        }
+    }
+    t.heaps(mut r)?
+    t.whole_build(mut r)?
+    r
+}
+
+/// What a benchmark program prints: its time, its answer and the pages of linear memory.
+struct Report { ns: f64, answer: str, pages: f64 }
+
+priv fn report(out: str) -> Report fails { Failure } {
+    let words = out.trim().split(" ")
+    if words.len() != 3 { fail Failure { message: "unexpected output \"$out\"" } }
+    Report { ns: number(words[0])?, answer: words[1].clone(), pages: number(words[2])? }
+}
+
+/// Runs a workload and checks that every engine and variant computes the same answer.
+priv fn Tools.run_workload(t: Tools, e: Engine, workload: str, mut answers: Map<str, str>, mut r: Results) needs { Machine } fails { Failure } {
+    let once = t.measure(e.program.clone().with([workload.clone(), "1"]))?
+    let many = t.measure(e.program.clone().with([workload.clone(), "$REPEAT"]))?
+    let result = report(many.out)?
+    let base = workload.split(".")[0].clone()
+    let expected = answers.lookup(base) ?? result.answer.clone()
+    answers.insert(base, expected.clone())
+    // Zero means that nothing was computed.
+    let wrong = expected != result.answer || result.answer == "0"
+    r.add("mismatches", if wrong { 1.0 } else { 0.0 })
+    if wrong { warn("MISMATCH ${e.name} $workload: ${result.answer}, expected $expected") }
+    let key = "run.${e.name}.$workload"
+    r.least("$key.ms", result.ns / 1e6)
+    r.least("$key.peak_mb", many.peak_mb)
+    if many.minstr is .Some(m) && once.minstr is .Some(o) { r.least("$key.minstr", (m - o) / (REPEAT - 1).to_f64()) }
+}
+
+priv fn Tools.heaps(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
+    let bench = t.bench("blood/app/bench")
+    for kind in HEAPS {
+        let result = report(output(bench.clone().with([kind.clone(), "1"]))?)?
+        r.add("mismatches", if result.answer == "0" { 0.0 } else { 1.0 })
+        r.set("heap.$kind.pages", result.pages)
+    }
+    for workload in ["json", "json.own"] {
+        for reps in ["2", "12"] { r.set("heap.$workload.$reps.pages", report(output(bench.clone().with([workload.clone(), reps.clone()]))?)?.pages) }
+    }
+    // Both numbers are high enough to rise above what the process itself needs at its start, which varies.
+    let some = t.measure(bench.clone().with(["instances", "1024"]))?
+    let many = t.measure(bench.clone().with(["instances", "3072"]))?
+    r.set("instance.kb", (many.peak_mb - some.peak_mb) * 1e3 / 2048.0)
+    r.set("instance.us", report(many.out)?.ns / 3072.0 / 1e3)
+}
+
+/// Where the package of a whole build is, and Go's cache for it.
+priv fn Tools.whole(t: Tools, path: str) -> str { t.programs("whole/$path") }
+
+/// Go's standard library ships as source. It is compiled first, so that only the generated code is timed. Without `-pure`,
+/// wasm2go compiles for both architectures on Linux, wherever it runs.
+priv fn Tools.build_go_cache(t: Tools) needs { Machine } fails { Failure } {
+    remove(t.whole(""))?
+    make_dir(t.whole("go-cache"))?
+    run(t.cached(t.go(["build", "std"])))?
+    for arch in ["amd64", "arm64"] { run(t.cached(t.go(["build", "std"])).set("GOOS", "linux").set("GOARCH", arch))? }
+}
+
+/// The same with that cache alone.
+priv fn Tools.cached(t: Tools, p: Program) -> Program {
+    let own = p.clone()
+    own.environment = []
+    for variable in p.environment { if !variable.starts_with("GOCACHE=") { own.environment.push(variable.clone()) } }
+    own.set("GOCACHE", t.whole("go-cache"))
+}
+
+priv fn Tools.conversions(t: Tools, rounds: u64, mut r: Results) needs { Machine } fails { Failure } {
+    let dir = t.programs("converted")
+    make_dir(dir)?
+    for name in ["zstd", "cjson", "sqlite", "esbuild"] {
+        for round in 0..std.num.max(rounds, 3) {
+            r.take("convert.blood.$name", t.measure(program(t.converter(), [t.module(name), "-o", "$dir/$name", "--allow-unsupported"]))?)
+            for mode in go_modes() {
+                // wasm2go v0.9.1 rejects this esbuild, and it is slow enough to need only one run.
+                if name == "esbuild" || round > 0 && (mode.name != "go" || name == "sqlite") { continue }
+                let package = "$dir/${mode.name}/$name"
+                make_dir(package)?
+                r.take("convert.${mode.name}.$name", t.measure(t.cached(t.convert_to_go(mode.options, name, t.module(name), package)))?)
+            }
+        }
+    }
+}
+
+/// What the converter says about its own work.
+fn Tools.write_facts(t: Tools) needs { Machine } fails { Failure } {
+    let r = Results.new()
+    for name in ["zstd", "cjson", "sqlite", "esbuild"] {
+        let (wasm, dir) = (t.module(name), t.programs("converted/$name-facts"))
+        remove(dir)?
+        make_dir(dir)?
+        let done = finish(program(t.converter(), [wasm.clone(), "-o", dir.clone(), "--name", name.clone(), "--allow-unsupported", "--allocations", "-j", "1"]))?
+        if !done.ok { fail Failure { message: done.err } }
+        let .Some((_, rest)) = cut(done.out, ": ") else { fail Failure { message: "the converter says nothing" } }
+        let functions = number(rest.split(" ")[0])?
+        let .Some((_, allocations)) = cut(done.out, "allocations: ") else { fail Failure { message: "the converter counted no allocations" } }
+        let code = 0u64
+        for file in names(dir) { if file.starts_with("code_") { code += read_bytes("$dir/$file")?.len() } }
+        let unsupported = done.err.split("warning: traps when called: ").len() - 1
+        r.set("convert.$name.covered", 100.0 * (1.0 - unsupported.to_f64() / functions))
+        r.set("convert.$name.growth", code.to_f64() / read_bytes(wasm)?.len().to_f64())
+        r.set("convert.$name.allocations", number(allocations)? / functions)
+    }
+    write_results(t.programs("facts.tsv"), r)?
+}
+
+const WHOLE_BLOOD: str = r#"namespace app
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let i: zstd.Instance = zstd.new()
+  let a: i32 = zstd.malloc(mut i, 100i32)
+  std.sys.Stdio.write_out("${zstd.ZSTD_decompress(mut i, a, 50i32, a, 50i32)}\n")?
+}
+"#
+
+const WHOLE_GO: str = r#"package main
+
+import "bench/zstd"
+
+type host struct{}
+
+func (host) Emscripten_notify_memory_growth(*zstd.Module, int32) {}
+
+func main() {
+	m := zstd.New(host{})
+	a := m.Malloc(100)
+	println(m.ZSTDDecompress(a, 50, a, 50))
+}
+"#
+
+/// From the wasm file to a finished program, with empty caches: what a user waits for the first time. Converting alone would
+/// flatter wasm2blood, which leaves optimizing to the Blood compiler.
+priv fn Tools.whole_build(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
+    let (wasm, dir) = (t.module("zstd"), t.whole("blood"))
+    make_dir("$dir/app")?
+    make_dir(t.whole("home"))?
+    write_text("$dir/workspace.blood", "Workspace {\n    members: [\"zstd\", \"app\"]\n}\n")?
+    write_text("$dir/app/package.blood", "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [Dep { name: \"zstd\", source: .Path { path: \"../zstd\" }, caps: [] }]\n}\n")?
+    write_text("$dir/app/main.blood", WHOLE_BLOOD)?
+    t.steps(
+        "blood", program(t.converter(), [wasm.clone(), "-o", "$dir/zstd"])
+        // The compiler itself, not the script that gives it this project's cache.
+        program(t.at(".tools/blood/blood"), ["build", "app.main", "-o", "app"]).in_dir("$dir/app").set("HOME", t.whole("home")), mut r
+    )?
+    for mode in go_modes() {
+        let dir = t.whole(mode.name)
+        make_dir("$dir/zstd")?
+        write_text("$dir/go.mod", "module bench\n\ngo 1.26\n")?
+        write_text("$dir/main.go", WHOLE_GO)?
+        t.steps(
+            mode.name, t.cached(t.convert_to_go(mode.options, "zstd", wasm, "$dir/zstd"))
+            t.cached(t.go(["build", "-o", "app", "."])).in_dir(dir), mut r
+        )?
+    }
+}
+
+/// The time of both together, and the larger peak.
+priv fn Tools.steps(t: Tools, engine: str, convert: Program, build: Program, mut r: Results) needs { Machine } fails { Failure } {
+    let (first, second) = (t.measure(convert)?, t.measure(build)?)
+    r.set("whole.$engine.zstd.ms", first.ms + second.ms)
+    r.set("whole.$engine.zstd.peak_mb", std.f64.max(first.peak_mb, second.peak_mb))
+}

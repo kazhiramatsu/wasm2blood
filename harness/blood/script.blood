@@ -1,0 +1,97 @@
+namespace harness
+
+// Test files in the form that `wasm-tools json-from-wast` gives them. The modules are in files of their own next to them.
+
+@derive(std.Json)
+pub struct Constant {
+    @std.Json(rename: "type")
+    kind: str
+    /// A number as text, or a list of them for a vector.
+    value: Option<std.json.Value>
+    lane_type: Option<str>
+}
+
+@derive(std.Json)
+pub struct Action {
+    @std.Json(rename: "type")
+    kind: str
+    module: Option<str>
+    field: str = ""
+    args: Vec<Constant> = []
+}
+
+@derive(std.Json)
+pub struct Step {
+    @std.Json(rename: "type")
+    kind: str
+    line: u64
+    name: Option<str>
+    @std.Json(rename: "as")
+    known_as: Option<str>
+    filename: Option<str>
+    module_type: Option<str>
+    text: str = ""
+    action: Option<Action>
+    expected: Vec<Constant> = []
+}
+
+@derive(std.Json)
+pub struct Script { commands: Vec<Step> }
+
+/// A test file by name, with its modules in `dir`.
+pub struct Test { name: str, dir: str, steps: Vec<Step> }
+
+/// Reads all test files in `dir`, or those named in `only`.
+fn read_tests(dir: str, only: Vec<str>) -> Vec<Test> needs { std.sys.Fs } fails { Failure } {
+    let tests: Vec<Test> = []
+    for file in names(dir) {
+        if !file.ends_with(".json") { continue }
+        let name = file[0..file.len() - 5].clone()
+        if !only.is_empty() && !only.contains(name) { continue }
+        let text = read_text("$dir/$file")?
+        let script = std.json.decode<Script>(text) catch {
+            e => fail Failure { message: "$dir/$file: expected ${e.expected}, found ${e.found}" }
+        }
+        tests.push(Test { name, dir: dir.clone(), steps: script.commands.clone() })
+    }
+    tests
+}
+
+/// The module of a step, unless it is in text form or there is none.
+fn Test.binary(t: Test, step: Step) -> Option<str> {
+    let .Some(file) = step.filename else { return .None }
+    if step.module_type == .Some("text") { .None } else { .Some("${t.dir}/$file") }
+}
+
+/// Makes these files from the official tests, and says which of the modules that are meant to be invalid are valid by now.
+fn Tools.official_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
+    let (from, to) = (t.official(), t.programs("official"))
+    remove(to)?
+    make_dir(to)?
+    let commands: Vec<Program> = []
+    for file in names(from) {
+        if !file.ends_with(".wast") { continue }
+        let name = file[0..file.len() - 5].clone()
+        if !only.is_empty() && !only.contains(name) { continue }
+        commands.push(t.wasm_tools([
+            "json-from-wast", "--allow-confusing-unicode", "true", "$from/$file", "-o", "$to/$name.json", "--wasm-dir", "$to"
+        ])?)
+    }
+    for done in t.batch(commands, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
+    read_tests(to, only)?
+}
+
+/// Runs many programs at once, as many as there are cores. Each may take `limit` nanoseconds, or any time if that is 0.
+fn Tools.batch(t: Tools, programs: Vec<Program>, limit: u64) -> Vec<Finished> needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let commands: Vec<std.sys.Command> = []
+    for p in programs {
+        let c = p.command()
+        c.timeout_ns = limit
+        commands.push(move c)
+    }
+    let all: Vec<Finished> = []
+    for done in (std.sys.run_batch(commands, t.width) catch { e => fail Failure { message: "${e.path}: ${e.kind}" } }) {
+        all.push(finished(done))
+    }
+    all
+}

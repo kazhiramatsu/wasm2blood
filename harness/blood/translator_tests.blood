@@ -1,0 +1,323 @@
+namespace harness
+
+// Checks on the converter's output that do not need to build it.
+
+test "output does not depend on threads" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = t.lend("zstd", t.scratch("threads")?)?
+        let one = t.translate(wasm, ["-j", "1"])?
+        assert one.ok && one.files.len() > 3
+        for threads in ["2", "7"] {
+            let more = t.translate(wasm, ["-j", threads.clone()])?
+            assert more.files.len() == one.files.len()
+            for name in one.files.keys_view() { assert more.file(name) == one.file(name) }
+        }
+    }
+}
+
+test "source stays below ten times the module" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("source")?
+        for name in ["zstd", "cjson", "hash_blake3", "hash_sha256"] {
+            let wasm = t.lend(name, dir)?
+            let made = t.translate(wasm, [])?
+            let code = 0u64
+            for file in made.files.keys_view() { if file.starts_with("code_") { code += made.file(file).len() } }
+            assert code > 0 && code < read_bytes(wasm)?.len() * 10
+        }
+    }
+}
+
+test "damaged modules are errors" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("damaged")?
+        let wasm = read_bytes(t.fixture("cjson.wasm"))?
+        let (paths, runs): (Vec<str>, Vec<Program>) = ([], [])
+        let at = 9u64
+        while at < wasm.len() {
+            // Cut off, which is always an error, or with a byte changed, which many modules survive.
+            let part = wasm.view_of()[0..at].to_vec()
+            let changed = wasm.clone()
+            changed[at] = changed[at] ^ 0x55
+            for (kind, bytes) in [("cut", part), ("changed", changed)] {
+                let path = "$dir/$kind-$at.wasm"
+                write_bytes(path, bytes)?
+                runs.push(program(t.converter(), [path.clone(), "-o", "$dir/out-${runs.len()}", "--name", "x"]))
+                paths.push(path)
+            }
+            at += 211
+        }
+        let done = t.batch(runs, 0)?
+        for n in 0..done.len() {
+            assert done[n].code == .Some(1) || n % 2 == 1 && done[n].code == .Some(0)
+        }
+    }
+}
+
+test "shared globals are refused" {
+    provide { Machine } {
+        let t = tools()
+        let path = t.assemble("${t.scratch("shared")?}/m", "(module (global i32 (i32.const 5)))")?
+        assert t.translate(path, [])?.ok
+        let wasm = read_bytes(path)?
+        for at in 0..wasm.len() - 2 {
+            if wasm[at] == 0x7f && wasm[at + 1] == 0 && wasm[at + 2] == 0x41 { wasm[at + 1] = 2 }
+        }
+        write_bytes(path, wasm)?
+        let made = t.translate(path, [])?
+        assert !made.ok && made.err.contains("shared globals are not supported")
+    }
+}
+
+test "forward jumps become ifs" {
+    provide { Machine } {
+        let code = tools().code("forward", r#"(module (func (export "f") (param i32) (result i32)
+            (block $out (br_if $out (local.get 0)) (local.set 0 (i32.const 7)))
+            (local.get 0)))"#, [])?
+        assert code.contains("if v0 == 0 {") && !code.contains("while") && !code.contains("br")
+    }
+}
+
+test "jumps across loops use the flag" {
+    provide { Machine } {
+        let code = tools().code("across", r#"(module (func (export "f") (param i32)
+            (block $out (loop $again
+                (br_if $out (i32.eqz (local.get 0)))
+                (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+                (br $again)))))"#, [])?
+        assert code.contains("let br: i32 = 0i32") && code.contains("continue")
+    }
+}
+
+test "a loop may begin with another" {
+    provide { Machine } {
+        let code = tools().code("loops", r#"(module (func (export "f") (param i32)
+            (loop $outer
+                (loop $inner (br_if $inner (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+                (local.set 0 (i32.add (local.get 0) (i32.const 5)))
+                (br_if $outer (i32.and (local.get 0) (i32.const 2))))))"#, ["--restructure"])?
+        assert count(code, "while true") == 2
+    }
+}
+
+/// A function that branches on `index` with `cases` cases and a default.
+priv fn table(t: Tools, index: str, cases: u64) -> str needs { Machine } fails { Failure } {
+    let arms = ""
+    for case in 0..cases { arms.push(" ${case % 2}") }
+    t.code("table", "(module (memory 1) (func (export \"f\") (param i32) (result i32) (local i32)
+        (block (block (block $index (br_table$arms 2))
+            (return (i32.const 10))) (return (i32.const 11))) (i32.const 12)))", [])?
+}
+
+test "tables on bytes have no default" {
+    provide { Machine } {
+        let t = tools()
+        let byte = "(i32.load8_u (local.get 0))"
+        for index in [byte.clone(), "(i32.and (local.get 0) (i32.const 255))", "(local.set 1 $byte) (local.get 1)"] {
+            let code = table(t, index, 100)?
+            assert code.contains(".to_u8() {") && code.contains("| 255u8 =>") && !code.contains("_ =>")
+        }
+        // The values of the byte, not of the index.
+        let code = table(t, "(i32.sub $byte (i32.const 3))", 100)?
+        assert code.contains(" 3u8 | 5u8 ") && code.contains(" 0u8 | 1u8 | 2u8 | 103u8 ")
+        assert table(t, "(local.get 0)", 100)?.contains("_ =>")
+        assert table(t, byte, 10)?.contains("_ =>")
+        assert table(t, "(local.set 1 (i32.load (local.get 0))) (local.get 1)", 100)?.contains("_ =>")
+        assert table(t, "(i32.and (local.get 0) (i32.const 511))", 100)?.contains("_ =>")
+    }
+}
+
+test "pending reads are saved before writes" {
+    provide { Machine } {
+        let code = tools().code("pending", r#"(module (memory 1) (func (export "f") (param i32) (result i32)
+            (i32.load (local.get 0))
+            (i32.store (local.get 0) (i32.const 5))
+            (local.get 0)
+            (local.set 0 (i32.const 9))
+            (i32.add)))"#, [])?
+        let last = 0u64
+        for line in ["s0i32 = ld32(m, v0, 0)", "st32(mut m, v0, 0, 5i32)", "s1i32 = v0", "v0 = 9i32", "(s0i32 + s1i32)"] {
+            let at = code.find(line)?
+            assert at > last
+            last = at
+        }
+    }
+}
+
+test "unsupported functions are named" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = t.assemble("${t.scratch("unsupported")?}/m", r#"(module
+            (func (export "bad") (result v128) (v128.const i32x4 0 0 0 0)) (func (export "good")))"#)?
+        let refused = t.translate(wasm, [])?
+        assert !refused.ok && refused.err.contains("1 function(s)") && refused.err.contains("bad")
+        assert count(t.translate(wasm, ["--allow-unsupported"])?.err, "traps when called: function #") == 1
+    }
+}
+
+test "different imports never share a host function" {
+    provide { Machine } {
+        let t = tools()
+        let made = t.translate(t.assemble("${t.scratch("imports")?}/m", r#"(module
+            (import "a_b" "c" (func $x)) (import "a" "b_c" (func $y)) (import "a_b" "c" (func $z)) (import "a_b" "c" (func $w (param i32)))
+            (func (export "f") (call $x) (call $y) (call $z) (call $w (i32.const 1))))"#)?, [])?
+        // $x and $z are the same import; $y differs in its name and $w in its type.
+        assert count(made.file("imports.blood"), "priv fn import_") == 3
+        let calls: Vec<str> = []
+        for line in made.file("lib.blood").lines() {
+            if cut(line, "{ import_") is .Some((_, rest)) { calls.push(rest.split("(")[0].clone()) }
+        }
+        assert calls == ["a_b_c", "a_b_c_1", "a_b_c", "a_b_c_3"]
+    }
+}
+
+test "only what comes to WASI needs the service" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("services")?
+        let made = t.translate(t.assemble("$dir/m", r#"(module
+            (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+            (import "wasi_snapshot_preview1" "path_open" (func $open (param i32) (result i32)))
+            (import "wasi_snapshot_preview1" "random_get" (func $other_type (param i64) (result i32)))
+            (type $f (func (result i32))) (type $g (func (param i32) (result i32))) (type $h (func (param i64) (result i32)))
+            (memory 1) (table 3 funcref) (elem (i32.const 0) $print $id $long)
+            (func $print (type $f) (call $write (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 0)))
+            (func $id (type $g) (local.get 0))
+            (func $long (type $h) (i32.const 1))
+            (func (export "direct") (result i32) (call $print))
+            (func (export "through_the_table") (result i32) (call_indirect (type $f) (i32.const 0)))
+            (func (export "other_types") (result i32) (i32.add (call_indirect (type $g) (i32.const 1) (i32.const 1)) (call_indirect (type $h) (i64.const 1) (i32.const 2))))
+            (func (export "no_files") (result i32) (i32.add (call $open (i32.const 1)) (call $close (i32.const 1))))
+            (func (export "own") (result i32) (call $other_type (i64.const 1)))
+            (func (export "_initialize") (drop (call $print))))"#)?, [])?
+        assert exported(made.file("lib.blood"), " needs { Wasi } {") == ["new", "direct", "through_the_table"]
+        // What WASI does not have like that is left to the host.
+        assert made.out.contains("imports: 1 to provide") && count(made.file("imports.blood"), "priv fn ") == 1
+        assert made.file("wasi.blood").contains("import_wasi_snapshot_preview1_path_open(mut m: [u8], mut g: G, p0: i32) -> i32 { 8i32 }")
+        // Nor is there anything about WASI without such imports.
+        assert !t.translate(t.lend("zstd", dir)?, [])?.files.contains("wasi.blood")
+    }
+}
+
+test "callbacks need their service and the allocator" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callback-services")?
+        let wat = read_text(t.fixture("callbacks.wat"))?
+        let made = t.translate(t.assemble("$dir/plain", wat)?, [])?
+        assert exported(made.file("lib.blood"), " needs { Callbacks } {").len() == 2
+        assert exported(made.file("lib.blood"), " needs ").len() == 2
+        assert !made.out.contains("imports:") && !made.files.contains("imports.blood")
+        // An allocator that says something by WASI makes every callback need that as well.
+        let speaking = wat
+            .replace("(memory (export", "(import \"wasi_snapshot_preview1\" \"fd_write\" (func $$write (param i32 i32 i32 i32) (result i32)))\n(memory (export")
+            .replace("(return (i32.const 0))", "(return (call $$write (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0)))")
+        let library = t.translate(t.assemble("$dir/speaking", speaking)?, [])?.file("lib.blood")
+        assert exported(library, " needs { Callbacks, Wasi } {").len() == 2
+        assert exported(library, " needs { Wasi } {").len() == 1
+        // Without a function that gives memory, it is an import like any other.
+        let other = t.translate(t.assemble("$dir/other", wat.replace("wasm_alloc", "other"))?, [])?
+        assert other.out.contains("imports: 1 to provide") && !other.files.contains("callbacks.blood")
+    }
+}
+
+// ---- malloc ----
+
+/// `$inner` stands for the state an allocator keeps; `extra` is the rest of the program.
+priv fn allocator(t: Tools, name: str, extra: str) -> str needs { Machine } fails { Failure } {
+    let text = r#"(module (memory 1)
+        (func $inner (result i32) (i32.load (i32.const 16)))
+        (func $malloc (param i32) (result i32) (call $inner))
+        (func $free (param i32) (drop (call $inner)))
+        (func (export "work") (result i32) (call $malloc (i32.const 8)))
+        (func (export "release") (param i32) (call $free (local.get 0)))
+        EXTRA)"#
+    t.assemble("${t.scratch(name)?}/m", text.replace("EXTRA", extra))?
+}
+
+const REPLACED: str = "malloc: replaced with the reclaiming arena"
+
+test "malloc is replaced when nothing else uses it" {
+    provide { Machine } {
+        let t = tools()
+        let made = t.translate(allocator(t, "malloc", "")?, [])?
+        // The original allocator is dropped.
+        assert made.out.contains(REPLACED) && made.out.contains(" 1 unused functions dropped")
+        assert made.file("code_0.blood").contains("heap_malloc(") && made.file("code_0.blood").contains("heap_free(")
+    }
+}
+
+test "a shared allocator is left alone" {
+    provide { Machine } {
+        let t = tools()
+        // For example aligned_alloc, which hands out blocks that the new free would not understand.
+        let wasm = allocator(t, "aligned", r#"(func $aligned_alloc (export "aligned_alloc") (param i32 i32) (result i32) (call $inner))"#)?
+        let made = t.translate(wasm, [])?
+        assert made.ok && made.out.contains("malloc: unchanged (") && made.out.contains("inner")
+        let refused = t.translate(wasm, ["--fast"])?
+        assert !refused.ok && refused.err.contains("--fast") && refused.err.contains("inner")
+    }
+}
+
+test "a module without names keeps its allocator" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = t.lend("zstd", t.scratch("nameless")?)?
+        assert t.translate(wasm, [])?.out.contains("malloc: unchanged (")
+        assert !t.translate(wasm, ["--fast"])?.ok
+    }
+}
+
+test "given functions are checked" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = allocator(t, "given", "")?
+        assert t.translate(wasm, ["--malloc-fns", "malloc=1,free=2"])?.out.contains(REPLACED)
+        for wrong in ["malloc=2,free=1", "malloc=1", "malloc=1,free=99", "malloc", "alloc=1"] {
+            assert !t.translate(wasm, ["--malloc-fns", wrong.clone()])?.ok
+        }
+    }
+}
+
+test "a sign does not become part of a number" {
+    provide { Machine } {
+        let code = tools().code("sign", r#"(module (func (export "f") (result f64) (f64.neg (f64.convert_i64_u (i64.const 5)))))"#, [])?
+        assert code.contains("(-(5i64.to_u64().to_f64()))")
+    }
+}
+
+// Blood does not inline small functions into other units if they call each other in a circle, not even wrappers.
+test "circles of small functions are broken" {
+    provide { Machine } {
+        let t = tools()
+        let direct = t.code("circle", r#"(module
+          (func $a (export "a") (param i32) (if (local.get 0) (then (call $b (local.get 0)))))
+          (func $b (param i32) (call $a (i32.sub (local.get 0) (i32.const 1)))))"#, [])?
+        assert count(direct, "@inline(never)") == 1
+        // `$c` may call itself through the table. `$d` is only called.
+        let library = t.translate(t.assemble("${t.scratch("table-circle")?}/m", r#"(module
+          (type $one (func (param i32)))
+          (type $two (func (param i32 i32)))
+          (table 2 2 funcref)
+          (elem (i32.const 0) $c $d)
+          (func $c (export "c") (type $one)
+            (if (local.get 0) (then (call_indirect (type $one) (i32.const 1) (i32.const 0))))
+            (call_indirect (type $two) (local.get 0) (local.get 0) (i32.const 1)))
+          (func $d (type $two)))"#)?, [])?.file("lib.blood")
+        assert library.contains("@inline(never) priv fn xci0(") && library.contains("\npriv fn xci1(")
+    }
+}
+
+// The run that applies them takes long, so it does not start for every change of what they patch.
+test "known mistakes can still be made" {
+    provide { Machine } {
+        let t = tools()
+        let patches = names(t.at("tests/mutants"))
+        assert patches.len() > 20
+        for patch in patches { run(program("git", ["apply", "--check", "tests/mutants/$patch"]).in_dir(t.root))? }
+    }
+}

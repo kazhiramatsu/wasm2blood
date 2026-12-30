@@ -1,0 +1,12 @@
+--- a/converter/structure.blood
++++ b/converter/structure.blood
+@@ -606,8 +606,7 @@ priv fn Lower.write_branch(mut w: Lower, cond: NodeId, from: u32, yes: u32, no:
+         return
+     }
+     if b is .Jump(label) {
+-        let opposite = negate(mut w.ir, cond)
+-        w.write_jump_if(opposite, label, from, yes, follow)
++        w.write_jump_if(cond, label, from, yes, follow)
+         return
+     }
+     w.write_if(cond, from, yes, no, follow)

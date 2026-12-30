@@ -2,7 +2,7 @@
 
 wasm2blood translates a WebAssembly module into a [Blood](https://blood-lang.org) source package. Compile a C, C++ or Rust library to Wasm, translate it, and call it from Blood like any other package, without FFI. Generated packages declare `caps: []`: they have no access to files, the network or the clock.
 
-The idea comes from [wasm2go](https://github.com/goccy/wasm2go), which does the same for Go.
+The idea comes from [wasm2go](https://github.com/goccy/wasm2go), which does the same for Go. A sister project, [blood-linux](https://github.com/kazhiramatsu/blood-linux), uses wasm2blood to run a Linux kernel inside an ordinary process.
 
 > wasm2blood is a work in progress. See [What works](#what-works) for what it covers so far.
 
@@ -133,7 +133,7 @@ wasm2blood is on par or faster in all eight workloads. "On par" means within 3% 
 - Wasmer 7.6.0 uses LLVM, its best compiler, and Wasmtime 52.0.1 its default settings.
 - A call from the host into the module takes about 0.11 µs with Wasmer's C API and 0.02 µs with the other two. That is part of the time of every workload, but only matters for `json_small`, where it makes up about 7% of Wasmer's time.
 
-The black marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official library as built by Rust's `zstd` crate. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
+The black marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official source of the library, version 1.6.0. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
 
 ### Translating and building
 
@@ -188,7 +188,7 @@ Without SIMD, the [official tests](https://github.com/WebAssembly/spec/tree/wg-2
 - test the text format, while wasm2blood only reads binaries, or
 - expect a stack overflow where Blood needs no stack (see below).
 
-CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so. In addition, it compares random modules with [wasmtime](https://wasmtime.dev).
+CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
 
 ### Known limits
 
@@ -217,34 +217,36 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice, in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
-### The reference in Rust
+### How it is tested
 
-`src/` contains the first version of the converter, written in Rust with the `wasmparser` library. It now serves as a reference: both versions have to write exactly the same files. CI checks this with the official tests, random modules, real libraries, and 4,000 modules with a few bytes changed. Two differences are known, and neither leads to wrong code:
+The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
-- The version in Blood stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.
-- The version in Rust rejects functions larger than 7.6 MB, and crashes on blocks that are nested about a million levels deep.
+- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
+- **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
-[KPI.md](../kpi/KPI.md) compares the speed and memory use of the two.
+There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.
 
 ## Development
 
 The rule for every change: for both running and translating, wasm2blood **must be faster than both modes of wasm2go and need less peak memory**, even in the worst workload. CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. GitHub's hosts differ in speed, so run times are compared with the latest commit measured on the same processor. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
 
+`harness.sh` downloads the pinned Blood compiler, builds the harness with it, and runs it. For the tests, you also need Go, clang and Git.
+
 ```sh
-cargo harness setup         # download the pinned tools and sample modules into .tools
-cargo harness blood         # is there a newer release of Blood? --update pins it
-cargo harness check         # formatting, lints and all tests
-cargo harness spec          # official WebAssembly tests (takes a few minutes)
-cargo harness fuzz          # random modules, compared with wasmtime
-cargo harness compare       # converter in Blood against converter in Rust
-cargo harness converter     # build the converter in Blood into target/converter
-cargo harness converters    # time, memory and instructions of both converters
-cargo harness measure       # measure and judge the KPIs, draw the charts
-cargo harness definitions   # explain how each KPI is measured
+./harness.sh setup          # download the pinned tools and sample modules into .tools
+./harness.sh check          # types, lints and most tests
+./harness.sh spec           # official WebAssembly tests (takes a few minutes)
+./harness.sh fuzz           # random modules, compared with Wasmtime
+./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
+./harness.sh converter      # build the converter into target/converter
+./harness.sh speed          # time the converter with different numbers of threads
+./harness.sh measure        # measure and judge the KPIs, draw the charts
+./harness.sh definitions    # explain how each KPI is measured
+./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```
 
-`check`, `spec`, `fuzz`, `compare` and `measure` are heavy; GitHub Actions runs them on every push. For a quick local test, `cargo test` only needs Blood 0.0.27, either in `PATH` or named by the environment variable `BLOOD`.
+`check`, `spec`, `fuzz`, `modules` and `measure` are heavy; GitHub Actions runs them on every push. For a quick local test, run a few tests by name: `cd harness && ../.tools/bin/blood test -k NAME`.
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
-`cargo harness` keeps its caches small: it clears `target` when it exceeds 2 GB, and Blood's cache when it exceeds 1 GB.
+The harness keeps its caches small: it clears `target` when it exceeds 2 GB, and Blood's cache when it exceeds 1 GB.

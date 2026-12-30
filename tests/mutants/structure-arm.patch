@@ -1,0 +1,11 @@
+--- a/converter/structure.blood
++++ b/converter/structure.blood
+@@ -646,7 +646,7 @@ priv fn Lower.write_arm(mut w: Lower, block: u32, item: u32, arm: u32, first: u3
+             w.structure.arms.push(id)
+             continue
+         }
+-        let to = w.structure.place[w.structure.targets[targets + arm]]
++        let to = w.structure.place[w.structure.targets[targets + if arm > 0 { arm - 1 } else { 0 }]]
+         w.structure.writes.push(.Arm { block, item: i + 1, arm: arm + 1, first, start, leaves: all_leave, follow })
+         w.structure.writes.push(.Go { from: block, to, follow })
+         return

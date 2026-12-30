@@ -1,0 +1,62 @@
+namespace harness
+
+fn write_results(path: str, r: Results) needs { std.sys.Fs } fails { Failure } { write_text(path, r.lines())? }
+
+fn read_results(path: str) -> Results needs { std.sys.Fs } fails { Failure } {
+    let r = Results.new()
+    r.read(read_text(path)?)?
+    r
+}
+
+/// Adds the results of the current commit to the history in `dir` and draws the charts. Returns the limits missed.
+fn Tools.record(t: Tools, dir: str, r: Results) -> Vec<str> needs { Machine } fails { Failure } {
+    let log = output(program("git", ["log", "--reverse", "--format=%h %cd", "--date=short"]).in_dir(t.root)) ?? ""
+    let commits: Vec<str> = []
+    let (commit, date) = ("working-tree", "")
+    for line in log.lines() {
+        if cut(line, " ") is .Some((hash, day)) {
+            commits.push(hash.clone())
+            commit = hash
+            date = day
+        }
+    }
+    // Measuring a commit again replaces its row. Runs may finish in any order; unknown commits are newer ones.
+    let path = "$dir/history.tsv"
+    let old = read_history(path)?
+    let rows: Vec<Row> = []
+    for c in commits {
+        for row in old { if row.commit == c && c != commit { rows.push(row.clone()) } }
+    }
+    let at = rows.len()
+    rows.push(Row.new(commit, date, r))
+    for row in old { if !commits.contains(row.commit) && row.commit != commit { rows.push(row.clone()) } }
+
+    let verdict = judge(r, rows.view_of()[0..at], rows[at].number("host"))
+    write_history(path, rows)?
+    let report = "# KPIs ($commit)\n\n${verdict.markdown}\n## Details\n\n${details(r)}\n## How it is measured\n\n${definitions()}"
+    // The program of an older commit may not know all that is in the results of the latest one, so it leaves them alone.
+    if at + 1 == rows.len() {
+        write_results("$dir/results.tsv", r)?
+        write_text("$dir/KPI.md", report)?
+        render(dir)?
+    } else {
+        draw_progress(dir, rows)?
+    }
+    say(report)
+    verdict.failures.clone()
+}
+
+priv fn draw_progress(dir: str, rows: Vec<Row>) needs { std.sys.Fs } fails { Failure } {
+    for theme in themes() { write_text("$dir/progress-${theme.name}.svg", progress(theme, rows))? }
+}
+
+/// Draws all charts from the data in `dir`.
+fn render(dir: str) needs { std.sys.Fs } fails { Failure } {
+    draw_progress(dir, read_history("$dir/history.tsv")?)?
+    let r = read_results("$dir/results.tsv")?
+    for theme in themes() {
+        if comparison(theme, r, "go") is .Some(chart) { write_text("$dir/comparison-${theme.name}.svg", chart)? }
+        if comparison(theme, r, "goasm") is .Some(chart) { write_text("$dir/goasm-${theme.name}.svg", chart)? }
+        if runtimes(theme, r) is .Some(chart) { write_text("$dir/runtimes-${theme.name}.svg", chart)? }
+    }
+}

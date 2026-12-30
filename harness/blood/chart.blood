@@ -1,0 +1,212 @@
+namespace harness
+
+// The README's charts as SVG, one file for light and one for dark backgrounds.
+
+pub struct Theme { name: str, surface: str, ink: str, quiet: str, grid: str, series: [str; 3] }
+
+fn themes() -> Vec<Theme> {
+    [
+        Theme { name: "light", surface: "#ffffff", ink: "#191919", quiet: "#666666", grid: "#e4e4e4", series: ["#257de0", "#f47230", "#00b894"] }
+        Theme { name: "dark", surface: "#191919", ink: "#efefef", quiet: "#9c9c9c", grid: "#333333", series: ["#338ced", "#e76624", "#00a888"] }
+    ]
+}
+
+const WIDTH: f64 = 780.0
+
+/// A circle, a square and a triangle, of about the same area.
+const SHAPES: [str; 3] = ["M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z", "M-4.5 -4.5h9v9h-9z", "M0 -6l6 10.4h-12z"]
+
+const REFERENCE: str = r#"stroke-width="1.5" stroke-dasharray="6 4""#
+const THIN: str = r#"stroke-width="1""#
+const THICK: str = r#"stroke-width="2.5""#
+
+struct Svg { out: str }
+
+priv fn tenth(x: f64) -> str { fixed(x, 1) }
+
+fn Svg.new(t: Theme, height: f64, title: str, subtitle: str) -> Svg {
+    let (w, h) = (fixed(WIDTH, 0), fixed(height, 0))
+    let svg = Svg { out: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\" role=\"img\" aria-label=\"$title\" font-family=\"system-ui, sans-serif\">\n<rect width=\"100%\" height=\"100%\" fill=\"${t.surface}\"/>\n" }
+    svg.text(16.0, 26.0, 15, t.ink, "start", title)
+    svg.text(16.0, 45.0, 12, t.quiet, "start", subtitle)
+    svg
+}
+
+fn Svg.text(mut s: Svg, x: f64, y: f64, size: u32, color: str, anchor: str, text: str) {
+    let weight = if size > 14 { " font-weight=\"600\"" } else { "" }
+    s.out.push("<text x=\"${tenth(x)}\" y=\"${tenth(y)}\" font-size=\"$size\" fill=\"$color\" text-anchor=\"$anchor\"$weight>$text</text>\n")
+}
+
+fn Svg.line(mut s: Svg, x1: f64, y1: f64, x2: f64, y2: f64, color: str, style: str) {
+    s.out.push("<line x1=\"${tenth(x1)}\" y1=\"${tenth(y1)}\" x2=\"${tenth(x2)}\" y2=\"${tenth(y2)}\" stroke=\"$color\" $style/>\n")
+}
+
+/// A point of a series. The shape tells it apart where the color does not.
+fn Svg.mark(mut s: Svg, x: f64, y: f64, shape: str, color: str, surface: str, title: str) {
+    s.out.push("<path transform=\"translate(${tenth(x)} ${tenth(y)})\" d=\"$shape\" fill=\"$color\" stroke=\"$surface\" stroke-width=\"2\" paint-order=\"stroke\"><title>$title</title></path>\n")
+}
+
+fn Svg.finish(move s: Svg) -> str {
+    s.out.push("</svg>\n")
+    s.out
+}
+
+/// Every workload in the latest commit, relative to a mode of wasm2go.
+fn comparison(t: Theme, r: Results, base: str) -> Option<str> {
+    let panels: Vec<(str, str)> = []
+    for (title, what) in [("Run time", "ms"), ("Peak memory", "peak_mb"), ("Instructions", "minstr")] {
+        if r.ratio("run", "blood", base, WORKLOADS[0], what).is_some() { panels.push((title.clone(), what.clone())) }
+    }
+    if panels.is_empty() { return .None }
+    let (name, output) = if base == "go" { ("wasm2go -pure", "Go source") } else { ("wasm2go default", "assembly") }
+    let subtitle = "The mode that writes $output. Same Wasm, same input. Left of the dashed line, wasm2blood wins."
+    let (top, row, left) = (84.0f64, 26.0f64, 96.0f64)
+    let end = top + row * WORKLOADS.len().to_f64()
+    let svg = Svg.new(t, end + 20.0, "Compared with $name ($name = 1.00, shorter is better)", subtitle)
+    let width = (WIDTH - left - 16.0) / panels.len().to_f64()
+    let most = 1.0f64
+    for (_, what) in panels {
+        for w in WORKLOADS { most = std.f64.max(most, r.ratio("run", "blood", base, w, what) ?? 0.0) }
+    }
+    for i in 0..WORKLOADS.len() { svg.text(left - 10.0, top + row * i.to_f64() + 15.0, 12, t.ink, "end", WORKLOADS[i]) }
+    for p in 0..panels.len() {
+        let (title, what) = panels[p]
+        let x = left + width * p.to_f64()
+        let scale = (width - 72.0) / most
+        svg.text(x, top - 14.0, 12, t.quiet, "start", title)
+        svg.line(x, top, x, end, t.grid, THIN)
+        svg.line(x + scale, top - 6.0, x + scale, end, t.quiet, REFERENCE)
+        for i in 0..WORKLOADS.len() {
+            let .Some(blood) = r.ratio("run", "blood", base, WORKLOADS[i], what) else { continue }
+            let (y, w) = (top + row * i.to_f64() + 3.0, std.f64.max(blood * scale, 4.0))
+            svg.out.push("<path d=\"M${tenth(x)} ${tenth(y)}h${tenth(w - 4.0)}a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h${tenth(4.0 - w)}z\" fill=\"${t.series[0]}\"><title>${WORKLOADS[i]} $title: ${fixed(blood, 2)}</title></path>\n")
+            svg.text(x + width - 24.0, y + 12.0, 12, t.ink, "end", fixed(blood, 2))
+        }
+    }
+    .Some(Svg.finish(move svg))
+}
+
+/// What other runtimes and native code need for every workload, relative to wasm2blood.
+fn runtimes(t: Theme, r: Results) -> Option<str> {
+    let engines = [("WAVM", "wavm"), ("Wasmer", "wasmer"), ("Wasmtime", "wasmtime")]
+    // The runtimes keep a compiler or its libraries in memory, so their peak says nothing about the code.
+    let panels = [("Run time", "ms"), ("Instructions", "minstr")]
+    let (low, high) = (1.0f64, 1.0f64)
+    for (_, what) in panels {
+        for w in WORKLOADS {
+            for engine in ["wavm", "wasmer", "wasmtime", "native"] {
+                let value = r.ratio("run", engine, "blood", w, what)
+                if value.is_none() && engine != "native" { return .None }
+                low = std.f64.min(low, value ?? 1.0)
+                high = std.f64.max(high, value ?? 1.0)
+            }
+        }
+    }
+    let step = 0.25f64
+    let (least, most) = (std.f64.floor(low / step) * step, std.f64.ceil(high / step) * step)
+    let (top, row, left, gap) = (108.0f64, 26.0f64, 96.0f64, 36.0f64)
+    let end = top + row * WORKLOADS.len().to_f64()
+    let subtitle = "Compiled ahead of time (WAVM and Wasmer with LLVM, Wasmtime with Cranelift), so only the execution counts."
+    let svg = Svg.new(t, end + 34.0, "Compared with other runtimes (wasm2blood = 1.00, further right is slower)", subtitle)
+    let at = left
+    for i in 0..engines.len() {
+        svg.mark(at + 5.0, 66.0, SHAPES[i], t.series[i], t.surface, "")
+        svg.text(at + 15.0, 70.0, 12, t.ink, "start", engines[i].0)
+        at = at + 34.0 + 7.5 * engines[i].0.len().to_f64()
+    }
+    svg.line(at + 5.0, 58.0, at + 5.0, 74.0, t.ink, THICK)
+    svg.text(at + 13.0, 70.0, 12, t.ink, "start", "the same C source, built natively")
+    for i in 0..WORKLOADS.len() { svg.text(left - 10.0, top + row * i.to_f64() + 17.0, 12, t.ink, "end", WORKLOADS[i]) }
+    let width = (WIDTH - left - 24.0 - gap) / 2.0
+    for p in 0..panels.len() {
+        let (title, what) = panels[p]
+        let start = left + (width + gap) * p.to_f64()
+        let scale = width / (most - least)
+        svg.text(start, top - 10.0, 12, t.quiet, "start", title)
+        for tick in 0..=std.f64.round((most - least) / step).to_u64() {
+            let v = least + tick.to_f64() * step
+            let one = std.f64.abs(v - 1.0) < 1e-9
+            let x = start + scale * (v - least)
+            svg.line(x, top, x, end, if one { t.quiet } else { t.grid }, if one { REFERENCE } else { THIN })
+            if tick % 2 == 0 || one { svg.text(x, end + 16.0, 11, t.quiet, "middle", fixed(v, 2)) }
+        }
+        for i in 0..WORKLOADS.len() {
+            let y = top + row * i.to_f64() + 13.0
+            if r.ratio("run", "native", "blood", WORKLOADS[i], what) is .Some(v) {
+                let x = start + scale * (v - least)
+                svg.line(x, y - 9.0, x, y + 9.0, t.ink, THICK)
+            }
+            for e in 0..engines.len() {
+                let (name, engine) = engines[e]
+                if r.ratio("run", engine, "blood", WORKLOADS[i], what) is .Some(v) {
+                    svg.mark(start + scale * (v - least), y, SHAPES[e], t.series[e], t.surface, "${WORKLOADS[i]} $title, $name: ${fixed(v, 2)}")
+                }
+            }
+        }
+    }
+    .Some(Svg.finish(move svg))
+}
+
+struct EndLabel { x: f64, y: f64, text: str, color: str }
+
+/// The KPI averages from the first commit to the latest one.
+fn progress(t: Theme, rows: Vec<Row>) -> str {
+    let series = [("Run time", "run.time.mean"), ("Peak memory", "run.memory.mean"), ("Instructions", "run.count.mean")]
+    let (left, right, top, bottom) = (52.0f64, WIDTH - 150.0, 68.0f64, 262.0f64)
+    let n = rows.len()
+    let subtitle = if n == 0 { "No measurements yet" } else if n == 1 { "First commit ${rows[0].commit} (${rows[0].date})" } else {
+        "From the first commit ${rows[0].commit} (${rows[0].date}) to the latest ${rows[n - 1].commit} (${rows[n - 1].date}), $n measurements"
+    }
+    let svg = Svg.new(t, 304.0, "Progress by commit (wasm2go -pure = 1.00, lower is better)", subtitle)
+    let most = 1.0f64
+    for row in rows { for (_, id) in series { most = std.f64.max(most, row.number(id) ?? 0.0) } }
+    let ticks = std.f64.ceil(most / 0.25 + 0.2).to_u64()
+    let scale = (bottom - top) / (ticks.to_f64() * 0.25)
+    let between = if n < 2 { 0.0 } else { (right - left - 28.0) / (n - 1).to_f64() }
+    let first = if n < 2 { (left + right) / 2.0 } else { left + 14.0 }
+    for tick in 0..=ticks {
+        let y = bottom - scale * tick.to_f64() * 0.25
+        svg.text(left - 8.0, y + 4.0, 11, t.quiet, "end", fixed(tick.to_f64() * 0.25, 2))
+        if tick != 4 { svg.line(left, y, right, y, t.grid, THIN) }
+    }
+    svg.line(left, bottom - scale, right, bottom - scale, t.quiet, REFERENCE)
+    svg.text(right, bottom - scale - 6.0, 11, t.quiet, "end", "wasm2go 1.00")
+    // Labels under a readable number of commits, always with the first and the latest.
+    let step = std.num.max((n + 7) / 8, 1)
+    for i in 0..n {
+        if i == n - 1 || i % step == 0 && i + step < n {
+            let x = first + between * i.to_f64()
+            svg.text(x, bottom + 18.0, 11, t.quiet, "middle", rows[i].commit)
+            svg.text(x, bottom + 32.0, 11, t.quiet, "middle", if rows[i].date.len() >= 10 { rows[i].date[5..10] } else { "" })
+        }
+    }
+    let labels: Vec<EndLabel> = []
+    for s in 0..series.len() {
+        let (name, id) = series[s]
+        let points: Vec<str> = []
+        let (x, y, last) = (0.0f64, 0.0f64, 0.0f64)
+        for i in 0..n {
+            let .Some(v) = rows[i].number(id) else { continue }
+            x = first + between * i.to_f64()
+            y = bottom - scale * v
+            last = v
+            points.push("${tenth(x)},${tenth(y)}")
+        }
+        if points.is_empty() { continue }
+        if points.len() > 1 {
+            svg.out.push("<polyline points=\"${std.text.join(points, " ")}\" fill=\"none\" stroke=\"${t.series[s]}\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n")
+        }
+        svg.out.push("<circle cx=\"${tenth(x)}\" cy=\"${tenth(y)}\" r=\"4.5\" fill=\"${t.series[s]}\" stroke=\"${t.surface}\" stroke-width=\"2\"><title>$name: ${fixed(last, 2)}</title></circle>\n")
+        labels.push(EndLabel { x, y, text: "$name ${fixed(last, 2)}", color: t.series[s].clone() })
+    }
+    // Names at the line ends, kept apart and tied to their line when they had to move.
+    labels.sort_by({ (a: EndLabel, b: EndLabel) -> Ordering => if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } })
+    let lowest = top
+    for l in labels {
+        let at = std.f64.max(l.y, lowest)
+        lowest = at + 18.0
+        svg.line(l.x + 7.0, l.y, right + 14.0, at, l.color, THIN)
+        svg.text(right + 18.0, at + 4.0, 12, t.ink, "start", l.text)
+    }
+    Svg.finish(move svg)
+}

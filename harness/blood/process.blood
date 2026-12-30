@@ -1,0 +1,36 @@
+namespace harness
+
+// Runs a program and reads what the kernel counted for it.
+
+pub struct Usage {
+    out: str
+    ms: f64
+    peak_mb: f64
+    /// Millions of instructions that the processor completed in user mode. Only Linux tells, and only with
+    /// `sysctl kernel.perf_event_paranoid` at 2 or less.
+    minstr: Option<f64>
+}
+
+/// Builds the small program that `measure` starts others with. `programs/usage.c` says what it is good for.
+fn Tools.build_usage(t: Tools) needs { Machine } fails { Failure } {
+    make_dir(t.programs(""))?
+    // On Linux without shared libraries, which are the greater part of a small program.
+    run(program("clang", ["-O2", t.at("harness/programs/usage.c"), "-o", t.programs("usage")]).with(if std.os.linux() { ["-static"] } else { [] }))?
+}
+
+/// Runs a program that has to succeed. Its messages are dropped.
+fn Tools.measure(t: Tools, p: Program) -> Usage needs { Machine } fails { Failure } {
+    let result = t.programs("usage.txt")
+    let watched = p.clone()
+    watched.path = t.programs("usage")
+    watched.arguments = [result.clone(), p.path.clone()]
+    for a in p.arguments { watched.arguments.push(a.clone()) }
+    let done = finish(watched)?
+    if !done.ok { fail Failure { message: "${p.shown()} failed\n${done.out}${done.err}" } }
+    let words = read_text(result)?.trim().split(" ")
+    let count = number(words[2])?
+    Usage {
+        out: done.out, ms: number(words[0])? / 1e6, peak_mb: number(words[1])? / 1e6
+        minstr: if count > 0.0 { .Some(count / 1e6) } else { .None }
+    }
+}

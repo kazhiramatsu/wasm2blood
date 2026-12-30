@@ -1,0 +1,101 @@
+namespace harness
+
+// What the workloads work on. It has to be the same on every machine and for every commit.
+
+/// xorshift64*
+@derive(Copy)
+pub struct Random { state: u64 }
+
+/// Spreads small seeds over all bits; a state of zero would give nothing but zeros.
+@overflow(wrap)
+fn Random.new(seed: u64) -> Random { Random { state: (seed + 1) * 0x9e3779b97f4a7c15 | 1 } }
+
+@overflow(wrap)
+fn Random.bits(mut r: Random) -> u64 {
+    r.state = r.state ^ (r.state >> 12)
+    r.state = r.state ^ (r.state << 25)
+    r.state = r.state ^ (r.state >> 27)
+    r.state * 0x2545f4914f6cdd1du64
+}
+
+fn Random.next(mut r: Random) -> u64 { r.bits() >> 16 }
+
+fn Random.below(mut r: Random, n: u64) -> u64 { r.next() % n }
+
+fn Random.word(mut r: Random) -> str {
+    let letters = "etaoinshrdlucmfwypvbgkjqxz"
+    let word = ""
+    for _ in 0..2 + r.below(8) {
+        let at = std.num.min(r.below(26), r.below(26))
+        word.push(letters[at..at + 1])
+    }
+    word
+}
+
+/// The shortest text for a number, without an exponent.
+priv fn shortest(x: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, x)
+    out
+}
+
+priv fn records(mut r: Random, count: u64) -> str {
+    let out = "["
+    for id in 0..count {
+        let (tags, note): (Vec<str>, Vec<str>) = ([], [])
+        for _ in 0..r.below(5) { tags.push("\"${r.word()}\"") }
+        for _ in 0..r.below(16) { note.push(r.word()) }
+        let lat = shortest(r.below(180_000_000).to_f64() / 1e6 - 90.0)
+        let lng = shortest(r.below(360_000_000).to_f64() / 1e6 - 180.0)
+        let (first, last) = (r.word(), r.word())
+        let active = r.below(2) == 0
+        let score = shortest(r.below(2_000_000).to_f64() / 1e3 - 1e3)
+        if id > 0 { out.push(",") }
+        out.push("{\"id\":$id,\"name\":\"$first $last\",\"active\":$active,\"score\":$score,\"tags\":[${std.text.join(tags, ",")}],")
+        out.push("\"geo\":{\"lat\":$lat,\"lng\":$lng},\"note\":\"line\\n\\\"${std.text.join(note, " ")}\\\"\",\"none\":null}")
+    }
+    out.push("]")
+    out
+}
+
+/// Text that compresses about as well as source code: pieces of real code between new words and numbers.
+priv fn text(mut r: Random, code: [u8], size: u64) -> Vec<u8> {
+    let words: Vec<str> = []
+    for _ in 0..6000 { words.push(r.word()) }
+    let out: Vec<u8> = Vec.with_capacity(size + 400)
+    while out.len() < size {
+        let kind = r.below(10)
+        if kind < 2 {
+            let at = r.below(code.len() - 200)
+            let n = 12 + r.below(120)
+            out.push_bytes(code[at..at + n])
+        } else if kind < 4 && out.len() > 100_000 {
+            let back = 1 + r.below(90_000)
+            let n = 8 + r.below(60)
+            let from = out.len() - std.num.max(back, n)
+            let piece = out.view_of()[from..from + n].to_vec()
+            out.push_bytes(piece)
+        } else if kind == 4 {
+            out.push_bytes(std.bytes.of_str("${r.next()}"))
+        } else {
+            let (a, b, c) = (r.below(6000), r.below(6000), r.below(6000))
+            out.push_bytes(std.bytes.of_str(words[std.num.min(a, std.num.min(b, c))]))
+            let (d, e) = (r.below(7), r.below(7))
+            out.push(" \n_.(;,".byte(std.num.min(d, e)))
+        }
+    }
+    out.truncate(size)
+    out
+}
+
+/// Writes everything into `dir`. `zstd` is the program that compresses.
+fn Tools.write_data(t: Tools, dir: str, zstd: str) needs { Machine } fails { Failure } {
+    make_dir(dir)?
+    let r = Random { state: 0x9e3779b97f4a7c15u64 }
+    write_text("$dir/queries.sql", "${read_text(t.at("harness/programs/queries.sql"))?}\0")?
+    write_text("$dir/small.json", records(mut r, 4))?
+    write_text("$dir/large.json", records(mut r, 24_000))?
+    write_bytes("$dir/text", text(mut r, read_bytes(t.fixture("src/cJSON.c"))?, 32 << 20))?
+    run(program(zstd, ["compress", "$dir/text", "$dir/text.zst"]))?
+    remove("$dir/text")?
+}
