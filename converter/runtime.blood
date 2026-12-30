@@ -475,7 +475,8 @@ const SIMD: str = r##"
 @inline(always) priv fn v128_and(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a & b }
 @inline(always) priv fn v128_andnot(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a & ~b }
 @inline(always) priv fn v128_or(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a | b }
-@inline(always) priv fn v128_xor(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a ^ b }
+// With lanes as wide as those of a rotation that follows, so that LLVM finds `xar` on ARM, which does both.
+@inline(always) priv fn v128_xor(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_u64(u64s(a) ^ u64s(b)) }
 @inline(always) priv fn v128_bitselect(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { a & c | b & ~c }
 @inline(always) priv fn v128_any_true(a: simd<u8, 16>) -> i32 { if both_zero(a) { 0i32 } else { 1i32 } }
 
