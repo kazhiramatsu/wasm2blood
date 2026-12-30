@@ -2,6 +2,24 @@ namespace harness
 
 // Checks on the converter's output that do not need to build it.
 
+test "an unavailable test mode or a misspelled script cannot succeed with zero runs" {
+    let line = Line { words: ["--mode", "shared"] }
+    assert line.test_mode("fuzz")? == "shared"
+    assert (line.test_mode("spec") catch { _ => "refused" }) == "refused"
+    for bad in [Line { words: ["--mode"] }, Line { words: ["--mode", "strcit"] }] {
+        assert (bad.test_mode("fuzz") catch { _ => "refused" }) == "refused"
+    }
+    let script = Test { name: "scalar", dir: "", steps: [], vectors: false }
+    let official = Test { name: "vector", dir: "", steps: [], vectors: true }
+    require_scripts(["scalar", "vector"], [script.clone()], [official.clone()], "strict")?
+    require_scripts(["vector"], [], [official.clone()], "x64")?
+    for (file, mode) in [("scalar", "x64"), ("missing", "normal")] {
+        let refused = false
+        require_scripts([file.clone()], [script.clone()], [official.clone()], mode) catch { _ => { refused = true } }
+        assert refused
+    }
+}
+
 test "output does not depend on threads" {
     provide { Machine } {
         let t = tools()

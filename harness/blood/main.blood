@@ -48,6 +48,28 @@ priv fn Line.number(l: Line, name: str, otherwise: u64) -> u64 fails { Failure }
     if l.option(name) is .Some(text) { whole(text)? } else { otherwise }
 }
 
+/// The mode selects both the test runs and the workspace for their output.
+/// In particular, shared is a fuzz mode. The thread scripts run in check.
+fn Line.test_mode(l: Line, group: str) -> str fails { Failure } {
+    if !l.words.contains("--mode") { return "" }
+    let wanted = l.option("--mode") ?? ""
+    let allowed: Vec<str> = []
+    for mode in modes(group) {
+        if mode.name == wanted { return wanted }
+        allowed.push(mode.name.clone())
+    }
+    fail Failure { message: "$group --mode expects one of ${std.text.join(allowed, ", ")}" }
+}
+
+/// A script may come from either suite. A misspelling must not look like a pass.
+fn require_scripts(files: Vec<str>, own: Vec<Test>, official: Vec<Test>, mode: str) fails { Failure } {
+    for file in files {
+        if std.slice.any<Test>(own, { s => s.name == file && (mode != X64 || s.vectors) }) { continue }
+        if std.slice.any<Test>(official, { s => s.name == file && (mode != X64 || s.vectors) }) { continue }
+        fail Failure { message: "no matching script for this mode: $file" }
+    }
+}
+
 priv fn verdict(failed: Vec<str>) -> u8 needs { std.sys.Stdio } {
     for f in failed { warn("failed: $f") }
     if failed.is_empty() { 0 } else { 1 }
@@ -67,13 +89,21 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "converter" => t.build_converter()?
         "check" => return verdict(t.check()?)
         "spec" => {
+            let mode = line.test_mode("spec")?
             t.require()?
             t.build_converter()?
-            let mode = line.option("--mode") ?? ""
             let files: Vec<str> = []
-            for word in rest { if word != "--mode" && word != mode { files.push(word.clone()) } }
-            let own = t.test_all("scripts", t.own_tests(files, mode)?, mode)?
-            return if t.test_all("spec", t.official_tests(files, mode)?, mode)? && own { 0 } else { 1 }
+            let argument = false
+            for word in rest {
+                if argument { argument = false }
+                else if word == "--mode" { argument = true }
+                else { files.push(word.clone()) }
+            }
+            let own = t.own_tests(files, mode)?
+            let official = t.official_tests(files, mode)?
+            if !files.is_empty() { require_scripts(files, own, official, mode)? }
+            let good = t.test_all("scripts", own, mode)?
+            return if t.test_all("spec", official, mode)? && good { 0 } else { 1 }
         }
         "wasi" => {
             t.build_converter()?
@@ -82,9 +112,10 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
             return if t.wasi_tests(names, line.words.contains("--shared"))? { 0 } else { 1 }
         }
         "fuzz" => {
+            let mode = line.test_mode("fuzz")?
             t.build_converter()?
             if !line.words.contains("--again") { t.make_random(line.number("--seed", 0)?, line.number("--count", 240)?)? }
-            return if t.test_all("fuzz", read_tests(t.programs("fuzz"), [])?, line.option("--mode") ?? "")? { 0 } else { 1 }
+            return if t.test_all("fuzz", read_tests(t.programs("fuzz"), [])?, mode)? { 0 } else { 1 }
         }
         "modules" => {
             t.require()?
