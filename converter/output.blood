@@ -200,27 +200,28 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
     }
 }
 
-/// `call_indirect` as a `match` over the table, which the compiler turns into a jump table.
+/// `call_indirect` as a `match` over the table, which the compiler turns into a jump table. The index comes last, so that
+/// the arguments are already where the called function wants them, and the view is handed on as it is.
 priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for canonical in p.live.indirect {
         let t = p.module.types[canonical]
         if t.unsupported { continue }
         let asks = p.asks.ty(canonical)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, "ci", .Some(canonical), "m", ", index: i32", t, asks)
-        out.push_str(" xci$canonical(mut m[0..LEN], mut g, index")
+        write_signature(mut out, p.module, "ci", .Some(canonical), "m", ", index: i32", "", t, asks)
+        out.push_str(" xci$canonical(mut m[0..LEN], mut g")
         write_arguments(mut out, t)
-        out.push_str(") }\n")
+        out.push_str(", index) }\n")
         if canonical < p.outlined_tables.len() && p.outlined_tables[canonical] { out.push_str("@inline(never) ") }
-        write_signature(mut out, p.module, "xci", .Some(canonical), "m", ", index: i32", t, asks)
+        write_signature(mut out, p.module, "xci", .Some(canonical), "w", "", ", index: i32", t, asks)
         out.push_str("\n  match index {\n")
         for e in p.module.table {
             if p.module.funcs[e.func] != canonical { continue }
             out.push_str("    ")
             out.push_u64(e.index.to_u64())
-            out.push_str("i32 => f")
+            out.push_str(if e.func < p.module.imported() { "i32 => f" } else { "i32 => x" })
             out.push_u64(e.func.to_u64())
-            out.push_str("(mut m, mut g")
+            out.push_str("(mut w, mut g")
             write_arguments(mut out, t)
             out.push_str(")\n")
         }
@@ -234,7 +235,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if !p.live.funcs[i] { continue }
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, "f", .Some(i), "m", "", t, p.asks.func(i))
+        write_signature(mut out, p.module, "f", .Some(i), "m", "", "", t, p.asks.func(i))
         out.push_str(" ${names[i]}(mut m[0..LEN], mut g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
@@ -257,7 +258,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(names[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
-        write_signature(mut out, p.module, names[i], .None, "m", "", t, Needs {})
+        write_signature(mut out, p.module, names[i], .None, "m", "", "", t, Needs {})
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -489,12 +490,17 @@ priv fn pack(mut out: std.bytes.Bytes, bytes: [u8]) {
 fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32) {
     let t = p.module.func_type(func)
     out.push_str("@inline(always) ")
-    write_signature(mut out, p.module, "f", .Some(func), "m", "", t, p.asks.func(func))
+    write_signature(mut out, p.module, "f", .Some(func), "m", "", "", t, p.asks.func(func))
     if p.allocator == .Fast && name == "free" {
         out.push_str("}\n")
-        return
+    } else {
+        out.push_str(" heap_$name(mut m[0..LEN], mut g")
+        write_arguments(mut out, t)
+        out.push_str(") }\n")
     }
-    out.push_str(" heap_$name(mut m[0..LEN], mut g")
+    out.push_str("@inline(always) ")
+    write_signature(mut out, p.module, "x", .Some(func), "w", "", "", t, p.asks.func(func))
+    out.push_str(" f$func(mut w, mut g")
     write_arguments(mut out, t)
     out.push_str(") }\n")
 }
@@ -502,7 +508,8 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
 fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     let t = p.module.func_type(func)
     out.push_str("// Not translated: ${why.text()}\n")
-    write_signature(mut out, p.module, "f", .Some(func), "m", "", t, p.asks.func(func))
+    write_wrapper(mut out, p.module, func, t, p.asks.func(func))
+    write_signature(mut out, p.module, "x", .Some(func), "w", "", "", t, p.asks.func(func))
     out.push_str("\n  assert false\n")
     if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }
     out.push_str("}\n")

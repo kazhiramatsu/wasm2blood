@@ -2,7 +2,7 @@
 
 use crate::{
     callbacks,
-    emit::signature,
+    emit::{signature, wrapper},
     module::{FuncType, Import, Module},
     services::{self, Needs},
     translate::{Allocator, Plan},
@@ -166,7 +166,8 @@ fn allocator_state(plan: &Plan) -> (Vec<(&'static str, u64)>, u64) {
     }
 }
 
-/// `call_indirect` as a `match` over the table, which the compiler turns into a jump table.
+/// `call_indirect` as a `match` over the table, which the compiler turns into a jump table. The index comes last, so that
+/// the arguments are already where the called function wants them, and the view is handed on as it is.
 fn dispatchers(plan: &Plan, out: &mut String) {
     let module = plan.module;
     for &canonical in &plan.indirect {
@@ -176,14 +177,15 @@ fn dispatchers(plan: &Plan, out: &mut String) {
         }
         let asks = plan.asks.ty(canonical);
         out.push_str("@inline(always) ");
-        signature(out, ("ci", Some(canonical)), "m", ", index: i32", ty, asks);
-        writeln!(out, " xci{canonical}(mut m[0..LEN], mut g, index{}) }}", arguments(ty)).unwrap();
+        signature(out, ("ci", Some(canonical)), "m", (", index: i32", ""), ty, asks);
+        writeln!(out, " xci{canonical}(mut m[0..LEN], mut g{}, index) }}", arguments(ty)).unwrap();
         out.push_str(if plan.outlined_tables[canonical as usize] { "@inline(never) " } else { "" });
-        signature(out, ("xci", Some(canonical)), "m", ", index: i32", ty, asks);
+        signature(out, ("xci", Some(canonical)), "w", ("", ", index: i32"), ty, asks);
         out.push_str("\n  match index {\n");
         let arguments = arguments(ty);
         for (index, func) in module.table.iter().filter(|e| module.funcs[e.1 as usize] == canonical) {
-            writeln!(out, "    {index}i32 => f{func}(mut m, mut g{arguments})").unwrap();
+            let callee = if *func < module.imported() { "f" } else { "x" };
+            writeln!(out, "    {index}i32 => {callee}{func}(mut w, mut g{arguments})").unwrap();
         }
         let zero = ty.result.map_or(String::new(), |t| format!("; {}", t.zero()));
         writeln!(out, "    _ => {{ assert false{zero} }}\n  }}\n}}").unwrap();
@@ -193,7 +195,7 @@ fn dispatchers(plan: &Plan, out: &mut String) {
     for i in (0..module.imports.len()).filter(|&i| plan.live[i]) {
         let ty = module.func_type(i as u32);
         out.push_str("@inline(always) ");
-        signature(out, ("f", Some(i as u32)), "m", "", ty, plan.asks.func(i as u32));
+        signature(out, ("f", Some(i as u32)), "m", ("", ""), ty, plan.asks.func(i as u32));
         writeln!(out, " {}(mut m[0..LEN], mut g{}) }}", names[i], arguments(ty)).unwrap();
     }
 }
@@ -213,7 +215,7 @@ fn imports(plan: &Plan) -> String {
         }
         let ty = plan.module.func_type(i as u32);
         out.push('\n');
-        signature(&mut out, (name, None), "m", "", ty, Needs::default());
+        signature(&mut out, (name, None), "m", ("", ""), ty, Needs::default());
         let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
         if is_notice(plan.module, i) {
             out += "\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n";
@@ -239,7 +241,7 @@ fn wasi(plan: &Plan) -> String {
         let Some(call) = wasi::call(plan.module, i).filter(|_| seen.insert(&names[i])) else { continue };
         let ty = plan.module.func_type(i as u32);
         out += "\n@inline(always) ";
-        signature(&mut out, (&names[i], None), "m", "", ty, plan.asks.func(i as u32));
+        signature(&mut out, (&names[i], None), "m", ("", ""), ty, plan.asks.func(i as u32));
         match call {
             Call::Known(name) => {
                 // It counts the bytes that it has given.
@@ -262,7 +264,7 @@ fn callbacks(plan: &Plan) -> String {
         let Some(allocator) = callbacks::allocator(plan.module, i).filter(|_| seen.insert(&names[i])) else { continue };
         let ty = plan.module.func_type(i as u32);
         out += "\n";
-        signature(&mut out, (&names[i], None), "m", "", ty, plan.asks.func(i as u32));
+        signature(&mut out, (&names[i], None), "m", ("", ""), ty, plan.asks.func(i as u32));
         writeln!(out, "\n  let answer = callbacks_answer(m, g.pages{})", arguments(ty)).unwrap();
         out += "  if answer.is_empty() { return 0i64 }\n";
         writeln!(out, "  let at = f{allocator}(mut m, mut g, answer.len().to_u32().to_i32())").unwrap();
@@ -471,12 +473,15 @@ fn pack(bytes: &[u8], out: &mut String) {
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
     out.push_str("@inline(always) ");
-    signature(out, ("f", Some(func)), "m", "", ty, plan.asks.func(func));
+    signature(out, ("f", Some(func)), "m", ("", ""), ty, plan.asks.func(func));
     if plan.allocator == Allocator::Fast && name == "free" {
         out.push_str("}\n");
     } else {
         writeln!(out, " heap_{name}(mut m[0..LEN], mut g{}) }}", arguments(ty)).unwrap();
     }
+    out.push_str("@inline(always) ");
+    signature(out, ("x", Some(func)), "w", ("", ""), ty, plan.asks.func(func));
+    writeln!(out, " f{func}(mut w, mut g{}) }}", arguments(ty)).unwrap();
 }
 
 pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
@@ -484,7 +489,8 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push_str("// Not translated: ");
     out.push_str(why);
     out.push('\n');
-    signature(out, ("f", Some(func)), "m", "", ty, plan.asks.func(func));
+    wrapper(out, func, ty, plan.asks.func(func));
+    signature(out, ("x", Some(func)), "w", ("", ""), ty, plan.asks.func(func));
     out.push_str("\n  assert false\n");
     if let Some(ty) = ty.result {
         out.push_str(ty.zero());

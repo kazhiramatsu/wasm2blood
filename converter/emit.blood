@@ -66,6 +66,8 @@ pub struct Emit {
     asks: Needs = Needs {}
     /// The function being written, and the types of its parameters.
     priv func: u32 = 0
+    /// Functions below this number are imports.
+    priv imported: u32 = 0
     priv params: Vec<Ty> = []
     /// Lists that `scan_all` still has to visit.
     priv pending: Vec<ListId> = []
@@ -112,22 +114,23 @@ fn Emit.function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, 
     false
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: the
-/// services that it needs.
-fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, extra: str, t: FuncType, asks: Needs) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `first` and `last`
+/// are more parameters, before and after those of `t`. `asks`: the services that it needs.
+fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, first: str, last: str, t: FuncType, asks: Needs) {
     out.push_str("priv fn ")
     out.push_str(name)
     if index is .Some(i) { out.push_u64(i.to_u64()) }
     out.push_str("(mut ")
     out.push_str(memory)
     out.push_str(": [u8], mut g: G")
-    out.push_str(extra)
+    out.push_str(first)
     for i in 0..t.params {
         out.push_str(", p")
         out.push_u64(i.to_u64())
         out.push_str(": ")
         out.push_str(m.values[t.at + i].name())
     }
+    out.push_str(last)
     out.push_str(")")
     if m.result(t) is .Some(ty) {
         out.push_str(" -> ")
@@ -142,6 +145,17 @@ fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {
         out.push_str(", p")
         out.push_u64(i.to_u64())
     }
+}
+
+/// `f`, which hands `x` a fresh copy of the view of the memory.
+fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, asks: Needs) {
+    out.push_str("@inline(always) ")
+    write_signature(mut out, m, "f", .Some(func), "m", "", "", t, asks)
+    out.push_str(" x")
+    out.push_u64(func.to_u64())
+    out.push_str("(mut m[0..LEN], mut g")
+    write_arguments(mut out, t)
+    out.push_str(") }\n")
 }
 
 priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) {
@@ -164,16 +178,12 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     // borrow checker time quadratic in the number of calls.
     let t = m.func_type(func)
     e.func = func
+    e.imported = m.imported()
     e.params.clear()
     for i in 0..t.params { e.params.push(m.values[t.at + i]) }
-    e.put("@inline(always) ")
-    write_signature(mut e.out, m, "f", .Some(func), "m", "", t, e.asks)
-    e.put(" x")
-    e.number(func)
-    e.put("(mut m[0..LEN], mut g")
-    write_arguments(mut e.out, t)
-    e.put(if e.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" })
-    write_signature(mut e.out, m, "x", .Some(func), "w", "", t, e.asks)
+    write_wrapper(mut e.out, m, func, t, e.asks)
+    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
+    write_signature(mut e.out, m, "x", .Some(func), "w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {
         e.line()
@@ -610,7 +620,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
                 e.call_itself(ir, list_id(n.b))
                 return
             }
-            e.put("f")
+            // `w` is a fresh copy already, which `x` can take as it is. Imports have no `x`.
+            e.put(if e.uses_memory || n.a < e.imported { "f" } else { "x" })
             e.number(n.a)
             e.context()
             e.args(ir, list_id(n.b))
