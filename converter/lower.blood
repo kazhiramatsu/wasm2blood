@@ -999,15 +999,11 @@ priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Uns
     match op {
         12 => {
             let table = r.u32()?
-            let left = m.is_kept(first.to_u64())
-            if left && m.elements[first].computed { first |= COMPUTED }
-            w.table_statement(TABLE_INIT, table, if left { first } else { DROPPED }, [m.tables[table].wide, false, false])
+            w.table_statement(TABLE_INIT, table, m.element_source(first), [m.tables[table].wide, false, false])
         }
         13 => {
-            // The others are gone from the start.
-            if m.is_kept(first.to_u64()) {
-                w.stmt(Node { kind: ELEM_DROP, a: first, b: if m.elements[first].computed { 1 } else { 0 } }, 0)
-            }
+            let source = m.element_source(first)
+            if source != DROPPED { w.stmt(Node { kind: ELEM_DROP, a: source }, 0) }
         }
         14 => {
             let from = r.u32()?

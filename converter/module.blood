@@ -521,6 +521,15 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
     m.fill_table()
 }
 
+/// Whether instructions may still copy from an element segment at the start.
+fn Module.is_kept(m: Module, segment: u64) -> bool { (m.keeps || m.takes_items) && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
+
+/// Tables, arrays and `elem.drop` use the same representation for the source of the items.
+fn Module.element_source(m: Module, index: u32) -> u32 {
+    if !m.is_kept(index.to_u64()) { return DROPPED }
+    if m.elements[index].computed { index | COMPUTED } else { index }
+}
+
 /// What the first table has in it at the start.
 fn Module.fill_table(mut m: Module) {
     for s in m.elements {

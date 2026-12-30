@@ -470,7 +470,7 @@ priv fn Lower.read_field(mut w: Lower, at: u32, width: u32, ty: Ty, mutable: boo
 priv fn Lower.segment(mut w: Lower, m: Module, segment: u32, is_data: bool, width: u32) -> NodeId {
     let node = Node { kind: I32, a: DROPPED, c: width }
     if is_data && m.data[segment].passive && m.data[segment].bytes.len > 0 { node = Node { a: segment, b: m.data[segment].at.to_u32(), ..node } }
-    if !is_data && m.is_kept(segment.to_u64()) { node = Node { a: segment, b: if m.elements[segment].computed { 1 } else { 0 }, ..node } }
+    if !is_data { node.a = m.element_source(segment) }
     w.ir.node(node)
 }
 
@@ -684,11 +684,13 @@ fn Emit.save(mut e: Emit, ir: Arena, n: Node) {
 }
 
 /// The arguments for an element segment: all items, and how many of them are left.
-fn Emit.items(mut e: Emit, segment: u32, is_dropped: bool, is_computed: bool) {
-    if is_dropped {
+fn Emit.items(mut e: Emit, source: u32) {
+    if source == DROPPED {
         e.put(", [], 0i32")
         return
     }
+    let segment = source & ~COMPUTED
+    let is_computed = source & COMPUTED != 0
     e.put(if is_computed { ", g.l" } else { ", ITEMS_" })
     e.number(segment)
     e.put(if is_computed { ", g.l" } else { ", g.e" })
@@ -699,7 +701,7 @@ fn Emit.items(mut e: Emit, segment: u32, is_dropped: bool, is_computed: bool) {
 /// The same for a segment that an array is made from, or copied from. `info` is as in [[NEW]].
 priv fn Emit.segment(mut e: Emit, info: Node, of_data: bool) {
     if !of_data {
-        e.items(info.a, info.a == DROPPED, info.b != 0)
+        e.items(info.a)
         return
     }
     if info.a == DROPPED {

@@ -325,9 +325,6 @@ priv fn write_lists(mut out: std.bytes.Bytes, m: Module, wasm: [u8]) {
     }
 }
 
-/// Whether instructions may still copy from an element segment at the start.
-fn Module.is_kept(m: Module, segment: u64) -> bool { (m.keeps || m.takes_items) && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
-
 /// The element segments that something is copied from.
 priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
     for i in 0..m.elements.len() {

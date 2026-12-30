@@ -60,7 +60,7 @@ const MEM_FILL: u32 = 0xe6
 /// `a`: list of the three operands, `b`: segment, or `DROPPED` if it is not passive, `c`: its place in `G.passive`.
 const MEM_INIT: u32 = 0xe9
 const DROPPED: u32 = 0xffff_ffff
-/// `a`: segment.
+/// `a`: segment, including the `COMPUTED` flag for elements.
 const DATA_DROP: u32 = 0xea
 const ELEM_DROP: u32 = 0xeb
 /// `a`: list of the operands, `b`: table, `c`: segment, or `DROPPED` if nothing of it is left, or for copies the table to copy from.
@@ -85,9 +85,9 @@ const FAIL: u32 = 0xf4
 const SET_FIELD: u32 = 0xc6
 /// `a`: list of array, index and value, `b`: how elements are stored.
 const SET_ELEMENT: u32 = 0xc8
-/// `a`: slot, `b`: number of the type, `c`: list of a `MORE`, a second item and the operands. That item has the segment in `a`, if there is
-/// one, and `DROPPED` if nothing is left of it. `b` is then the place in `G.passive`, or 1 if the elements are in `G`. In `c` is the size of
-/// a structure, or how elements are stored.
+/// `a`: slot, `b`: number of the type, `c`: list of a `MORE`, a second item and the operands. That item has the segment in `a`, including
+/// `COMPUTED` for elements in `G`, or `DROPPED` if nothing is left. For data, `b` is the place in `G.passive`. In `c` is the size of a
+/// structure, or how elements are stored.
 const NEW: u32 = 0xc9
 /// Only an operand of a `NEW`. `a`: value, `b`: place in the object, `c`: how it is stored.
 const PART: u32 = 0xde
