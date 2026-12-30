@@ -988,8 +988,6 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(") + v")
                 e.number(by)
                 e.put(")")
-            } else if is_advance(ir, n) {
-                e.advance(ir, node_id(n.b))
             } else {
                 e.value(ir, node_id(n.b))
             }
@@ -1059,36 +1057,6 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         // A value in statement position.
         _ => { assert false }
     }
-}
-
-/// Whether `n` is `p = p + 4 + x + y`, in any order: a decoder that goes on by a constant and something it has just read.
-priv fn is_advance(ir: Arena, n: Node) -> bool {
-    let sum = ir.get(node_id(n.b))
-    let more = false
-    while sum.kind == 0x6a {
-        let (x, y) = (ir.get(node_id(sum.a)), ir.get(node_id(sum.b)))
-        if y.kind == I32 { return more && x.kind == LOCAL && x.a == n.a }
-        // A sum may be on either side.
-        sum = if x.kind == 0x6a { x } else { y }
-        more = true
-    }
-    false
-}
-
-/// Writes such a sum. LLVM would add the constant last. That makes the next round wait for it, while it can be added before the
-/// other summands have been read: `black_box`, which is no instruction, keeps it where it is.
-priv fn Emit.advance(mut e: Emit, ir: Arena, id: NodeId) {
-    let n = ir.get(id)
-    if n.kind != 0x6a {
-        e.value(ir, id)
-        return
-    }
-    let first = ir.get(node_id(n.a)).kind == LOCAL && ir.get(node_id(n.b)).kind == I32
-    e.put(if first { "std.i32.black_box(" } else { "(" })
-    e.advance(ir, node_id(n.a))
-    e.put(" + ")
-    e.advance(ir, node_id(n.b))
-    e.put(")")
 }
 
 /// Unrolled loops walk through memory with `p = p + step`, many times in a row. LLVM would turn that into a variable of its own
