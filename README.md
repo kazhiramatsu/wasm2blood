@@ -159,11 +159,21 @@ provide { std.tasks.PoolTasks } {
 memory.release()
 ```
 
+To use one memory in different modules, generate one package with `--shared` and name it in the others. For example, put these three packages and your application in the same Blood workspace.
+
+```sh
+wasm2blood vault.wasm  --shared            -o vault
+wasm2blood reader.wasm --shared-with vault -o reader
+wasm2blood writer.wasm --shared-with vault -o writer
+```
+
+Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)` and `writer.new_in(memory)`. A notification from either module can now wake a waiter in the other. The address width must match, the memory must have at least the requested initial size, and its maximum must fit each module's limit. `--shared-with` adds the dependency to a new `package.blood`. In an existing manifest, add `Dep { name: "vault", caps: [] }` to `deps` yourself.
+
 - `new()` still creates a fresh memory. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
 - Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
-- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
+- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
 - `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
 - [WASI](#wasi) calls and `wasmify.callback_invoke` release the memory lock before calling the host. For example, one worker can read the memory while another waits for input. The higher-level `protoc` plugin still expects ordinary instances.
 
@@ -360,7 +370,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **The larger or smaller of two numbers**: for ARM, LLVM turns `if x > C { x } else { C }` into a single instruction, `fmaxnm`. For a constant `C`, that is wrong if `x` is a signaling NaN, and sometimes if `x` and `C` are zeros of different signs. The converter writes such comparisons in a way that prevents it. A small gap is left where only LLVM sees that `C` is constant, for example because it is what an inlined function returns. `--strict` closes it, except for the lanes of vectors.
-- **Sharing** is limited to one memory between instances of the same generated package with [`--shared`](#threads). Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
+- **Sharing** is limited to one memory per module. Use [`--shared` and `--shared-with`](#threads) to share it across instances and packages. Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
 - **Exception references** can keep objects alive, including references in the payload of a caught exception. The converter does not support `exnref` as a structure field or an array element.
