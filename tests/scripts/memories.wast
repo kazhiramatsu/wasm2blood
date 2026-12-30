@@ -162,3 +162,25 @@
 (assert_invalid (module (memory 1) (memory 1) (func (drop (i32.load 2 (i32.const 0))))) "unknown memory 2")
 (assert_invalid (module (memory 1) (memory 1) (func (memory.copy 0 2 (i32.const 0) (i32.const 0) (i32.const 0)))) "unknown memory 2")
 (assert_invalid (module (memory 1) (data (memory 1) (i32.const 0) "")) "unknown memory 1")
+
+;; A passive segment without bytes, alone and next to another one.
+(module
+  (memory 1)
+  (data $none "")
+  (func (export "init") (param i32 i32 i32) (memory.init $none (local.get 0) (local.get 1) (local.get 2)))
+  (func (export "drop") (data.drop $none)))
+(assert_return (invoke "init" (i32.const 65536) (i32.const 0) (i32.const 0)))
+(assert_trap (invoke "init" (i32.const 0) (i32.const 0) (i32.const 1)) "out of bounds memory access")
+(assert_return (invoke "drop"))
+(assert_return (invoke "init" (i32.const 0) (i32.const 0) (i32.const 0)))
+(assert_trap (invoke "init" (i32.const 0) (i32.const 1) (i32.const 0)) "out of bounds memory access")
+(module
+  (memory 1)
+  (data $some "ab")
+  (data $none "")
+  (func (export "init") (param i32 i32) (result i32)
+    (memory.init $none (i32.const 8) (local.get 0) (local.get 1))
+    (memory.init $some (i32.const 8) (local.get 0) (local.get 1))
+    (i32.load16_u (i32.const 8))))
+(assert_return (invoke "init" (i32.const 0) (i32.const 0)) (i32.const 0))
+(assert_trap (invoke "init" (i32.const 0) (i32.const 1)) "out of bounds memory access")

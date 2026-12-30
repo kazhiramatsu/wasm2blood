@@ -907,9 +907,10 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
     if op == 8 || op == 9 {
         let segment = r.u32()?
         let data = m.data[segment]
+        // The others are gone from the start.
+        let left = data.passive && data.bytes.len > 0
         if op == 9 {
-            // The others are gone from the start.
-            if data.passive && data.bytes.len > 0 { w.stmt(Node { kind: DATA_DROP, a: segment }, 0) }
+            if left { w.stmt(Node { kind: DATA_DROP, a: segment }, 0) }
             return
         }
         let memory = r.u32()?
@@ -917,7 +918,7 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
         let operands = w.popped(3)
         w.ir.set_item(operands, 0, w.in_memory(w.ir.item(operands, 0), memory))
         w.spill_memory(w.stack.len())
-        w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if data.passive { segment } else { DROPPED }, c: data.at }, 0)
+        w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if left { segment } else { DROPPED }, c: data.at }, 0)
         return
     }
     if op > 11 {
