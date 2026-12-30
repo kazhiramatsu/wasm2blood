@@ -617,6 +617,34 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "small gaps between live objects do not force an immediate second collection" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("small_gaps")?
+        let _ = t.assemble("$dir/gaps", r#"(module
+            (type $bytes (array (mut i8)))
+            (func (export "bytes_of") (param i32) (result (ref $bytes))
+                (array.new_default $bytes (local.get 0))))"#)?
+        make_dir("$dir/gaps")?
+        write_text("$dir/gaps/probe.blood", r#"namespace gaps
+pub fn probe(mut i: Instance) {
+  // Keep one line out of every four over 8 MiB. Each gap has only 768 bytes.
+  for _n in 0u64..8192u64 {
+    let r = make(mut i.mem, mut i.g, 0i32, 1i32, 16i32)
+    i.g.held.push(r)
+    let _ = make_array(mut i.mem, mut i.g, 0i32, 2i32, 1000i32, 0u64)
+  }
+  collect(mut i.mem, mut i.g, STACK)
+  let before = i.g.high
+  // A 1024-byte request needs fresh space, which the collector must allow.
+  assert next_room(mut i.mem, mut i.g, 1024u32) == before
+}
+"#)?
+        let body = "  let i = gaps.new()\n  gaps.probe(mut i)\n"
+        run(program(t.build_app(dir, library("gaps"), "", body, "")?, []))?
+    }
+}
+
 test "each host hold keeps an object and its children alive until released" {
     provide { Machine } {
         let t = tools()
