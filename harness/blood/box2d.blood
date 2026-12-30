@@ -1,8 +1,8 @@
 namespace harness
 
 // Box2D, a physics engine, in Java, as J2CL compiles it to WebAssembly with garbage collection. JetStream, a benchmark for browsers, has
-// it with 28 functions, 36 strings and a tag for the host to provide, of which it uses only the sine, and it keeps the result to
-// itself. This puts all of that into the module, so that every engine runs the same code, and adds what the other programs have.
+// it with 28 functions, 36 strings and a tag for the host to provide, of which it uses only the sine and a clock, and it keeps the
+// result to itself. This puts all of that into the module, so that every engine runs the same code, and adds what the other programs have.
 
 /// Where the source of the module changes.
 priv const IMPORT: str = "  (import \""
@@ -58,7 +58,8 @@ priv fn defined(line: str) -> Option<str> {
     match kind {
         "global" => .Some("  (global $ty (extern.convert_any (ref.i31 (i32.const $index))))")
         "tag" => .Some("  (tag $ty)")
-        "func" => .Some("  (func $ty ${if name == "Math.sin" { SINE.clone() } else { "unreachable" }})")
+        // The clock stands still: the times are not part of the result.
+        "func" => .Some("  (func $ty ${if name == "Math.sin" { SINE.clone() } else if name == "performance.now" { "(f64.const 0)" } else { "unreachable" }})")
         _ => .None
     }
 }
@@ -78,6 +79,7 @@ fn Tools.build_box2d(t: Tools) needs { Machine } fails { Failure } {
     }
     if changed != 65 { fail Failure { message: "Box2D: $changed imports instead of 65" } }
     out.push(RUN)
+    make_dir(t.programs(""))?
     let path = t.programs("box2d")
     write_text("$path.wat", out)?
     run(t.wasm_tools(["parse", "$path.wat", "-o", "$path.wasm"])?)?

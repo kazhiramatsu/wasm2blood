@@ -126,9 +126,7 @@ app.release(mut i, list)
 - `from_host(mut i, value)` makes an `anyref` of a number that stands for something of yours, and `to_host(i, object)` gives you the number back. Numbers whose upper half is `0x8000_0000` are not for you: as an `externref`, the module's own objects have those.
 - An instance has room for 3.25 GiB of objects. If that is not enough, it traps. Nothing is set aside before the module makes its first object, except for addresses.
 - Collecting stops the instance and visits everything that is still in use. It happens at the earliest when as much has been allocated as was in use after the last collection, and 4 MiB more. Objects do not move.
-- What such compilers write for browsers also needs functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself.
-
-SPEED
+- What such compilers write for browsers also needs functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself. Dart and Kotlin have thousands of these, and the packages for them **do not build yet**; see [Known limits](#known-limits).
 
 ### Threads
 
@@ -334,6 +332,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
+- **Many imported variables**: Blood does not accept a package whose module imports more than about 500 global variables or needs code for that many. Modules that Dart and Kotlin write for browsers import one for each string.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
 

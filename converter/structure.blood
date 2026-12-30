@@ -176,7 +176,7 @@ priv fn Structure.start(mut s: Structure, block: u32) {
     s.current = block
 }
 
-priv fn Structure.finish(mut s: Structure, end: End) {
+fn Structure.finish(mut s: Structure, end: End) {
     if s.current != NONE {
         s.blocks[s.current].last = s.flow.len().to_u32()
         s.blocks[s.current].end = end
@@ -189,7 +189,8 @@ priv fn Structure.set_label(mut s: Structure, label: u32, block: u32) {
     s.labels[label] = block
 }
 
-/// Collects the blocks. The first one is where the function starts.
+/// Collects the blocks. The first one is where the function starts. The last one stays open if the function may reach its end, which
+/// only one without a result does.
 fn Structure.read(mut s: Structure, ir: Arena, body: ListId) {
     s.loops.clear()
     s.blocks.clear()

@@ -36,6 +36,40 @@
   (func $new (param i32) (result (ref $box)) (struct.new $box (local.get 0)))
   (func $get (param (ref null $box)) (result i32) (struct.get $box $v (local.get 0)))
 
+  ;; The last thing that a function without a result does is not in a `return`.
+  (global $left (mut i32) (i32.const 0))
+  (func $leave (local $a (ref null $box)) (local $b (ref null $box))
+    (local.set $a (call $new (i32.const 8)))
+    (local.set $b (call $new (i32.const 90)))
+    (call $mess)
+    (global.set $left (i32.add (call $get (local.get $a)) (call $get (local.get $b)))))
+  (func $leave_after_a_loop (param $n i32) (local $a (ref null $box))
+    (local.set $a (call $new (i32.const 700)))
+    (loop $l
+      (call $mess)
+      (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (global.set $left (i32.add (global.get $left) (call $get (local.get $a)))))
+  (func (export "no result") (result i32)
+    (call $leave)
+    (call $leave_after_a_loop (i32.const 2))
+    (global.get $left))
+
+  ;; An object that only a reference of the host stands for, in a global variable.
+  (func (export "as a host's") (result i32)
+    ;; Away from the objects that stay, which share their lines of memory with others.
+    (call $mess)
+    (global.set $h (extern.convert_any (call $new (i32.const 61))))
+    (call $mess)
+    (call $get (ref.cast (ref $box) (any.convert_extern (global.get $h)))))
+  ;; Parts of the same array that overlap, in both directions.
+  (func (export "overlap") (param $to i32) (param $from i32) (result i32)
+    (local $a (ref $words))
+    (local.set $a (array.new_fixed $words 5 (i32.const 1) (i32.const 2) (i32.const 3) (i32.const 4) (i32.const 5)))
+    (array.copy $words $words (local.get $a) (local.get $to) (local.get $a) (local.get $from) (i32.const 4))
+    (i32.add (i32.mul (i32.const 1000) (array.get $words (local.get $a) (i32.const 1)))
+      (i32.add (i32.mul (i32.const 100) (array.get $words (local.get $a) (i32.const 2)))
+        (i32.add (i32.mul (i32.const 10) (array.get $words (local.get $a) (i32.const 3))) (array.get $words (local.get $a) (i32.const 4))))))
+
   (func (export "locals") (result i32)
     (local $a (ref null $box)) (local $b (ref null $box)) (local $c (ref null $box))
     (local.set $a (call $new (i32.const 1)))
@@ -207,6 +241,10 @@
     (local.get $s))
 )
 
+(assert_return (invoke "no result") (i32.const 798))
+(assert_return (invoke "as a host's") (i32.const 61))
+(assert_return (invoke "overlap" (i32.const 1) (i32.const 0)) (i32.const 1234))
+(assert_return (invoke "overlap" (i32.const 0) (i32.const 1)) (i32.const 3455))
 (assert_return (invoke "locals") (i32.const 4321))
 (assert_return (invoke "operands") (i32.const 5))
 (assert_return (invoke "ways" (i32.const 4) (i32.const 0)) (i32.const 432))
