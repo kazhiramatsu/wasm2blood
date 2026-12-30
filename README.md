@@ -187,8 +187,29 @@ The damage never spreads beyond the linear memory of that instance. The rest of 
 
 ## What works
 
-- **Supported**: the WebAssembly MVP (integers, floats, control flow, memory, indirect calls), sign extension, saturating conversions, `memory.copy`, `memory.fill`, and fixed-width SIMD (`v128`).
-- **Not supported**: relaxed SIMD, threads, exceptions, GC, reference types, multiple results, bulk table operations, passive data segments, imports other than functions, and files in WASI.
+wasm2blood translates the whole first version of WebAssembly, except for imported memories, tables and globals. This is how far it is with what came later:
+
+| Extension | Part of | Status | Notes |
+|---|---|---|---|
+| Sign extension | Wasm 2.0 | ✅ works | |
+| Saturating conversions | Wasm 2.0 | ✅ works | |
+| SIMD | Wasm 2.0 | ✅ works | all 236 instructions for `v128`, see [SIMD](#simd) |
+| Bulk memory | Wasm 2.0 | 🟡 partly | `memory.copy` and `memory.fill`, but no passive segments and nothing for tables |
+| Multiple results | Wasm 2.0 | next | of functions and blocks, also parameters of blocks |
+| Reference types | Wasm 2.0 | next | also several tables in a module |
+| Imported memories, tables and globals | Wasm 1.0 | later | needed for dynamic linking |
+| Extended constant expressions | Wasm 3.0 | later | needed for dynamic linking |
+| Relaxed SIMD | Wasm 3.0 | later | among others, multiplication and addition in one step |
+| Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
+| Threads | own proposal | later | shared memory and atomic instructions |
+| Tail calls | Wasm 3.0 | later | |
+| 64-bit memory | Wasm 3.0 | later | |
+| Several memories | Wasm 3.0 | later | |
+| Typed function references | Wasm 3.0 | later | |
+| Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
+| Wide arithmetic | own proposal | later | products of 64-bit numbers with 128 bits |
+
+A test compares this table with what the converter does. WASI is not an extension, but has a gap as well: [there are no files yet](#wasi).
 
 If a module needs something that is not supported, wasm2blood stops and lists the functions concerned. With `--allow-unsupported`, it translates the rest, and those functions trap when called.
 

@@ -1,0 +1,75 @@
+namespace harness
+
+// What the README says about the extensions of WebAssembly has to be true: each has modules here that the converter
+// translates or refuses. "Works" means all of them, "partly" some, and everything else none.
+
+const EXTENSIONS: [(str, str); 32] = [
+    ("Sign extension", r#"(module (func (export "f") (param i32) (result i32) (i32.extend8_s (local.get 0))))"#)
+    ("Saturating conversions", r#"(module (func (export "f") (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0))))"#)
+    ("SIMD", r#"(module (func (export "f") (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1))))"#)
+    ("Bulk memory", r#"(module (memory 1) (func (export "f") (memory.copy (i32.const 0) (i32.const 8) (i32.const 8))))"#)
+    ("Bulk memory", r#"(module (memory 1) (func (export "f") (memory.fill (i32.const 0) (i32.const 8) (i32.const 8))))"#)
+    ("Bulk memory", r#"(module (memory 1) (data $d "abc") (func (export "f") (memory.init $d (i32.const 0) (i32.const 0) (i32.const 3)) (data.drop $d)))"#)
+    ("Bulk memory", r#"(module (table 2 funcref) (elem $e func $g) (func $g) (func (export "f") (table.init $e (i32.const 0) (i32.const 0) (i32.const 1)) (elem.drop $e)))"#)
+    ("Bulk memory", r#"(module (table 2 funcref) (func (export "f") (table.copy (i32.const 0) (i32.const 1) (i32.const 1))))"#)
+    ("Multiple results", r#"(module (func (export "f") (result i32 i32) (i32.const 1) (i32.const 2)))"#)
+    ("Multiple results", r#"(module (func (export "f") (result i32) (i32.const 1) (block (param i32) (result i32) (i32.const 2) (i32.add))))"#)
+    ("Reference types", r#"(module (table 1 externref) (func (export "f") (param externref) (table.set 0 (i32.const 0) (local.get 0))))"#)
+    ("Reference types", r#"(module (table 1 funcref) (func (export "f") (result i32) (table.size 0)))"#)
+    ("Reference types", r#"(module (type $t (func)) (table $a 1 funcref) (table $b 1 funcref) (elem (table $b) (i32.const 0) func $g) (func $g) (func (export "f") (call_indirect $b (type $t) (i32.const 0))))"#)
+    ("Imported memories, tables and globals", r#"(module (import "e" "m" (memory 1)))"#)
+    ("Imported memories, tables and globals", r#"(module (import "e" "t" (table 1 funcref)))"#)
+    ("Imported memories, tables and globals", r#"(module (import "e" "g" (global i32)))"#)
+    ("Extended constant expressions", r#"(module (global i32 (i32.add (i32.const 1) (i32.const 2))))"#)
+    ("Relaxed SIMD", r#"(module (func (export "f") (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))"#)
+    ("Exceptions", r#"(module (tag $e (param i32)) (func (export "f") (throw $e (i32.const 1))))"#)
+    ("Exceptions", r#"(module (tag $e) (func (export "f") (block $h (try_table (catch $e $h) (nop)))))"#)
+    ("Threads", r#"(module (memory 1 1 shared))"#)
+    ("Threads", r#"(module (memory 1) (func (export "f") (result i32) (i32.atomic.rmw.add (i32.const 0) (i32.const 1))))"#)
+    ("Tail calls", r#"(module (func $g) (func (export "f") (return_call $g)))"#)
+    ("Tail calls", r#"(module (type $t (func)) (table 1 funcref) (func (export "f") (return_call_indirect (type $t) (i32.const 0))))"#)
+    ("64-bit memory", r#"(module (memory i64 1))"#)
+    ("64-bit memory", r#"(module (table i64 1 funcref))"#)
+    ("Several memories", r#"(module (memory 1) (memory 1))"#)
+    ("Typed function references", r#"(module (type $t (func)) (func (export "f") (param (ref $t)) (call_ref $t (local.get 0))))"#)
+    ("Garbage collection", r#"(module (type $p (struct (field i32))))"#)
+    ("Garbage collection", r#"(module (type $a (array i8)))"#)
+    ("Garbage collection", r#"(module (func (export "f") (param i31ref)))"#)
+    ("Wide arithmetic", r#"(module (func (export "f") (param i64 i64) (result i64) (i64.mul_wide_u (local.get 0) (local.get 1)) (drop)))"#)
+]
+
+/// The third column of the row that begins with `title`.
+priv fn status(readme: str, title: str) -> Option<str> {
+    for line in readme.lines() {
+        if line.starts_with("| $title |") { return .Some(line.split("|")[3].trim().clone()) }
+    }
+    .None
+}
+
+test "the README knows which extensions work" {
+    provide { Machine } {
+        let t = tools()
+        let (dir, readme) = (t.scratch("extensions")?, read_text(t.at("README.md"))?)
+        let (all, done): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+        for i in 0..EXTENSIONS.len() {
+            let (title, text) = EXTENSIONS[i]
+            let path = t.assemble("$dir/m$i", text)?
+            // A module that is wrong itself would be refused for that.
+            run(t.wasm_tools(["validate", "--features", "all", path.clone()])?)?
+            let ok = t.translate(path, [])?.ok
+            all.insert(title.clone(), (all.get(title) ?? 0) + 1)
+            if ok { done.insert(title.clone(), (done.get(title) ?? 0) + 1) }
+        }
+        let rows = 0u64
+        let mistakes: Vec<str> = []
+        for title in all.keys_view() {
+            let (of, works) = (all.get(title) ?? 0, done.get(title) ?? 0)
+            let said = status(readme, title) ?? "nothing"
+            let right = if works == of { said == "✅ works" } else if works > 0 { said == "🟡 partly" } else { said == "next" || said == "later" }
+            if !right { mistakes.push("$title: $works of $of modules, but the README says $said") }
+            rows += 1
+        }
+        for mistake in mistakes { warn(mistake) }
+        assert mistakes.is_empty() && rows == 17
+    }
+}
