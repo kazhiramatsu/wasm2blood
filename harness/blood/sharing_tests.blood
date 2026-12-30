@@ -213,9 +213,8 @@ priv fn swap_byte(mut bytes: [u8], value: i32) -> i32 {
   old.to_i32()
 }
 priv fn import_host_swap(mut g: G, value: i32) -> i32 {
-  g.shared.state.with_mutex { mut ram =>
-    let n = shared_len(ram)
-    swap_byte(mut ram.bytes[0..n], value)
+  g.shared.state.with_mutex { mut locked =>
+    locked.access { mut ram, pages => swap_byte(mut ram, value) }
   }
 }
 "#)?
@@ -511,6 +510,70 @@ test "shared memory64 bytes and notifications distinguish addresses four GiB apa
     }
 }
 
+test "independently translated packages share one handle, growth and wait queue" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_packages")?
+        let owner = t.assemble("$dir/vault", r#"(module
+            (memory (export "shared") 1 2 shared)
+            (data (i32.const 8) "A"))"#)?
+        let reader = t.assemble("$dir/reader", r#"(module
+            (memory (import "vault" "shared") 1 2 shared)
+            (func (export "await_word") (result i32)
+                (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 5000000000)))
+            (func (export "end_word") (result i32) (i32.load16_u (i32.const 131070)))
+            (func (export "end_lane") (result i32)
+                (i16x8.extract_lane_u 7 (v128.load (i32.const 131056))))
+            (func (export "value") (result i32) (i32.load (i32.const 65536))))"#)?
+        let writer = t.assemble("$dir/writer", r#"(module
+            (memory (import "vault" "shared") 1 2 shared)
+            (data (i32.const 9) "B")
+            (func (export "publish") (result i32)
+                (drop (memory.grow (i32.const 1)))
+                (i32.store (i32.const 65536) (i32.const 42))
+                (i32.store16 (i32.const 131070) (i32.const 0xcafe))
+                (memory.atomic.notify (i32.const 0) (i32.const 1)))
+            (func (export "again") (result i32)
+                (memory.atomic.notify (i32.const 0) (i32.const 1))))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/vault"]))?
+        run(program(t.converter(), [reader, "--shared-with", "vault", "-o", "$dir/reader"]))?
+        run(program(t.converter(), [writer, "--shared-with", "vault", "-o", "$dir/writer"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let first = vault.new()
+  let memory = vault.memory_handle(first)
+  vault.close_instance(move first)
+  provide { std.tasks.PoolTasks } {
+    let answers = std.tasks.run_workers(2) { worker =>
+      if worker == 0 {
+        let i = reader.new_in(memory)
+        assert reader.await_word(mut i) == 0
+        assert reader.memory_pages(i) == 2 && reader.read_bytes(i, 8, 2) == b"AB"
+        assert reader.end_word(mut i) == 0xcafe && reader.end_lane(mut i) == 0xcafe
+        let answer = reader.value(mut i)
+        reader.close_instance(move i)
+        answer
+      } else {
+        let i = writer.new_in(memory)
+        let start = std.sync.wait_clock_ns()
+        let n = writer.publish(mut i)
+        while n == 0 {
+          assert std.sync.wait_clock_ns() - start < 5000000000u64
+          n = writer.again(mut i)
+        }
+        writer.close_instance(move i)
+        n
+      }
+    }
+    assert answers[0] == 42 && answers[1] == 1
+  }
+  memory.release()
+}
+"#
+        run(program(t.build_workspace(dir, ["vault", "reader", "writer"], body)?, []))?
+    }
+}
+
 test "only the selected memory and file helpers take names away from exports" {
     provide { Machine } {
         let t = tools()
@@ -543,6 +606,10 @@ test "the shared option rejects incompatible memories and allocators explicitly"
             assert !made.ok && made.err.contains("--shared needs exactly one memory")
         }
         let memory = t.assemble("$dir/fast", "(module (memory 1 2 shared))")?
+        for owner in ["../outside", "std", "duplicate"] {
+            let made = t.translate(memory, ["--name", "duplicate", "--shared-with", owner.clone()])?
+            assert !made.ok && made.err.contains("--shared-with needs the name of another Blood package")
+        }
         let fast = t.translate(memory, ["--shared", "--fast"])?
         assert !fast.ok && fast.err.contains("--shared keeps the module's own malloc")
         let family = t.translate(memory, ["--shared", "--malloc-fns", "malloc=1,free=2"])?

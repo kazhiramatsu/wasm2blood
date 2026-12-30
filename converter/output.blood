@@ -44,6 +44,7 @@ pub struct Plan {
     asks: Asks
     strict: bool
     shared: bool = false
+    shared_with: Option<str> = .None
     x64: bool
     /// The module has instructions for vectors.
     vectors: bool
@@ -79,15 +80,20 @@ fn write_header(mut out: std.bytes.Bytes, name: str) {
 
 /// No capabilities: the translated library can compute, but cannot touch files, the network or the clock.
 fn write_manifest(mut out: std.bytes.Bytes, p: Plan) {
-    out.push_str("Package {\n    name: \"${p.name}\"\n    version: \"0.1.0\"\n    caps: []\n}\n")
+    out.push_str("Package {\n    name: \"${p.name}\"\n    version: \"0.1.0\"\n")
+    if p.shared_with is .Some(name) { out.push_str("    deps: [Dep { name: \"$name\", caps: [] }]\n") }
+    out.push_str("    caps: []\n}\n")
 }
+
+priv fn Plan.owner(p: Plan) -> str { if p.shared_with is .Some(name) { "$name." } else { "" } }
 
 fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     write_header(mut out, p.name)
     let wide = p.module.wide
+    out.push_str("priv const SHARED: bool = ${p.shared}\n")
     if wide { out.push_str("priv const RESERVED: u64 = ${p.module.reserved()}u64\npriv const LEN: u64 = ${p.module.reserved() + (16 << 20)}u64\n\n") }
     out.push_str(if wide { MEMORY64 } else { MEMORY32 })
-    write_accesses(mut out, MEMORY, wide)
+    write_accesses(mut out, MEMORY, wide, p.shared)
     if p.strict {
         out.push_str(if wide { STRICT64 } else { STRICT32 })
         write_accesses(mut out, STRICT, wide)
@@ -97,7 +103,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.module.keeps { out.push_str(TABLES) }
     if p.exceptions { write_exceptions(mut out, p.module) }
     if p.vectors {
-        write_accesses(mut out, SIMD, wide)
+        write_accesses(mut out, SIMD, wide, p.shared)
         out.push_str(if p.x64 { SIMD_X64 } else { SIMD_ANY })
         out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
     }
@@ -111,8 +117,11 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
     if p.shared {
-        out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.memories[0].max}i32\n")
-        write_copies(mut out, SHARING, wide, ["address", "at", "len"])
+        if p.shared_with is .None {
+            out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.memories[0].max}i32\npriv const SHARED_WIDE: bool = $wide\n")
+            write_copies(mut out, SHARING, wide, ["address", "at"])
+        }
+        write_copies(mut out, ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["at", "len"])
     }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
@@ -130,12 +139,11 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
 }
 
 /// Loads and stores, whose addresses have 64 bits if any memory is wide.
-priv fn write_accesses(mut out: std.bytes.Bytes, text: str, wide: bool) {
-    if !wide {
-        out.push_str(text)
-        return
-    }
-    out.push_str(text.replace("address: i32", "address: i64").replace("address.to_u32().to_u64()", "place(address)"))
+priv fn write_accesses(mut out: std.bytes.Bytes, text: str, wide: bool, shared: bool = false) {
+    // A lock lends just the visible bytes, even if the owner reserved more.
+    if shared { write_accesses(mut out, text.replace("..LEN]", "..]"), wide) }
+    else if wide { out.push_str(text.replace("address: i32", "address: i64").replace("address.to_u32().to_u64()", "place(address)")) }
+    else { out.push_str(text) }
 }
 
 /// Functions with addresses and counts, of which the parameters `numbers` then have 64 bits.
@@ -183,14 +191,14 @@ priv fn Module.first_memory(m: Module) -> Memory { if m.memories.is_empty() { Me
 priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files: bool) {
     let mem = p.module.first_memory()
     let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(0))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
-    out.push_str("  let (first, most): (i32, i32) = $limits\n  let h = shared_memory(first, most)\n")
+    out.push_str("  let (first, most): (i32, i32) = $limits\n  let h = ${p.owner()}shared_memory(first, most)\n")
     let args = if files { ", directories" } else { "" }
     out.push_str("  let i = new_in(h$args)\n  h.release()\n  i\n}\n\n")
     out.push_str("/// Creates an instance on the given shared memory, including active segments and the start function.\n")
     let params = if files { ", directories: Vec<Directory> = []" } else { "" }
-    out.push_str("pub fn new_in(owner: SharedMemory$params) -> Instance${asks.clause()} {\n")
-    out.push_str("  let (pages, most_pages) = owner.state.with_mutex { mut ram => (ram.pages, ram.limit) }\n")
-    out.push_str("  assert pages >= ${mem.pages}i32 && most_pages <= ${mem.max}i32\n")
+    out.push_str("pub fn new_in(owner: ${p.owner()}SharedMemory$params) -> Instance${asks.clause()} {\n")
+    out.push_str("  let (pages, most_pages, wide) = owner.limits()\n")
+    out.push_str("  assert wide == ${mem.wide} && pages >= ${mem.pages}i32 && most_pages <= ${mem.max}i32\n")
     if mem.data_end > mem.pages << 16 { out.push_str("  assert pages.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
 }
 
@@ -209,7 +217,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     let linear = if p.shared { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
-    if p.shared { out.push_str(", priv shared: SharedMemory") }
+    if p.shared { out.push_str(", priv shared: ${p.owner()}SharedMemory") }
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
     let files = wasi && p.module.has_files
@@ -315,9 +323,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     for i in 0..p.data_files.len() {
         if p.shared && !(p.data_files[i].into is .Passive) {
-            out.push_str("  owner.state.with_mutex { mut ram => data_$i(mut ram.bytes")
+            out.push_str("  owner.state.with_mutex { mut locked => locked.access { mut ram, extent => data_$i(mut ram")
             if p.data_files[i].into is .Segment(s) { out.push_str("[b$s..b$s + ${p.module.data[s].bytes.len}u64]") }
-            out.push_str(") }\n")
+            out.push_str(") } }\n")
             continue
         }
         out.push_str("  data_$i(mut ")
@@ -344,7 +352,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
         out.push_str(if files { " needs { std.sys.Fs } { close_files(mut i); release_instance(move i) }\n" } else { " { release_instance(move i) }\n" })
         // As for a private memory, the script harness reads the exports after memory_pages.
-        out.push_str("\n/// Current size of the shared memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { shared_pages(i.g.shared) }\n")
+        out.push_str("\n/// Current size of the shared memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { i.g.shared.pages() }\n")
     } else {
         write_copies(mut out, if p.module.heap { ACCESSORS.replace("i.mem", "i.g.m0") } else { ACCESSORS.clone() }, memory.wide, ["at", "len"])
     }
@@ -582,7 +590,7 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
     if p.shared {
-        out.push_str("\n// Use g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }.\n")
+        out.push_str("\n// Use g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }.\n")
         out.push_str("// Do not wait or call back into the module while holding the lock.\n")
     }
     let seen: Set<str> = Set.new()
@@ -763,6 +771,7 @@ priv fn reserve_after(mut names: Set<u64>, text: str, start: str) {
 /// only get a `_` that it does not need.
 priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
+    let _ = names.insert(hash_of("SHARED"))
     for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, REFERENCES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         reserve_after(mut names, text, "fn ")
     }
@@ -771,8 +780,12 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         reserve_after(mut names, if p.shared { FILE_SHARING } else { FILE_MEMORY }, "priv fn ")
     }
     if p.shared {
-        reserve_after(mut names, SHARING, "fn ")
-        reserve_after(mut names, SHARING, "struct ")
+        if p.shared_with is .None {
+            reserve_after(mut names, SHARING, "fn ")
+            reserve_after(mut names, SHARING, "struct ")
+            for name in ["SHARED_LIMIT", "SHARED_WIDE"] { let _ = names.insert(hash_of(name)) }
+        }
+        reserve_after(mut names, ATTACHMENT, "fn ")
         if wasi { reserve_after(mut names, WASI_SHARED, "priv fn ") }
         for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
     }

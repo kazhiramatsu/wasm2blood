@@ -139,8 +139,7 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
     if e.shared && n.c < FIRST_ACCESS {
         // Wait must sleep outside the lock. The runtime registers the waiter
         // under the lock and checks the address there, just like notify.
-        e.put(if n.c == NOTIFY { "shared_notify" } else if n.c == WAIT32 { "shared_wait32" } else { "shared_wait64" })
-        e.put("(g.shared, ")
+        e.put(if n.c == NOTIFY { "g.shared.notify(" } else if n.c == WAIT32 { "g.shared.wait32(" } else { "g.shared.wait64(" })
         e.value(ir, address)
         e.put(", ")
         e.number(n.a)

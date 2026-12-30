@@ -155,19 +155,19 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
                     if p.shared && of_files {
                         // Retain a lower bound on the size through a blocking file operation.
                         // The file helpers lock the memory around each access.
-                        out.push_str("\n  g.pages = shared_pages(g.shared)\n  let m: Vec<u8> = []\n  files_$name(mut m, mut g")
+                        out.push_str("\n  g.pages = g.shared.pages()\n  let m: Vec<u8> = []\n  files_$name(mut m, mut g")
                         write_arguments(mut out, t)
                         out.push_str(")\n}\n")
                         continue
                     }
                     if p.shared {
                         if is_pure(name) {
-                            out.push_str(" g.shared.state.with_mutex { mut ram => wasi_$name(mut ram.bytes, ram.pages")
+                            out.push_str(" g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => wasi_$name(mut ram, pages")
                         } else {
                             out.push_str(" shared_wasi_$name(mut g")
                         }
                         write_arguments(mut out, t)
-                        out.push_str(if is_pure(name) { ") } }\n" } else { ") }\n" })
+                        out.push_str(if is_pure(name) { ") } } }\n" } else { ") }\n" })
                         continue
                     }
                     // It counts the bytes that it has given.

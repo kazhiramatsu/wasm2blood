@@ -1,0 +1,32 @@
+
+/// Keep the memory for another instance, even after this one has been closed.
+pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
+
+/// Releases this instance's handle. The last one frees the memory.
+priv fn release_instance(move i: Instance) {
+  let Instance { mem: _, g } = move i
+  let G { shared, .. } = move g
+  shared.release()
+}
+
+/// A borrowed slice could outlive the lock. Return a copy instead.
+pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
+  shared_read(i.g.shared, at, len)
+}
+
+priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
+  let from = at.to_u32().to_u64()
+  let size = len.to_u32().to_u64()
+  m.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    assert from <= ram.len() && size <= ram.len() - from
+    ram[from..from + size].to_vec()
+  } }
+}
+
+pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
+  let from = at.to_u32().to_u64()
+  i.g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    assert from <= ram.len() && bytes.len() <= ram.len() - from
+    let _n = std.slice.copy_from(mut ram[from..from + bytes.len()], bytes)
+  } }
+}
