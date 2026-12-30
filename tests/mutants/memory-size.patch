@@ -4,8 +4,8 @@
              // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
              if n.b == 1 { e.put(".clone()") }
          }
--        MEM_SIZE => { if e.shared { e.put("shared_pages(g.shared)") } else { e.pages(n.a) } }
-+        MEM_SIZE => { if e.shared { e.put("shared_pages(g.shared)") } else { e.pages(0) } }
+-        MEM_SIZE => { if e.shared { e.put("g.shared.pages()") } else { e.pages(n.a) } }
++        MEM_SIZE => { if e.shared { e.put("g.shared.pages()") } else { e.pages(0) } }
          IN_MEMORY => e.value(ir, node_id(n.a))
          ALIGN => e.aligned(ir, n)
          SOME => {

@@ -3,7 +3,8 @@
 /// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
-  if w.len() != LEN { assert false }
+  // A shared memory lends only the pages in use, always in strict mode.
+  if !SHARED && w.len() != LEN { assert false }
   w
 }
 
@@ -45,6 +46,11 @@ priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
 /// library has a function for two bytes that reads them one by one, which ends up as one load only without a sign.
 @inline(always) @overflow(wrap)
 priv fn half(m: [u8], address: i32, offset: u64) -> u16 {
+  if SHARED {
+    // There need be only two visible bytes left, even at the end of a page.
+    let at = address.to_u32().to_u64() + offset
+    return m[at].to_u16() | (m[at + 1].to_u16() << 8u16)
+  }
   std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_u16()
 }
 @inline(always) @overflow(wrap)

@@ -48,7 +48,7 @@ fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             let caught = if p.asks.func(allocator).throws { " catch { _ => { assert false; 0i32 } }" } else { "" }
             out.push_str("  let at = f$allocator(mut m, mut g, answer.len().to_u32().to_i32())$caught\n")
             if p.shared {
-                out.push_str("  g.shared.state.with_mutex { mut ram =>\n    let n = shared_len(ram)\n    callbacks_place(mut ram.bytes[0..n], answer, at)\n  }\n}\n")
+                out.push_str("  g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => callbacks_place(mut ram, answer, at) } }\n}\n")
             } else {
                 out.push_str("  callbacks_place(mut m, answer, at)\n}\n")
             }

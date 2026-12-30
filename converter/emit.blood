@@ -818,7 +818,7 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
             if n.b == 1 { e.put(".clone()") }
         }
-        MEM_SIZE => { if e.shared { e.put("shared_pages(g.shared)") } else { e.pages(n.a) } }
+        MEM_SIZE => { if e.shared { e.put("g.shared.pages()") } else { e.pages(n.a) } }
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
         SOME => {
@@ -851,7 +851,7 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         }
         MEM_GROW => {
             if e.shared {
-                e.put("shared_grow(g.shared, ")
+                e.put("g.shared.grow(")
             } else if n.b == e.shift {
                 e.put("grow(mut g, ")
             } else {
@@ -1263,9 +1263,9 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
 
 /// In shared mode operands are already in slots. No other access, call or
 /// computation that could trap runs while this instruction holds the lock.
-fn Emit.open_memory(mut e: Emit) { if e.shared { e.put("g.shared.state.with_mutex({ mut ram => ") } }
+fn Emit.open_memory(mut e: Emit) { if e.shared { e.put("g.shared.state.with_mutex({ mut locked => locked.access { mut ram, extent => ") } }
 
-fn Emit.close_memory(mut e: Emit) { if e.shared { e.put(" })") } }
+fn Emit.close_memory(mut e: Emit) { if e.shared { e.put(" } })") } }
 
 /// The memory, the address and the offset of an access.
 fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
@@ -1293,13 +1293,13 @@ fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
 /// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
-    if e.shared { e.put("ram.bytes"); return }
+    if e.shared { e.put("ram"); return }
     e.put(if memory == 0 { "m" } else { "g.m" })
     if memory > 0 { e.number(memory - e.shift) }
 }
 
 priv fn Emit.pages(mut e: Emit, memory: u32) {
-    if e.shared { e.put("ram.pages"); return }
+    if e.shared { e.put("extent"); return }
     e.put("g.pages")
     if memory > e.shift { e.number(memory - e.shift) }
 }

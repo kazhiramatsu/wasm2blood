@@ -29,6 +29,8 @@ pub struct Arguments {
     strict: bool
     @cli.Command(help: "Let instances on different threads use one shared memory. Implies --strict and keeps the module's malloc")
     shared: bool
+    @cli.Command(value_name: "PACKAGE", help: "Use the shared memory type of another --shared package in this Blood workspace. Implies --shared")
+    shared_with: Option<str>
     @cli.Command(help: "Prefer SIMD that is fast on x64 to SIMD that is fast on ARM; the package still runs on both")
     x64: bool
     @cli.Command(short: "j", value_name: "N", help: "Threads (default: all cores)")
@@ -69,6 +71,12 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
         fail Error { message: "\"$name\" is not a usable package name; pass --name with lowercase letters, digits and _" }
     }
 
+    if a.shared_with is .Some(owner) {
+        if !is_package_name(owner) || owner == name || owner == "std" {
+            fail Error { message: "--shared-with needs the name of another Blood package" }
+        }
+    }
+    let shared = a.shared || a.shared_with.is_some()
     let wasm = std.sys.Fs.read(a.input)?
     let staging = "${a.out}/.wasm2blood-staging"
     std.sys.Fs.make_dir_all(a.out)?
@@ -78,7 +86,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     let threads = a.threads ?? std.tasks.Tasks.width()
     let options = Options {
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
-        allow_unsupported: a.allow_unsupported, strict: a.strict || a.shared, shared: a.shared, x64: a.x64
+        allow_unsupported: a.allow_unsupported, strict: a.strict || shared, shared, shared_with: a.shared_with.clone(), x64: a.x64
         state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
         threads: if threads == 0 { 1 } else { threads }
     }

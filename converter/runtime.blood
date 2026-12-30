@@ -7,7 +7,8 @@ const MEMORY: str = r##"// Linear memory. See memory32.blood for `LEN`, or memor
 /// The view of the memory that a function works with. It has checked its length, so nothing else has to.
 @inline(always)
 priv fn own(mut w: [u8]) -> [u8] from { w } {
-  if w.len() != LEN { assert false }
+  // A shared memory lends only the pages in use, always in strict mode.
+  if !SHARED && w.len() != LEN { assert false }
   w
 }
 
@@ -49,6 +50,11 @@ priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
 /// library has a function for two bytes that reads them one by one, which ends up as one load only without a sign.
 @inline(always) @overflow(wrap)
 priv fn half(m: [u8], address: i32, offset: u64) -> u16 {
+  if SHARED {
+    // There need be only two visible bytes left, even at the end of a page.
+    let at = address.to_u32().to_u64() + offset
+    return m[at].to_u16() | (m[at + 1].to_u16() << 8u16)
+  }
   std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_u16()
 }
 @inline(always) @overflow(wrap)
@@ -3374,8 +3380,8 @@ const SHARING: str = r##"
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-priv linear struct SharedBytes { bytes: Vec<u8>, pages: i32, limit: i32, waiters: Vec<Registration> }
-pub linear struct SharedMemory { priv state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
+pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
+pub linear struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
@@ -3399,19 +3405,14 @@ pub fn SharedMemory.release(move m: SharedMemory) {
   }
 }
 
-/// Keep the memory for another instance, even after this one has been closed.
-pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
-
-/// Releases this instance's handle. The last one frees the memory.
-priv fn release_instance(move i: Instance) {
-  let Instance { mem: _, g } = move i
-  let G { shared, .. } = move g
-  shared.release()
+/// The current size, maximum size and address width used to check an import.
+pub fn SharedMemory.limits(m: SharedMemory) -> (i32, i32, bool) {
+  m.state.with_mutex { mut ram => (ram.pages, ram.limit, SHARED_WIDE) }
 }
 
-priv fn shared_pages(m: SharedMemory) -> i32 { m.state.with_mutex { mut ram => ram.pages } }
+pub fn SharedMemory.pages(m: SharedMemory) -> i32 { m.state.with_mutex { mut ram => ram.pages } }
 
-priv fn shared_grow(m: SharedMemory, count: i32) -> i32 {
+pub fn SharedMemory.grow(m: SharedMemory, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
     let old = ram.pages
     if count.to_u32() > (ram.limit - old).to_u32() { -1i32 } else {
@@ -3421,36 +3422,18 @@ priv fn shared_grow(m: SharedMemory, count: i32) -> i32 {
   }
 }
 
-/// The part of ram.bytes an import may use while holding the lock.
-priv fn shared_len(ram: SharedBytes) -> u64 { ram.pages.to_u32().to_u64() << 16u64 }
-
-/// A borrowed slice could outlive the lock. Return a copy instead.
-pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
-  shared_read(i.g.shared, at, len)
-}
-
-priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
-  let from = at.to_u32().to_u64()
-  let size = len.to_u32().to_u64()
-  m.state.with_mutex { mut ram =>
-    let end = shared_len(ram)
-    assert from <= end && size <= end - from
-    ram.bytes[from..from + size].to_vec()
-  }
-}
-
-pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
-  let from = at.to_u32().to_u64()
-  i.g.shared.state.with_mutex { mut ram =>
-    let end = shared_len(ram)
-    assert from <= end && bytes.len() <= end - from
-    let _n = std.slice.copy_from(mut ram.bytes[from..from + bytes.len()], bytes)
-  }
+/// Lend only the visible bytes while holding the lock. No package importing
+/// the memory can change the page count, reserved area or wait queue here.
+@inline(always)
+pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) -> T {
+  let pages = ram.pages
+  use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
 // A notification may wake either width of wait at this byte address. Leave
 // removal to the waiter, and never count an already signalled latch twice.
-priv fn shared_notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
+pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
+  assert offset <= 0xffff_ffffu64
   m.state.with_mutex { mut ram =>
     let at = within(address, offset, 4u64, ram.pages)
     let key = at.to_u32().to_u64()
@@ -3468,15 +3451,16 @@ priv fn shared_notify(m: SharedMemory, address: i32, offset: u64, count: i32) ->
   }
 }
 
-priv fn shared_wait32(m: SharedMemory, address: i32, offset: u64, expected: i32, limit: i64) -> i32 {
+pub fn SharedMemory.wait32(m: SharedMemory, address: i32, offset: u64, expected: i32, limit: i64) -> i32 {
   shared_wait(m, address, offset, expected.to_i64(), limit, false)
 }
 
-priv fn shared_wait64(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64) -> i32 {
+pub fn SharedMemory.wait64(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64) -> i32 {
   shared_wait(m, address, offset, expected, limit, true)
 }
 
 priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
+  assert offset <= 0xffff_ffffu64
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
   let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
@@ -3507,6 +3491,40 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
 }
 "##
 
+const ATTACHMENT: str = r##"
+/// Keep the memory for another instance, even after this one has been closed.
+pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
+
+/// Releases this instance's handle. The last one frees the memory.
+priv fn release_instance(move i: Instance) {
+  let Instance { mem: _, g } = move i
+  let G { shared, .. } = move g
+  shared.release()
+}
+
+/// A borrowed slice could outlive the lock. Return a copy instead.
+pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
+  shared_read(i.g.shared, at, len)
+}
+
+priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
+  let from = at.to_u32().to_u64()
+  let size = len.to_u32().to_u64()
+  m.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    assert from <= ram.len() && size <= ram.len() - from
+    ram[from..from + size].to_vec()
+  } }
+}
+
+pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
+  let from = at.to_u32().to_u64()
+  i.g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    assert from <= ram.len() && bytes.len() <= ram.len() - from
+    let _n = std.slice.copy_from(mut ram[from..from + bytes.len()], bytes)
+  } }
+}
+"##
+
 const WASI_SHARED: str = r##"
 // Never hold the memory lock over a call to the host. A worker may be
 // blocked on input while another one needs to read or write the memory.
@@ -3514,44 +3532,44 @@ const WASI_SHARED: str = r##"
 
 priv fn shared_wasi_args_sizes_get(mut g: G, count: i32, size: i32) -> i32 needs { Wasi } {
   let texts = Wasi.arguments()
-  g.shared.state.with_mutex { mut ram => wasi_sizes(mut ram.bytes, ram.pages, texts, count, size) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_sizes(mut ram, extent, texts, count, size) } }
 }
 
 priv fn shared_wasi_environ_sizes_get(mut g: G, count: i32, size: i32) -> i32 needs { Wasi } {
   let texts = Wasi.environment()
-  g.shared.state.with_mutex { mut ram => wasi_sizes(mut ram.bytes, ram.pages, texts, count, size) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_sizes(mut ram, extent, texts, count, size) } }
 }
 
 priv fn shared_wasi_args_get(mut g: G, places: i32, buffer: i32) -> i32 needs { Wasi } {
   let texts = Wasi.arguments()
-  g.shared.state.with_mutex { mut ram => wasi_texts(mut ram.bytes, ram.pages, texts, places, buffer) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_texts(mut ram, extent, texts, places, buffer) } }
 }
 
 priv fn shared_wasi_environ_get(mut g: G, places: i32, buffer: i32) -> i32 needs { Wasi } {
   let texts = Wasi.environment()
-  g.shared.state.with_mutex { mut ram => wasi_texts(mut ram.bytes, ram.pages, texts, places, buffer) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_texts(mut ram, extent, texts, places, buffer) } }
 }
 
 priv fn shared_wasi_clock_time_get(mut g: G, clock: i32, precision: i64, out: i32) -> i32 needs { Wasi } {
   if clock.to_u32() > 3 { return WASI_INVAL }
-  if !wasi_has(shared_pages(g.shared), out, 8) { return WASI_FAULT }
+  if !wasi_has(g.shared.pages(), out, 8) { return WASI_FAULT }
   let time = Wasi.now(clock != 0i32)
-  g.shared.state.with_mutex { mut ram => wasi_set64(mut ram.bytes, out, time) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_set64(mut ram, out, time) } }
   0i32
 }
 
 priv fn shared_wasi_random_get(mut g: G, buffer: i32, len: i32) -> i32 needs { Wasi } {
   let (from, size) = (buffer.to_u32().to_u64(), len.to_u32().to_u64())
-  if !wasi_has(shared_pages(g.shared), buffer, size) { return WASI_FAULT }
+  if !wasi_has(g.shared.pages(), buffer, size) { return WASI_FAULT }
   let part = std.Vec.zeroed_u8(if size < 65536 { size } else { 65536 })
   let copied = 0u64
   while copied < size {
     let n = if size - copied < part.len() { size - copied } else { part.len() }
     Wasi.random(mut part[..n], g.random)
     let at = from + copied
-    g.shared.state.with_mutex { mut ram =>
-      let _ = std.slice.copy_from(mut ram.bytes[at..at + n], part[..n])
-    }
+    g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+      let _ = std.slice.copy_from(mut ram[at..at + n], part[..n])
+    } }
     g.random += n
     copied += n
   }
@@ -3566,63 +3584,63 @@ priv fn shared_wasi_proc_exit(mut g: G, code: i32) needs { Wasi } {
 @overflow(wrap)
 priv fn shared_wasi_fd_fdstat_get(mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
   if fd.to_u32() > 2 { return WASI_BADF }
-  if !wasi_has(shared_pages(g.shared), out, 24) { return WASI_FAULT }
+  if !wasi_has(g.shared.pages(), out, 24) { return WASI_FAULT }
   let terminal = Wasi.is_terminal(fd)
-  g.shared.state.with_mutex { mut ram =>
-    wasi_set64(mut ram.bytes, out, if terminal { 2u64 } else { 0u64 })
-    wasi_set64(mut ram.bytes, out + 8i32, if fd == 0i32 { 2u64 } else { 64u64 })
-    wasi_set64(mut ram.bytes, out + 16i32, 0)
-  }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    wasi_set64(mut ram, out, if terminal { 2u64 } else { 0u64 })
+    wasi_set64(mut ram, out + 8i32, if fd == 0i32 { 2u64 } else { 64u64 })
+    wasi_set64(mut ram, out + 16i32, 0)
+  } }
   0i32
 }
 
 priv fn shared_wasi_fd_write(mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
   if fd != 1i32 && fd != 2i32 { return WASI_BADF }
   let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
-  let data: Option<std.bytes.Bytes> = g.shared.state.with_mutex { mut ram =>
-    if !wasi_buffers(ram.bytes, ram.pages, list, count) || !wasi_has(ram.pages, out, 4) { .None }
+  let data: Option<std.bytes.Bytes> = g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    if !wasi_buffers(ram, extent, list, count) || !wasi_has(extent, out, 4) { .None }
     else {
       let all = std.bytes.Bytes.new()
       for i in 0..many {
-        let from = wasi_get(ram.bytes, first + i * 8)
-        let len = wasi_get(ram.bytes, first + i * 8 + 4)
-        all.push_bytes(ram.bytes[from..from + len])
+        let from = wasi_get(ram, first + i * 8)
+        let len = wasi_get(ram, first + i * 8 + 4)
+        all.push_bytes(ram[from..from + len])
       }
       .Some(move all)
     }
-  }
+  } }
   let .Some(all) = data else { return WASI_FAULT }
   if all.len() > 0 && !Wasi.output(fd == 2i32, all) { return WASI_IO }
-  g.shared.state.with_mutex { mut ram => wasi_set(mut ram.bytes, out, all.len()) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_set(mut ram, out, all.len()) } }
   0i32
 }
 
 priv fn shared_wasi_fd_read(mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
   if fd != 0i32 { return WASI_BADF }
-  let saved = g.shared.state.with_mutex { mut ram =>
-    wasi_input_buffers(ram.bytes, ram.pages, list, count, out)
-  }
+  let saved = g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    wasi_input_buffers(ram, extent, list, count, out)
+  } }
   let .Some(buffers) = saved else { return WASI_FAULT }
   let room = wasi_room(buffers)
   let got = std.bytes.Bytes.new()
   if room > 0 { Wasi.input(mut got, room) }
-  g.shared.state.with_mutex { mut ram => wasi_scatter(mut ram.bytes, buffers, got, out) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_scatter(mut ram, buffers, got, out) } }
   0i32
 }
 
 priv fn shared_wasi_poll_oneoff(mut g: G, list: i32, events: i32, count: i32, out: i32) -> i32 needs { Wasi } {
   let (first, to, many) = (list.to_u32().to_u64(), events.to_u32().to_u64(), count.to_u32().to_u64())
   if many == 0 { return WASI_INVAL }
-  let pages = shared_pages(g.shared)
+  let pages = g.shared.pages()
   if !wasi_has(pages, list, many * 48) || !wasi_has(pages, events, many * 32) || !wasi_has(pages, out, 4) { return WASI_FAULT }
-  let buffer = g.shared.state.with_mutex { mut ram => ram.bytes[first..first + many * 48].to_vec() }
+  let buffer = g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => ram[first..first + many * 48].to_vec() } }
   // Each event occupies 32 bytes, so it can overwrite a subscription of
   // 48 bytes that we have already read without touching the next one.
   let ready = wasi_poll_events(mut buffer, 0, 0, many)
-  g.shared.state.with_mutex { mut ram =>
-    let _ = std.slice.copy_from(mut ram.bytes[to..to + ready * 32], buffer[..ready * 32])
-    wasi_set(mut ram.bytes, out, ready)
-  }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    let _ = std.slice.copy_from(mut ram[to..to + ready * 32], buffer[..ready * 32])
+    wasi_set(mut ram, out, ready)
+  } }
   0i32
 }
 "##
@@ -3668,33 +3686,33 @@ const FILE_SHARING: str = r##"
 // File operations use only the shared handle. A memory can only grow, so
 // the page count saved when the call began suffices for all range checks.
 priv fn file_text(m: [u8], g: G, at: i32, len: i32) -> Option<str> {
-  g.shared.state.with_mutex { mut ram => wasi_text(ram.bytes, g.pages, at, len) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_text(ram, g.pages, at, len) } }
 }
 
 priv fn file_vectors(m: [u8], g: G, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
-  g.shared.state.with_mutex { mut ram => wasi_input_buffers(ram.bytes, g.pages, list, count, out) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_input_buffers(ram, g.pages, list, count, out) } }
 }
 
 priv fn file_scatter(mut m: [u8], g: G, buffers: [u8], bytes: [u8], out: i32) {
-  g.shared.state.with_mutex { mut ram => wasi_scatter(mut ram.bytes, buffers, bytes, out) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_scatter(mut ram, buffers, bytes, out) } }
 }
 
 priv fn file_set(mut m: [u8], g: G, out: i32, value: u64) {
-  g.shared.state.with_mutex { mut ram => wasi_set(mut ram.bytes, out, value) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_set(mut ram, out, value) } }
 }
 
 priv fn file_set64(mut m: [u8], g: G, out: i32, value: u64) {
-  g.shared.state.with_mutex { mut ram => wasi_set64(mut ram.bytes, out, value) }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => wasi_set64(mut ram, out, value) } }
 }
 
 priv fn file_store(mut m: [u8], g: G, start: u64, data: [u8]) {
-  g.shared.state.with_mutex { mut ram =>
-    let _ = std.slice.copy_from(mut ram.bytes[start..start + data.len()], data)
-  }
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    let _ = std.slice.copy_from(mut ram[start..start + data.len()], data)
+  } }
 }
 
 priv fn file_send(m: [u8], g: G, raw: i32, stream: bool, at: u64, from: u64, len: u64) -> i32 needs { std.sys.Fs } {
-  let bytes = g.shared.state.with_mutex { mut ram => ram.bytes[from..from + len].to_vec() }
+  let bytes = g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent => ram[from..from + len].to_vec() } }
   if stream { wasi_write_all(raw, bytes) } else { wasi_write_at(raw, at, bytes) }
 }
 
