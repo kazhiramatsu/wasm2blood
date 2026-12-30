@@ -1,0 +1,10 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -78,7 +78,6 @@ fn Lower.find_roots(mut w: Lower, m: Module, body: ListId) {
+     let s = std.mem.replace(mut w.structure, Structure {})
+     let r = std.mem.replace(mut w.roots, Roots {})
+     s.read(w.ir, body)
+-    s.finish(.Stop)
+     r.find_holders(w.ir, m, w.locals, s)
+     if !r.holders.is_empty() && r.find_needed(w.ir, w.collects, mut s) {
+         r.find_events(w.ir, s)

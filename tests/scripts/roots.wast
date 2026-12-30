@@ -70,6 +70,14 @@
       (i32.add (i32.mul (i32.const 100) (array.get $words (local.get $a) (i32.const 2)))
         (i32.add (i32.mul (i32.const 10) (array.get $words (local.get $a) (i32.const 3))) (array.get $words (local.get $a) (i32.const 4))))))
 
+  ;; A field that is read before it changes, though the value is only used after that.
+  (func (export "order") (param $v i32) (result i32)
+    (local $a (ref $box))
+    (local.set $a (call $new (local.get $v)))
+    (struct.get $box $v (local.get $a))
+    (struct.set $box $v (local.get $a) (i32.const 1000))
+    (i32.add (struct.get $box $v (local.get $a))))
+
   (func (export "locals") (result i32)
     (local $a (ref null $box)) (local $b (ref null $box)) (local $c (ref null $box))
     (local.set $a (call $new (i32.const 1)))
@@ -245,6 +253,7 @@
 (assert_return (invoke "as a host's") (i32.const 61))
 (assert_return (invoke "overlap" (i32.const 1) (i32.const 0)) (i32.const 1234))
 (assert_return (invoke "overlap" (i32.const 0) (i32.const 1)) (i32.const 3455))
+(assert_return (invoke "order" (i32.const 7)) (i32.const 1007))
 (assert_return (invoke "locals") (i32.const 4321))
 (assert_return (invoke "operands") (i32.const 5))
 (assert_return (invoke "ways" (i32.const 4) (i32.const 0)) (i32.const 432))
