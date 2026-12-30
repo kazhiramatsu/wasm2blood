@@ -87,6 +87,34 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "inspect-100" => {
+            t.build_converter()?
+            if !line.words.contains("--again") { t.make_random(100, 157)? }
+            let scripts = read_tests(t.programs("fuzz"), [])?
+            let hits = 0u64
+            let selected: Vec<Test> = []
+            for one in scripts {
+                let steps: Vec<Step> = []
+                for step in one.steps {
+                    if step.kind == "module" { hits += 1 }
+                    if hits != 157 { continue }
+                    if one.binary(step) is .Some(path) {
+                        say("source $path in ${one.name}")
+                        write_text(t.programs("defect.wat"), output(t.wasm_tools(["print", path.clone()])?)?)?
+                        write_bytes(t.programs("defect.wasm"), read_bytes(path)?)?
+                    }
+                    steps.push(step.clone())
+                }
+                if !steps.is_empty() {
+                    write_text(t.programs("defect.json"), std.json.encode(Script { commands: steps.clone() }))?
+                    selected.push(Test { steps, ..one.clone() })
+                }
+            }
+            assert selected.len() == 1
+            for variant in ["strict", "restructured", "state_machines"] {
+                let _ = t.test_all("fuzz", selected, variant)?
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?

@@ -1,0 +1,32 @@
+name: Reduce the state-machine discrepancy from the seed 100 macOS job
+on: [push]
+permissions:
+  contents: read
+jobs:
+  isolate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - name: Compare the same one module in three modes
+        run: ./harness.sh inspect-100
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: source-${{ matrix.os }}
+          path: |
+            target/harness/defect.*
+            target/harness/spec/*/new/m0/*.blood
+            target/harness/spec/*/**/main.blood
+          retention-days: 3
+      - name: Check before sharing locks on main
+        run: |
+          git restore --source=HEAD~3 -- converter/output.blood converter/emit.blood
+          ./harness.sh inspect-100 --again
