@@ -122,6 +122,8 @@ pub struct Validator {
     priv seen: Vec<u32> = []
     /// Whether any body so far has instructions for vectors.
     vectors: bool = false
+    /// The same for atomic instructions.
+    atomics: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
     /// For each table whether any instruction so far may change it, and whether any other reads it: all but `call_indirect` through
@@ -642,9 +644,10 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         }
         0xfc => return v.prefixed(m, mut r)?
         0xfd => v.vector(m, mut r)?
+        0xfe => v.atomic(m, mut r)?
         0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x18 | 0x19 | 0x1f => v.exception(m, mut r, op, func)?
         // The other proposals. A function that uses one is replaced or refused, never translated.
-        0x14 | 0x15 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfe => return false
+        0x14 | 0x15 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb => return false
         _ => fail Fault.Opcode
     }
     true

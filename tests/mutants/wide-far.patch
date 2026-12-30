@@ -1,7 +1,7 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -903,7 +903,7 @@ priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
- priv fn Lower.place(mut w: Lower, m: Module, address: NodeId, memory: u32, offset: u64) -> (NodeId, u32) {
+@@ -904,7 +904,7 @@ priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
+ fn Lower.place(mut w: Lower, m: Module, address: NodeId, memory: u32, offset: u64) -> (NodeId, u32) {
      if !m.wide { return (w.in_memory(address, memory), offset.to_u32()) }
      let id = w.widened(m, address, memory)
 -    if offset >> 32 != 0 { id = w.ir.node(Node { kind: FAR, a: id.raw, b: offset.to_u32(), c: (offset >> 32).to_u32() }) }

@@ -109,6 +109,17 @@ Two programs in C took this long on a Neoverse N2, in milliseconds. The native o
 | An interpreter with a function for each instruction | 26.8 | 30.0 | 90.9 | 22.8 |
 | A lexer with a function for each state | 28.9 | 32.8 | 37.7 | 28.4 |
 
+### Threads
+
+Modules built for threads, for example with `-pthread` or `-matomics`, can be translated: shared memories and all atomic instructions work. But each instance runs in one thread at a time and has its memory for itself, as Blood has no memory that several threads may change at once. This is what that means:
+
+- An atomic instruction is an ordinary load, change and store. That is cheaper than on other runtimes, which have to stop other cores.
+- `memory.atomic.notify` finds nobody to wake and returns 0.
+- `memory.atomic.wait32` and `wait64` return 1 if the number in memory is another one. Otherwise, they return 2 for a time that is over, at once and without waiting for it. Without a time limit, they trap, as nothing could ever end the wait.
+- How new threads start is not part of WebAssembly. It is left to a function that the module imports, such as `thread-spawn` of wasi-threads, and that is yours to write in `imports.blood`. It can only report that there is no thread to be had.
+
+So a program that uses its locks and counters in one thread runs as it should, and one that needs a second thread to get any further does not.
+
 ### WASI
 
 A module cannot touch anything outside of its memory by itself. If it uses WASI, the package has a service named `Wasi`, and every function that may come to it says `needs { Wasi }`. Callers provide a layer:
@@ -271,7 +282,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but typed references and other exceptions |
-| Threads | own proposal | later | shared memory and atomic instructions |
+| Threads | own proposal | 🟡 partly | all atomic instructions and shared memories, but only one thread; see [Threads](#threads) |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
@@ -285,7 +296,7 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0 contain 61,467 assertions. With `--strict`, wasm2blood runs 59,905 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast), contain 61,769 assertions. With `--strict`, wasm2blood runs 60,207 of them and passes them all. The others are out of scope because they
 
 - test the text format, while wasm2blood only reads binaries (1,167),
 - link several modules together that share a memory, a table or variables (354, see below), or import the same memory twice (6),
@@ -298,7 +309,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 
 ### Known limits
 
-- **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
+- **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **The larger or smaller of two numbers**: for ARM, LLVM turns `if x > C { x } else { C }` into a single instruction, `fmaxnm`. For a constant `C`, that is wrong if `x` is a signaling NaN, and sometimes if `x` and `C` are zeros of different signs. The converter writes such comparisons in a way that prevents it. A small gap is left where only LLVM sees that `C` is constant, for example because it is what an inlined function returns. `--strict` closes it, except for the lanes of vectors.
 - **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.

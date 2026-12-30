@@ -1,0 +1,160 @@
+namespace wasm2blood
+
+// Atomic instructions. A package runs in one thread at a time, as Blood has nothing for a memory that several of them use at once.
+// So loads and stores are the ordinary ones, and all others are functions of the runtime.
+
+const NOTIFY: u32 = 0
+const WAIT32: u32 = 1
+const WAIT64: u32 = 2
+const FENCE: u32 = 3
+/// The first load. Then there are seven of a kind, for the widths below, and these kinds: load, store, `STEPS` and cmpxchg.
+const FIRST_ACCESS: u32 = 0x10
+const LAST_ACCESS: u32 = 0x4e
+const COMPARE: u32 = 8
+
+/// A width: the type of the numbers, the logarithm of the bytes and the ordinary load and store.
+struct Width { ty: Ty, log: u8, load: u32, store: u32 }
+
+const WIDTHS: [Width; 7] = [
+    Width { ty: .I32, log: 2, load: 0x28, store: 0x36 }
+    Width { ty: .I64, log: 3, load: 0x29, store: 0x37 }
+    Width { ty: .I32, log: 0, load: 0x2d, store: 0x3a }
+    Width { ty: .I32, log: 1, load: 0x2f, store: 0x3b }
+    Width { ty: .I64, log: 0, load: 0x31, store: 0x3c }
+    Width { ty: .I64, log: 1, load: 0x33, store: 0x3d }
+    Width { ty: .I64, log: 2, load: 0x35, store: 0x3e }
+]
+const CHANGES: [str; 7] = ["rmw32", "rmw64", "rmw8", "rmw16", "rmw8w", "rmw16w", "rmw32w"]
+const EXCHANGES: [str; 7] = ["cas32", "cas64", "cas8", "cas16", "cas8w", "cas16w", "cas32w"]
+const STEPS: [str; 6] = ["ADD", "SUB", "AND", "OR", "XOR", "SWAP"]
+
+fn is_atomic(op: u32) -> bool { op <= FENCE || op >= FIRST_ACCESS && op <= LAST_ACCESS }
+
+fn Validator.atomic(mut v: Validator, m: Module, mut r: Reader) fails { Fault } {
+    let op = r.u32()?
+    if !is_atomic(op) { fail Fault.Opcode }
+    v.atomics = true
+    if op == FENCE {
+        if r.byte()? != 0 { fail Fault.Opcode }
+        return
+    }
+    if op < FIRST_ACCESS {
+        let address = v.exact_argument(m, mut r, if op == WAIT64 { 3 } else { 2 })?
+        if op != NOTIFY { v.pop(.I64)? }
+        v.pop(if op == WAIT64 { .I64 } else { .I32 })?
+        v.pop(address)?
+        v.stack.push(.I32)
+        return
+    }
+    let (kind, width) = ((op - FIRST_ACCESS) / 7, WIDTHS[(op - FIRST_ACCESS) % 7])
+    let address = v.exact_argument(m, mut r, width.log)?
+    if kind > 0 { v.pop(width.ty)? }
+    if kind == COMPARE { v.pop(width.ty)? }
+    v.pop(address)?
+    if kind != 1 { v.stack.push(width.ty) }
+}
+
+/// Atomic instructions name the alignment that they need, and no smaller one.
+priv fn Validator.exact_argument(mut v: Validator, m: Module, mut r: Reader, log: u8) -> Ty fails { Fault } {
+    if r.byte()? & 63 != log { fail Fault.Alignment }
+    r.at -= 1
+    v.memory_argument(m, mut r, log)?
+}
+
+/// Whether what follows can be reached.
+fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } {
+    let op = r.u32()?
+    if op == FENCE {
+        let _ = r.byte()?
+        return true
+    }
+    let (offset, memory) = r.place()?
+    if op < FIRST_ACCESS {
+        if op != NOTIFY && !m.memories[memory].shared {
+            // Nobody else could ever change it.
+            w.spill_memory(w.stack.len())
+            w.stmt(Node { kind: TRAP }, 0)
+            return false
+        }
+        w.atomic_call(m, op, (offset, memory, if op == WAIT64 { 3 } else { 2 }), if op == NOTIFY { 2 } else { 3 }, .I32)
+        return true
+    }
+    let (kind, width) = ((op - FIRST_ACCESS) / 7, WIDTHS[(op - FIRST_ACCESS) % 7])
+    if kind == 0 {
+        let address = w.pop()
+        let (id, near) = w.place(m, w.aligned(m, address.id, (offset, memory, width.log)), memory, offset)
+        w.push(Node { kind: width.load, a: near, b: id.raw }, width.ty, Deps { memory: true, ..address.deps }, address.depth + 1)
+    } else if kind == 1 {
+        w.before_change(memory)
+        let value = w.pop().id
+        let (address, near) = w.place(m, w.aligned(m, w.pop().id, (offset, memory, width.log)), memory, offset)
+        w.spill_memory(w.stack.len())
+        w.stmt(Node { kind: width.store, a: near, b: address.raw, c: value.raw }, 0)
+    } else {
+        w.atomic_call(m, op, (offset, memory, width.log), if kind == COMPARE { 3 } else { 2 }, width.ty)
+    }
+    true
+}
+
+/// Calls the runtime for `op`, which takes `count` operands with an address first, and pushes the result.
+priv fn Lower.atomic_call(mut w: Lower, m: Module, op: u32, place: (u64, u32, u8), count: u32, ty: Ty) {
+    let (offset, memory, _) = place
+    w.before_change(memory)
+    let operands = w.popped(count)
+    let (address, near) = w.place(m, w.aligned(m, w.ir.item(operands, 0), place), memory, offset)
+    w.ir.set_item(operands, 0, address)
+    w.spill_memory(w.stack.len())
+    let value = w.ir.node(Node { kind: ATOMIC, a: near, b: operands.raw, c: op })
+    let slot = w.stack.len().to_u32()
+    w.set_slot(slot, ty, value)
+    w.push_slot(slot, ty)
+}
+
+/// The address, which in strict mode has to be aligned together with the offset.
+priv fn Lower.aligned(mut w: Lower, m: Module, address: NodeId, place: (u64, u32, u8)) -> NodeId {
+    let (offset, memory, log) = place
+    if !w.strict || log == 0 { return address }
+    let last = (1u32 << log.to_u32()) - 1
+    let wide = if m.memories[memory].wide { 8u32 } else { 0 }
+    w.ir.node(Node { kind: ALIGN, a: address.raw, b: offset.to_u32() & last, c: last | wide })
+}
+
+fn skip_atomic(mut r: Reader) fails { Unsupported, Fault } {
+    let op = r.u32()?
+    if !is_atomic(op) { fail Unsupported { why: .Opcode } }
+    if op == FENCE {
+        let _ = r.byte()?
+    } else {
+        let _ = r.place()?
+    }
+}
+
+fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
+    let operands = list_id(n.b)
+    let address = ir.item(operands, 0)
+    let kind = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) / 7 }
+    let width = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) % 7 }
+    e.put(if kind == COMPARE { EXCHANGES[width] } else if kind > 0 { CHANGES[width] } else if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" })
+    if e.strict { e.put("_in") }
+    e.put(if kind > 0 { "(mut " } else { "(" })
+    e.address(ir, address, n.a)
+    if kind > 0 && kind != COMPARE {
+        e.put(", ")
+        e.put(STEPS[kind - 2])
+    }
+    for i in 1..ir.count(operands) {
+        e.put(", ")
+        e.value(ir, ir.item(operands, i))
+    }
+    e.end_access(ir, address)
+}
+
+fn Emit.aligned(mut e: Emit, ir: Arena, n: Node) {
+    e.put(if n.c & 8 != 0 { "aligned64(" } else { "aligned32(" })
+    e.value(ir, node_id(n.a))
+    e.put(", ")
+    e.number(n.b)
+    e.put(", ")
+    e.number(n.c & 7)
+    e.put(")")
+}

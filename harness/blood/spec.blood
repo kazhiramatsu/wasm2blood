@@ -4,7 +4,7 @@ namespace harness
 // a program is started again for each command that traps, without that command.
 
 /// Differences that the normal mode accepts to be faster.
-const UNCHECKED: str = "by design: access beyond the memory's size, but within what is reserved"
+const UNCHECKED: str = "by design: access beyond the memory's size but within what is reserved, or unaligned atomic one"
 const SIGNALING: str = "by design: a NaN with other bits"
 /// Blood may turn a function that calls itself into a loop. How deep calls may nest is up to each implementation.
 const LOOPED: str = "by design: recursion that needs no stack"
@@ -35,8 +35,8 @@ enum Expect {
     /// To come back without a result.
     Nothing
     Trap
-    /// An access beyond the current size of the memory.
-    OutOfBounds
+    /// An access that only strict mode checks: beyond the current size of the memory, or an atomic one that is not aligned.
+    Unchecked
     /// Runs out of stack: a trap of its own, or a crash of the program. If it became a loop, it may also end, or never.
     Exhaustion
     /// To end with an exception that nothing catches.
@@ -435,7 +435,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                     else if kind == "assert_exhaustion" { .Some(.Exhaustion) }
                     else if kind == "assert_exception" { .Some(.Exception) }
                     // One file does not say of what.
-                    else if step.text.starts_with("out of bounds memory") || step.text == "out of bounds" { .Some(.OutOfBounds) }
+                    else if step.text.starts_with("out of bounds memory") || step.text == "out of bounds" || step.text == "unaligned atomic" { .Some(.Unchecked) }
                     else { .Some(.Trap) }
                 match (arguments, expect) {
                     (.Some(a), .Some(expect)) => s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)", results, expect, throws })
@@ -686,7 +686,7 @@ priv fn Tools.run_units(t: Tools, mut s: Suite, groups: Vec<Group>, strict: bool
             // In normal mode, a write beyond the memory's size succeeds and would change what later commands see.
             let (later, recursion, unchecked): (Vec<u8>, Vec<u8>, bool) = ([], [], false)
             for call in s.units[u].calls {
-                let (beyond, endless) = (!strict && call.expect is .OutOfBounds, call.expect is .Exhaustion)
+                let (beyond, endless) = (!strict && call.expect is .Unchecked, call.expect is .Exhaustion)
                 later.push(if beyond || endless { '1' } else { '0' })
                 recursion.push(if endless { '1' } else { '0' })
                 if beyond { unchecked = true }
@@ -780,7 +780,7 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             }
             same
         }
-        .OutOfBounds => {
+        .Unchecked => {
             o.accesses += 1
             if got.is_none() { o.stopped += 1 }
             if !strict && got.is_some() {

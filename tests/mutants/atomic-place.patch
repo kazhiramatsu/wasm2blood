@@ -1,0 +1,11 @@
+--- a/converter/atomics.blood
++++ b/converter/atomics.blood
+@@ -116,7 +116,7 @@ priv fn Lower.aligned(mut w: Lower, m: Module, address: NodeId, place: (u64, u32
+     if !w.strict || log == 0 { return address }
+     let last = (1u32 << log.to_u32()) - 1
+     let wide = if m.memories[memory].wide { 8u32 } else { 0 }
+-    w.ir.node(Node { kind: ALIGN, a: address.raw, b: offset.to_u32() & last, c: last | wide })
++    w.ir.node(Node { kind: ALIGN, a: address.raw, b: 0, c: last | wide })
+ }
+ 
+ fn skip_atomic(mut r: Reader) fails { Unsupported, Fault } {

@@ -1,0 +1,11 @@
+--- a/converter/atomics.blood
++++ b/converter/atomics.blood
+@@ -21,7 +21,7 @@ const WIDTHS: [Width; 7] = [
+     Width { ty: .I32, log: 0, load: 0x2d, store: 0x3a }
+     Width { ty: .I32, log: 1, load: 0x2f, store: 0x3b }
+     Width { ty: .I64, log: 0, load: 0x31, store: 0x3c }
+-    Width { ty: .I64, log: 1, load: 0x33, store: 0x3d }
++    Width { ty: .I64, log: 1, load: 0x32, store: 0x3d }
+     Width { ty: .I64, log: 2, load: 0x35, store: 0x3e }
+ ]
+ const CHANGES: [str; 7] = ["rmw32", "rmw64", "rmw8", "rmw16", "rmw8w", "rmw16w", "rmw32w"]

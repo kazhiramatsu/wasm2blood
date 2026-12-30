@@ -1,0 +1,120 @@
+// Atomic instructions. Only one thread has the memory, so nothing can happen between the parts of one.
+
+priv const ADD: u8 = 0
+priv const SUB: u8 = 1
+priv const AND: u8 = 2
+priv const OR: u8 = 3
+priv const XOR: u8 = 4
+priv const SWAP: u8 = 5
+
+/// What is stored for the old number and the operand. All widths need only the lowest bits.
+@inline(always) @overflow(wrap)
+priv fn step(what: u8, old: i64, x: i64) -> i64 {
+  if what == ADD { old + x } else if what == SUB { old - x } else if what == AND { old & x } else if what == OR { old | x } else if what == XOR { old ^ x } else { x }
+}
+
+@inline(always)
+priv fn rmw32(mut m: [u8], address: i32, offset: u64, what: u8, x: i32) -> i32 {
+  let old: i32 = ld32(m, address, offset)
+  st32(mut m, address, offset, step(what, old.to_i64(), x.to_i64()).to_i32())
+  old
+}
+@inline(always)
+priv fn rmw64(mut m: [u8], address: i32, offset: u64, what: u8, x: i64) -> i64 {
+  let old: i64 = ld64(m, address, offset)
+  st64(mut m, address, offset, step(what, old, x))
+  old
+}
+@inline(always)
+priv fn rmw8(mut m: [u8], address: i32, offset: u64, what: u8, x: i32) -> i32 {
+  let old: i32 = ld8u(m, address, offset)
+  st8(mut m, address, offset, step(what, old.to_i64(), x.to_i64()).to_i32())
+  old
+}
+@inline(always)
+priv fn rmw16(mut m: [u8], address: i32, offset: u64, what: u8, x: i32) -> i32 {
+  let old: i32 = ld16u(m, address, offset)
+  st16(mut m, address, offset, step(what, old.to_i64(), x.to_i64()).to_i32())
+  old
+}
+@inline(always)
+priv fn rmw8w(mut m: [u8], address: i32, offset: u64, what: u8, x: i64) -> i64 {
+  let old: i64 = ld8u64(m, address, offset)
+  st8w(mut m, address, offset, step(what, old, x))
+  old
+}
+@inline(always)
+priv fn rmw16w(mut m: [u8], address: i32, offset: u64, what: u8, x: i64) -> i64 {
+  let old: i64 = ld16u64(m, address, offset)
+  st16w(mut m, address, offset, step(what, old, x))
+  old
+}
+@inline(always)
+priv fn rmw32w(mut m: [u8], address: i32, offset: u64, what: u8, x: i64) -> i64 {
+  let old: i64 = ld32u64(m, address, offset)
+  st32w(mut m, address, offset, step(what, old, x))
+  old
+}
+
+// Of what the old number is compared with, only as many bits count as it has.
+@inline(always)
+priv fn cas32(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32) -> i32 {
+  let old: i32 = ld32(m, address, offset)
+  if old == expected { st32(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas64(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64) -> i64 {
+  let old: i64 = ld64(m, address, offset)
+  if old == expected { st64(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas8(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32) -> i32 {
+  let old: i32 = ld8u(m, address, offset)
+  if old == expected & 255i32 { st8(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas16(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32) -> i32 {
+  let old: i32 = ld16u(m, address, offset)
+  if old == expected & 65535i32 { st16(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas8w(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64) -> i64 {
+  let old: i64 = ld8u64(m, address, offset)
+  if old == expected & 255i64 { st8w(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas16w(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64) -> i64 {
+  let old: i64 = ld16u64(m, address, offset)
+  if old == expected & 65535i64 { st16w(mut m, address, offset, x) }
+  old
+}
+@inline(always)
+priv fn cas32w(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64) -> i64 {
+  let old: i64 = ld32u64(m, address, offset)
+  if old == expected & 4294967295i64 { st32w(mut m, address, offset, x) }
+  old
+}
+
+/// There is nobody to wake.
+@inline(always)
+priv fn notify(m: [u8], address: i32, offset: u64, count: i32) -> i32 { 0i32 }
+
+// Nobody will ever wake this thread either: a wait with a limit is over at once, and one without would last forever.
+@inline(always)
+priv fn wait32(m: [u8], address: i32, offset: u64, expected: i32, limit: i64) -> i32 {
+  if ld32(m, address, offset) != expected { 1i32 } else { over(limit) }
+}
+@inline(always)
+priv fn wait64(m: [u8], address: i32, offset: u64, expected: i64, limit: i64) -> i32 {
+  if ld64(m, address, offset) != expected { 1i32 } else { over(limit) }
+}
+@inline(always)
+priv fn over(limit: i64) -> i32 {
+  if limit < 0i64 { assert false }
+  2i32
+}
