@@ -52,13 +52,19 @@ priv fn ld8s(m: [u8], address: i32, offset: u64) -> i32 {
 priv fn ld8u(m: [u8], address: i32, offset: u64) -> i32 {
   m[address.to_u32().to_u64()..LEN][offset & 8388607u64].to_i32()
 }
+/// Two bytes, as half of the four that LEN leaves room for. LLVM turns that into one load, also with a sign. The standard
+/// library has a function for two bytes that reads them one by one, which ends up as one load only without a sign.
+@inline(always) @overflow(wrap)
+priv fn half(m: [u8], address: i32, offset: u64) -> u16 {
+  std.bytes.load_u32_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_u16()
+}
 @inline(always) @overflow(wrap)
 priv fn ld16s(m: [u8], address: i32, offset: u64) -> i32 {
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i32()
+  half(m, address, offset).to_i16().to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u(m: [u8], address: i32, offset: u64) -> i32 {
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32()
+  half(m, address, offset).to_i32()
 }
 @inline(always) @overflow(wrap)
 priv fn ld8s64(m: [u8], address: i32, offset: u64) -> i64 {
@@ -70,11 +76,11 @@ priv fn ld8u64(m: [u8], address: i32, offset: u64) -> i64 {
 }
 @inline(always) @overflow(wrap)
 priv fn ld16s64(m: [u8], address: i32, offset: u64) -> i64 {
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i16().to_i64()
+  half(m, address, offset).to_i16().to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld16u64(m: [u8], address: i32, offset: u64) -> i64 {
-  std.bytes.load_u16_le(m[address.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64()
+  half(m, address, offset).to_i64()
 }
 @inline(always) @overflow(wrap)
 priv fn ld32s64(m: [u8], address: i32, offset: u64) -> i64 {
