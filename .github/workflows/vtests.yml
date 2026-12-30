@@ -1,0 +1,60 @@
+name: SIMD tests
+
+# Temporary: only whether the answers are right.
+on:
+  push:
+    branches: ['try/vtests*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  official:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        seed: [101, 102, 103]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: ./harness.sh fuzz --seed ${{ matrix.seed }}
+      - run: ./harness.sh modules
+        if: ${{ !cancelled() && matrix.seed == 101 }}
+  mutants:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: ./harness.sh fuzz --seed 1 --count 288 --mode normal
+      - name: With one mistake each
+        if: ${{ !cancelled() }}
+        run: |
+          for patch in tests/mutants/{compare,several,simd,table,data,order}-*.patch; do
+            [ -f "$patch" ] || continue
+            git apply "$patch"
+            ./harness.sh spec combined extremes constants simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 > mutant.log 2>&1 || true
+            ./harness.sh fuzz --again --mode normal >> mutant.log 2>&1 || true
+            git apply -R "$patch"
+            echo "@@ $(basename "$patch" .patch) gave $(grep -c '^FAILED .* gave ' mutant.log) of $(grep -c '^FAILED' mutant.log)"
+          done
