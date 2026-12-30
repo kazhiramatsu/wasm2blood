@@ -617,6 +617,38 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "each host hold keeps an object and its children alive until released" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("kept_references")?
+        let _ = t.assemble("$dir/handles", r#"(module
+            (type $box (struct (field anyref)))
+            (func (export "wrap") (param anyref) (result (ref $box))
+                (struct.new $box (local.get 0)))
+            (func (export "value") (param (ref $box)) (result externref)
+                (extern.convert_any (struct.get $box 0 (local.get 0)))))"#)?
+        let body = r#"
+  let i = handles.new()
+  let child = handles.from_host(mut i, 4294967301i64)
+  let box = handles.wrap(mut i, child)
+  handles.hold(mut i, box)
+  handles.hold(mut i, box)
+  let token = handles.to_host(i, box)
+  let other = handles.from_host(mut i, 17i64)
+  handles.hold(mut i, other)
+  handles.release(mut i, box)
+  for n in 1i64..10i64 { let _ = handles.from_host(mut i, n) }
+  assert handles.from_host(mut i, token) == box
+  assert handles.value(mut i, box) == 4294967301i64
+  assert handles.to_host(i, other) == 17i64
+  handles.release(mut i, box)
+  handles.release(mut i, other)
+"#
+        let lib = Library { module: "handles", options: ["--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "hundreds of imports and initializers fit in new" {
     provide { Machine } {
         let t = tools()
