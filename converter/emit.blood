@@ -120,7 +120,8 @@ fn Emit.function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, 
 /// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` is the start of the first parameter. `first` and `last`
 /// are more parameters, before and after those of `t`. `asks`: the services that it needs.
 fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, first: str, last: str, t: FuncType, asks: Needs) {
-    out.push_str("priv fn ")
+    // Functions of a type are private to their file with `priv`.
+    out.push_str(if name.starts_with("U") { "fn " } else { "priv fn " })
     out.push_str(name)
     if index is .Some(i) { out.push_u64(i.to_u64()) }
     out.push_str("(")
