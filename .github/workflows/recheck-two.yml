@@ -1,0 +1,25 @@
+name: Detect both of the relocated mutations with fixed inputs
+on: [push]
+permissions:
+  contents: read
+jobs:
+  changed:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Prove the tests pass, then verify that each mistake gives a wrong answer or a trap
+        run: |
+          ./harness.sh spec --mode normal memories simd_boolean combined
+          for patch in tests/mutants/{memory-size,simd-both-zero}.patch; do
+            git apply "$patch"
+            ./harness.sh spec --mode normal memories simd_boolean combined > mutant.log 2>&1 || true
+            git apply -R "$patch"
+            found=$(grep '^FAILED .* gave ' mutant.log | grep -cv ' gave crash:' || true)
+            echo "$patch $found wrong answers"
+            if [ "$found" = 0 ]; then
+              tail -n 10 mutant.log
+              exit 1
+            fi
+          done
