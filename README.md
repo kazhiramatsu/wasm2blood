@@ -375,7 +375,7 @@ A memory with 64-bit addresses has no slice that covers them all. So every acces
 
 The objects are in a second slice of 4 GiB, separate from the linear memory, so neither can damage the other. A reference is the address of an object, which begins with the number of its type. The types that extend another one have the numbers after it, so a cast compares one number with a range, however long the chain of types is.
 
-Making an object takes a comparison and an addition as long as there is room at the current place. If there is none, the collector (`runtime/objects.blood`) looks for lines of 256 bytes in which nothing has been reached, similar to [Immix](https://doi.org/10.1145/1375581.1375586). It needs no table of free objects, and there is no work for objects that are gone.
+The allocator fills a run of free space from both ends. Objects of at most 256 bytes go at the front and larger ones at the back. This keeps small nodes together even when a program makes a temporary array between each pair of nodes. When the run fills up, the collector (`runtime/objects.blood`) looks for lines of 256 bytes in which nothing has been reached, similar to [Immix](https://doi.org/10.1145/1375581.1375586). It needs no table of free objects.
 
 The collector has to know which objects the functions still use that wait for a call. Blood does not say where it keeps its variables, so a function writes those references into memory before it calls another one that may collect. `roots.blood` keeps that rare: it finds out which functions can never lead to a collection, which references are needed after a call at all, and which of them are in their place already, for all ways that lead there.
 

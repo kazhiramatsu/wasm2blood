@@ -814,12 +814,12 @@ fn Emit.new_object(mut e: Emit, ir: Arena, n: Node) {
             e.number(info.c)
             e.put("i32")
         }
-        e.put("; let n: i32 = g.top; if has_room(g, sp, z) { g.top = n + z } else { ")
+        e.put("; let n: i32 = if has_room(g, sp, z) { use_room(mut g, z) } else { ")
         for i in 0..ir.count(saves) {
             e.save(ir, ir.get(ir.item(saves, i)))
             e.put("; ")
         }
-        e.put("n = find_room(move pass(mut m), mut g")
+        e.put("find_room(move pass(mut m), mut g")
         e.homes(more.b)
         e.put(", z) }; set_field32(mut m, n, 0u64, ")
         e.number(n.b)

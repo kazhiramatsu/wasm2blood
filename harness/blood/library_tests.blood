@@ -654,16 +654,22 @@ test "small gaps between live objects do not force an immediate second collectio
         make_dir("$dir/gaps")?
         write_text("$dir/gaps/probe.blood", r#"namespace gaps
 pub fn probe(mut i: Instance) {
+  let a = make(mut i.mem, mut i.g, 0i32, 1i32, 16i32)
+  let _ = make_array(mut i.mem, mut i.g, 0i32, 2i32, 1000i32, 0u64)
+  let b = make(mut i.mem, mut i.g, 0i32, 1i32, 16i32)
+  assert b == a + 16i32
+
   // Keep one line out of every four over 8 MiB. Each gap has only 768 bytes.
-  for _n in 0u64..8192u64 {
-    let r = make(mut i.mem, mut i.g, 0i32, 1i32, 16i32)
+  i.g.high = (HEAP + 8388608u32).to_i32()
+  for n in 0u32..8192u32 {
+    let r = (HEAP + 1024u32 * n).to_i32()
+    set_field32(mut i.mem, r, 0u64, 1i32)
     i.g.held.push(r)
-    let _ = make_array(mut i.mem, mut i.g, 0i32, 2i32, 1000i32, 0u64)
   }
   collect(mut i.mem, mut i.g, STACK)
   let before = i.g.high
   // A 1024-byte request needs fresh space, which the collector must allow.
-  assert next_room(mut i.mem, mut i.g, 1024u32) == before
+  assert next_room(mut i.mem, mut i.g, 1024u32) >= before
 }
 "#)?
         let body = "  let i = gaps.new()\n  gaps.probe(mut i)\n"
