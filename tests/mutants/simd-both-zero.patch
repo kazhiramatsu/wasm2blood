@@ -1,11 +1,7 @@
---- a/runtime/simd.blood
-+++ b/runtime/simd.blood
-@@ -200,7 +200,7 @@
- /// Whether both lanes of 64 bits are 0. `or` of them would become one of vectors.
- @inline(always) priv fn both_zero(a: simd<u8, 16>) -> bool {
+--- a/runtime/simd_any.blood
++++ b/runtime/simd_any.blood
+@@ -5,3 +5,3 @@
    let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))
 -  x[0] == 0u64 && x[1] == 0u64
 +  x[0] == 0u64
  }
- /// Turns every lane to the left by an amount that comes from `turn`. LLVM must not know it: for ARM it would add up the two shifts with
- /// `usra`, which takes longer than `ushl` twice and `orr`. On x86 that makes no difference, or it is one instruction either way.
