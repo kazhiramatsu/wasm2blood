@@ -306,7 +306,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh converter      # build the converter into target/converter
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
-./harness.sh simd           # measure only the SIMD programs and loops
+./harness.sh extensions     # measure only what uses SIMD or exceptions
 ./harness.sh definitions    # explain how each KPI is measured
 ./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```

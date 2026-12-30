@@ -165,6 +165,32 @@ test "the heap keeps contents and reuses memory" {
     }
 }
 
+test "C++ exceptions" {
+    provide { Machine } {
+        for module in ["errors", "errors_old"] {
+            let body = r#"
+  provide { errors.Wasi.Nothing } {
+    let i: errors.Instance = errors.new()
+    errors.prepare(mut i) catch { _ => { assert false } }
+    let p: i32 = errors.output(mut i)
+    errors.parser(mut i) catch { _ => { assert false } }
+    let a: u64 = hash(errors.bytes(i, p, 262144i32))
+    errors.parser_errors(mut i) catch { _ => { assert false } }
+    let b: u64 = hash(errors.bytes(i, p, 262144i32))
+    std.sys.Stdio.write_out("$a $b\n")?
+  }
+}
+
+priv fn hash(bytes: [u8]) -> u64 {
+  let h: u64 = 14695981039346656037u64
+  for b in bytes { h = std.u64.wrapping_mul(h ^ b.to_u64(), 1099511628211u64) }
+  h
+"#.replace("errors.", "$module.")
+            assert tools().run_app("exceptions_$module", library(module), body)? == "2461061174868384756 11766335666097132060\n"
+        }
+    }
+}
+
 test "blocks at large alignments" {
     provide { Machine } {
         let body = r#"

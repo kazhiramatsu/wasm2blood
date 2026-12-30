@@ -136,8 +136,10 @@ EXPORT(parser_errors) void parser_errors() { run(bad); }
 EXPORT(output) uint32_t *output() { return results; }
 
 #ifndef __wasm__
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 int main(int count, char **words) {
