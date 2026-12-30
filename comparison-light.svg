@@ -21,32 +21,32 @@
 <text x="294.7" y="151.0" font-size="12" fill="#191919" text-anchor="end">0.65</text>
 <path d="M96.0 165.0h119.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-119.5z" fill="#257de0"><title>blake3 Run time: 0.82</title></path>
 <text x="294.7" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.82</text>
-<path d="M96.0 191.0h90.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-90.6z" fill="#257de0"><title>zstd Run time: 0.63</title></path>
-<text x="294.7" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.63</text>
+<path d="M96.0 191.0h92.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-92.1z" fill="#257de0"><title>zstd Run time: 0.64</title></path>
+<text x="294.7" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.64</text>
 <path d="M96.0 217.0h101.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-101.8z" fill="#257de0"><title>json Run time: 0.70</title></path>
 <text x="294.7" y="229.0" font-size="12" fill="#191919" text-anchor="end">0.70</text>
-<path d="M96.0 243.0h88.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-88.9z" fill="#257de0"><title>json_small Run time: 0.62</title></path>
+<path d="M96.0 243.0h89.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-89.1z" fill="#257de0"><title>json_small Run time: 0.62</title></path>
 <text x="294.7" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.62</text>
-<path d="M96.0 269.0h107.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-107.7z" fill="#257de0"><title>sqlite Run time: 0.74</title></path>
+<path d="M96.0 269.0h107.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-107.4z" fill="#257de0"><title>sqlite Run time: 0.74</title></path>
 <text x="294.7" y="281.0" font-size="12" fill="#191919" text-anchor="end">0.74</text>
 <text x="318.7" y="70.0" font-size="12" fill="#666666" text-anchor="start">Peak memory</text>
 <line x1="318.7" y1="84.0" x2="318.7" y2="292.0" stroke="#e4e4e4" stroke-width="1"/>
 <line x1="469.3" y1="78.0" x2="469.3" y2="292.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M318.7 87.0h75.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-75.1z" fill="#257de0"><title>sha256 Peak memory: 0.53</title></path>
-<text x="517.3" y="99.0" font-size="12" fill="#191919" text-anchor="end">0.53</text>
-<path d="M318.7 113.0h75.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-75.1z" fill="#257de0"><title>md5 Peak memory: 0.52</title></path>
+<path d="M318.7 87.0h79.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-79.4z" fill="#257de0"><title>sha256 Peak memory: 0.55</title></path>
+<text x="517.3" y="99.0" font-size="12" fill="#191919" text-anchor="end">0.55</text>
+<path d="M318.7 113.0h74.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-74.4z" fill="#257de0"><title>md5 Peak memory: 0.52</title></path>
 <text x="517.3" y="125.0" font-size="12" fill="#191919" text-anchor="end">0.52</text>
-<path d="M318.7 139.0h75.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-75.5z" fill="#257de0"><title>crc32 Peak memory: 0.53</title></path>
-<text x="517.3" y="151.0" font-size="12" fill="#191919" text-anchor="end">0.53</text>
-<path d="M318.7 165.0h74.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-74.3z" fill="#257de0"><title>blake3 Peak memory: 0.52</title></path>
-<text x="517.3" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.52</text>
-<path d="M318.7 191.0h135.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-135.5z" fill="#257de0"><title>zstd Peak memory: 0.93</title></path>
+<path d="M318.7 139.0h78.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-78.4z" fill="#257de0"><title>crc32 Peak memory: 0.55</title></path>
+<text x="517.3" y="151.0" font-size="12" fill="#191919" text-anchor="end">0.55</text>
+<path d="M318.7 165.0h73.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-73.5z" fill="#257de0"><title>blake3 Peak memory: 0.51</title></path>
+<text x="517.3" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.51</text>
+<path d="M318.7 191.0h136.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-136.3z" fill="#257de0"><title>zstd Peak memory: 0.93</title></path>
 <text x="517.3" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.93</text>
-<path d="M318.7 217.0h120.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-120.3z" fill="#257de0"><title>json Peak memory: 0.83</title></path>
+<path d="M318.7 217.0h120.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-120.8z" fill="#257de0"><title>json Peak memory: 0.83</title></path>
 <text x="517.3" y="229.0" font-size="12" fill="#191919" text-anchor="end">0.83</text>
-<path d="M318.7 243.0h77.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-77.9z" fill="#257de0"><title>json_small Peak memory: 0.54</title></path>
-<text x="517.3" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.54</text>
-<path d="M318.7 269.0h91.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-91.0z" fill="#257de0"><title>sqlite Peak memory: 0.63</title></path>
+<path d="M318.7 243.0h80.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-80.0z" fill="#257de0"><title>json_small Peak memory: 0.56</title></path>
+<text x="517.3" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.56</text>
+<path d="M318.7 269.0h91.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-91.4z" fill="#257de0"><title>sqlite Peak memory: 0.63</title></path>
 <text x="517.3" y="281.0" font-size="12" fill="#191919" text-anchor="end">0.63</text>
 <text x="541.3" y="70.0" font-size="12" fill="#666666" text-anchor="start">Instructions</text>
 <line x1="541.3" y1="84.0" x2="541.3" y2="292.0" stroke="#e4e4e4" stroke-width="1"/>
@@ -61,7 +61,7 @@
 <text x="740.0" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.84</text>
 <path d="M541.3 191.0h75.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-75.0z" fill="#257de0"><title>zstd Instructions: 0.52</title></path>
 <text x="740.0" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.52</text>
-<path d="M541.3 217.0h90.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-90.2z" fill="#257de0"><title>json Instructions: 0.63</title></path>
+<path d="M541.3 217.0h90.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-90.3z" fill="#257de0"><title>json Instructions: 0.63</title></path>
 <text x="740.0" y="229.0" font-size="12" fill="#191919" text-anchor="end">0.63</text>
 <path d="M541.3 243.0h83.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-83.2z" fill="#257de0"><title>json_small Instructions: 0.58</title></path>
 <text x="740.0" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.58</text>
