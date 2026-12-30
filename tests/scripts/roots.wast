@@ -291,3 +291,23 @@
 (assert_return (invoke "tails" (i32.const 300)) (i32.const 307))
 (assert_return (invoke "large") (i32.const 100000))
 (assert_return (invoke "constants") (i32.const 204))
+
+;; Start with a small heap so --collect-often collects at every allocation.
+;; The two arrays need different homes. When the stack shrinks to zero and
+;; grows again, the collector must see null in the first home, before the second.
+(module
+  (type $a (array i32))
+  (global $pad (mut (ref null $a)) (array.new_default $a (i32.const 8192)))
+  (func $array (result (ref $a)) (array.new_default $a (i32.const 4096)))
+  (func (export "gap") (result i32)
+    (local $first (ref $a)) (local $second (ref $a)) (local $n i32)
+    (local.set $first (call $array))
+    ;; Keep the first array beyond the lines that the second one will use.
+    (global.set $pad (ref.null $a))
+    (drop (call $array))
+    (drop (call $array))
+    (local.set $n (array.len (local.get $first)))
+    (local.set $second (call $array))
+    (drop (call $array))
+    (i32.add (local.get $n) (array.len (local.get $second)))))
+(assert_return (invoke "gap") (i32.const 8192))
