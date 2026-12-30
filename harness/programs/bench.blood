@@ -133,20 +133,21 @@ priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 // END
 
-/// One of the programs in simd.c.
-priv fn run_simd(name: str, reps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
-  let i: simd.Instance = simd.new()
-  simd.prepare(mut i)
+// PROGRAMS in simd.c and errors.cpp
+priv fn run_NAME(name: str, reps: u64) needs { std.sys.StdioNEEDS } fails { std.sys.IoError } {
+  let i: NAME.Instance = NAME.new()
+  NAME.prepare(mut i)
   let best: u64 = 99999999999u64
   for _r in 0u64..reps {
     let t: u64 = std.perf.now_ns()
-    // SIMD
+    // EACH
     let d: u64 = std.perf.now_ns() - t
     if d < best { best = d }
   }
-  let p: i32 = simd.output(mut i)
-  report(best, fnv(simd.bytes(i, p, 262144i32)), simd.memory_pages(i))?
+  let p: i32 = NAME.output(mut i)
+  report(best, fnv(NAME.bytes(i, p, 262144i32)), NAME.memory_pages(i))?
 }
+// END
 
 // LOOPS in simd_ops.c and relaxed_ops.c, each with its time and what it left.
 priv fn run_loop_NAME(mut i: NAME.Instance, name: str, rounds: i32) {
@@ -203,5 +204,4 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   if name == "pinned.own" { run_heap_own("pinned")? }
   if name == "sizes.own" { run_heap_own("sizes")? }
   if name == "instances" { run_instances(reps)? }
-  // PROGRAMS
 }

@@ -186,6 +186,7 @@ const F64X2_SPLAT: u32 = 20
 
 /// Opcodes that the converter looks for. Of the last two, there are four each: low and high with signs, low and high without.
 const I64X2_EXTRACT_LANE: u32 = 29
+const I64X2_REPLACE_LANE: u32 = 30
 const V128_OR: u32 = 80
 const V128_XOR: u32 = 81
 const PAIRWISE_I8X16_S: u32 = 124

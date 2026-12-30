@@ -55,6 +55,14 @@ pub struct Entry { index: u32, func: u32 }
 @derive(Copy)
 pub struct Data { at: u32, bytes: Span, passive: bool = false, base: Option<Span> = .None }
 
+/// What an exception is one of. `ty` is the canonical type of its values. Tags are the same if their `id`, from 1 on, is: only imports
+/// with the same name are.
+@derive(Copy)
+pub struct Tag { ty: u32, id: u32, unsupported: bool }
+
+@derive(Copy)
+pub struct TagExport { name: Span, tag: u32 }
+
 @derive(Copy)
 pub struct FuncName { func: u32, name: Span }
 
@@ -77,7 +85,14 @@ pub struct Module {
     memories: u32 = 0
     /// The memory is an import, so that it may have more than `pages` at the start.
     host_memory: bool = false
-    tags: u32 = 0
+    tags: Vec<Tag> = []
+    /// The first ones are imports, with these names.
+    tag_imports: Vec<Import> = []
+    tag_exports: Vec<TagExport> = []
+    /// How many numbers of 64 bits the values of an exception take at most.
+    exception_words: u32 = 0
+    /// Whether every exception has the first tag.
+    is_only_tag: bool = false
     pages: u64 = 0
     max_pages: Option<u64> = .None
     /// The filled entries of the first table at the start, by index.
@@ -155,7 +170,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     let size = wasm.len()
     if size >> 32 != 0 { fail Error { message: "modules of 4 GiB and more are not supported" } }
     if size < 8 || std.bytes.load_u64_le(wasm, 0) != 0x0000_0001_6d73_6100 { fail Fault.Magic }
-    let m = Module { values: [.I32, .I64, .F32, .F64, .V128, .FuncRef, .ExternRef, .OtherRef] }
+    let m = Module { values: [.I32, .I64, .F32, .F64, .V128, .FuncRef, .ExternRef, .ExnRef, .Exn, .OtherRef] }
     let declared: u64 = 0
     let last: u8 = 0
     let file = Reader { bytes: wasm, at: 8, end: size }
@@ -184,7 +199,6 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
             10 => m.read_code(mut r)?
             11 => m.read_data(mut r)?
             12 => { m.data_count = .Some(r.u32()?) }
-            // Functions that use a tag cannot be translated, but the others can.
             _ => {
                 for _ in 0..r.u32()? { m.read_tag(mut r)? }
             }
@@ -194,6 +208,8 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
     if m.memories > 1 { fail Error { message: "several memories are not supported" } }
+    m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
+    if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
     m
 }
 
@@ -278,6 +294,7 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             }
             4 => {
                 m.read_tag(mut r)?
+                m.import_tag(r.bytes, Import { from, name })
                 continue
             }
             _ => fail Fault.Type
@@ -299,8 +316,44 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
 }
 
 priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {
-    if r.byte()? != 0 || r.u32()? >= m.canonical.len().to_u32() { fail Fault.Type }
-    m.tags += 1
+    if r.byte()? != 0 { fail Fault.Type }
+    let index = r.u32()?
+    if index >= m.types.len() { fail Fault.Type }
+    let t = m.types[index]
+    if t.results != 0 { fail Fault.Type }
+    let tag = Tag { ty: m.canonical[index], id: m.tags.len().to_u32() + 1, unsupported: t.unsupported }
+    let words = 0u32
+    for ty in m.params(t) {
+        words += words_of(ty)
+        // An exception in an exception might have one in it as well, and so on.
+        if ty.is_exception() { tag.unsupported = true }
+    }
+    if !tag.unsupported && words > m.exception_words { m.exception_words = words }
+    m.tags.push(tag)
+}
+
+/// How many numbers of 64 bits a value takes in an exception.
+fn words_of(ty: Ty) -> u32 { if ty == .V128 { 2 } else { 1 } }
+
+/// Gives the last tag a name. If another import has the same, they are one.
+priv fn Module.import_tag(mut m: Module, wasm: [u8], name: Import) {
+    let last = m.tags.len() - 1
+    for i in 0..last {
+        let other = m.tag_imports[i]
+        let same = std.slice.eq<u8>(other.from.of(wasm), name.from.of(wasm)) && std.slice.eq<u8>(other.name.of(wasm), name.name.of(wasm))
+        if same && m.tags[i].ty == m.tags[last].ty { m.tags[last].id = m.tags[i].id }
+    }
+    m.tag_imports.push(name)
+}
+
+fn Module.tag_values(m: Module, tag: u32) -> Span { m.types[m.tags[tag].ty].params_span() }
+
+/// Whether anything outside the functions may hold an exception.
+fn Module.has_exceptions(m: Module) -> bool {
+    // The first ones are the value types themselves.
+    let other = Ty.Any
+    for i in other.index()..m.values.len() { if m.values[i].is_exception() { return true } }
+    !m.tags.is_empty() || std.slice.any<Global>(m.globals, { g => g.ty.is_exception() }) || std.slice.any<Table>(m.tables, { t => t.ty.is_exception() })
 }
 
 fn Module.read_functions(mut m: Module, mut r: Reader) fails { Fault } {
@@ -374,7 +427,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             1 => m.tables.len()
             2 => m.memories.to_u64()
             3 => m.globals.len()
-            4 => m.tags.to_u64()
+            4 => m.tags.len()
             _ => fail Fault.Index
         }
         if index >= count { fail Fault.Index }
@@ -383,6 +436,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             m.exports.push(Export { name, func: index })
             m.declare(index)
         }
+        if kind == 4 { m.tag_exports.push(TagExport { name, tag: index }) }
         if kind == 3 { m.global_exports.push(GlobalExport { name, global: index }) }
     }
 }

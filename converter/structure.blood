@@ -278,7 +278,7 @@ priv fn Structure.read_stmt(mut s: Structure, ir: Arena, id: NodeId) {
             }
             s.finish(.Table { index: node_id(n.a), arms, targets })
         }
-        RETURN | RETURN_VOID | TRAP => {
+        RETURN | RETURN_VOID | FAIL | TRAP => {
             s.flow.push(id)
             s.finish(.Stop)
         }
@@ -577,7 +577,7 @@ priv fn Lower.write_body(mut w: Lower, block: u32, follow: u32) {
     for i in basic.first..basic.last {
         let id = w.structure.flow[i]
         let kind = w.ir.get(id).kind
-        w.structure.written.push(Written { id, leaves: kind == RETURN || kind == RETURN_VOID || kind == TRAP })
+        w.structure.written.push(Written { id, leaves: kind == RETURN || kind == RETURN_VOID || kind == FAIL || kind == TRAP })
     }
     match basic.end {
         .Stop => ()

@@ -47,6 +47,8 @@ pub struct Plan {
     vectors: bool
     /// Some function has `memory.init`.
     inits: bool
+    /// Something may hold an exception.
+    exceptions: bool
     /// The lanes of its shuffles.
     shuffles: Vec<Bits>
     state_machines: bool
@@ -73,6 +75,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.strict { out.push_str(STRICT) }
     if p.inits { out.push_str(SEGMENTS) }
     if p.module.keeps { out.push_str(TABLES) }
+    if p.exceptions { write_exceptions(mut out, p.module) }
     if p.vectors { out.push_str(SIMD) }
     if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
@@ -88,6 +91,15 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         .Original => ()
     }
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+}
+
+/// What the runtime has for exceptions.
+priv fn write_exceptions(mut out: std.bytes.Bytes, m: Module) {
+    out.push_str("\n/// An exception: the number of its tag, and its values as raw bits. In a reference that is null, all of that is 0.\n@derive(Copy) pub struct Exception { tag: i32")
+    for i in 0..m.exception_words { out.push_str(", x$i: i64") }
+    out.push_str(" }\n\npub const NO_EXCEPTION: Exception = Exception { tag: 0i32")
+    for i in 0..m.exception_words { out.push_str(", x$i: 0i64") }
+    out.push_str(" }\n\n/// A function comes back with this if there is an exception, which is in `G.thrown`.\npriv enum Thrown { Thrown }\n")
 }
 
 // ---- lib.blood ----
@@ -132,6 +144,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.tables.len() { if p.module.kept[i] { out.push_str(", priv t$i: Vec<${p.module.tables[i].ty.name()}>") } }
     for i in 0..p.module.tables.len() { if p.module.kept[i] && p.module.tables[i].host { out.push_str(", priv most$i: i32") } }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
+    if p.exceptions { out.push_str(", priv thrown: Exception") }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
@@ -155,6 +168,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.module.kept[i] { out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), ${table.ty.zero()})" } else { ", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})" }) }
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
+    if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for i in 0..p.module.globals.len() {
         out.push_str(", g$i: ")
         out.push_str(p.module.global_text(i.to_u32()))
@@ -182,8 +196,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
-    if p.module.start is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
-    if initializer is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
+    for first in [p.module.start, initializer] {
+        if first is .Some(func) { out.push_str(if p.asks.func(func).throws { "  f$func(mut mem, mut g) catch { _ => { assert false } }\n" } else { "  f$func(mut mem, mut g)\n" }) }
+    }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
     out.push_str(ACCESSORS)
     write_exports(mut out, p, wasm, initializer)
@@ -203,7 +218,7 @@ priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
         out.push_str("const ITEMS_$i: [${s.ty.name()}; ${s.items.len}] = [")
         for n in 0..s.items.len {
             if n > 0 { out.push_str(if n % 32 == 0 { ",\n  " } else { ", " }) }
-            out.push_u64(m.items[s.items.at + n].to_u64())
+            if s.ty.is_exception() { out.push_str("NO_EXCEPTION") } else { out.push_u64(m.items[s.items.at + n].to_u64()) }
         }
         out.push_str("]\n")
     }
@@ -270,10 +285,26 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
             out.push_str(" -> ")
             write_types(mut out, p.module.results(t))
         }
-        out.push_str(p.asks.func(export.func).clause())
-        out.push_str(" { f${export.func}(mut i.mem, mut i.g")
+        let asks = p.asks.func(export.func)
+        out.push_str(asks.clause())
+        out.push_str(if asks.throws { " fails { Exception } { f${export.func}(mut i.mem, mut i.g" } else { " { f${export.func}(mut i.mem, mut i.g" })
         write_arguments(mut out, t)
-        out.push_str(") }\n")
+        out.push_str(if asks.throws { ") catch { _ => fail i.g.thrown } }\n" } else { ") }\n" })
+    }
+    for i in 0..p.module.tag_imports.len() + p.module.tag_exports.len() {
+        let (name, tag) = if i < p.module.tag_imports.len() {
+            let import = p.module.tag_imports[i]
+            ("${text_of(wasm, import.from)}_${text_of(wasm, import.name)}", i.to_u32())
+        } else {
+            let export = p.module.tag_exports[i - p.module.tag_imports.len()]
+            (text_of(wasm, export.name).clone(), export.tag)
+        }
+        let constant = "TAG_${plain(name)}"
+        if constant.len() >= LONGEST { constant = constant[..SHORTENED].clone() }
+        while !taken.insert(constant.clone()) { constant.push("_") }
+        out.push_str("\n/// What `Exception.tag` is for the tag `")
+        write_escaped(mut out, name)
+        out.push_str("`.\npub const $constant: i32 = ${p.module.tags[tag].id}i32\n")
     }
     for export in p.module.global_exports {
         let ident = identifier(text_of(wasm, export.name))
@@ -305,7 +336,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_u64((way >> 1).to_u64())
         out.push_str("(move m, mut g")
         write_arguments(mut out, t)
-        out.push_str(", index) }\n")
+        out.push_str(if asks.throws { ", index)? }\n" } else { ", index) }\n" })
         if way < p.outlined_tables.len() && p.outlined_tables[way] { out.push_str("@inline(never) ") }
         write_signature(mut out, p.module, if way & 1 == 0 { "xci" } else { "xcr" }, .Some(way >> 1), "move w", "", ", index: i32", t, asks)
         out.push_str("\n  match index {\n")
@@ -317,7 +348,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             out.push_u64(e.func.to_u64())
             out.push_str(if e.func < p.module.imported() { "(mut w, mut g" } else { "(move w, mut g" })
             write_arguments(mut out, t)
-            out.push_str(")\n")
+            out.push_str(if p.asks.func(e.func).throws { ")?\n" } else { ")\n" })
         }
         out.push_str("    _ => { assert false")
         if t.results > 0 {
@@ -334,7 +365,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         write_signature(mut out, p.module, "f", .Some(i), "mut m", "", "", t, p.asks.func(i))
         out.push_str(" ${p.imports[i]}(mut m[0..LEN], mut g")
         write_arguments(mut out, t)
-        out.push_str(") }\n")
+        out.push_str(if p.asks.func(i).throws { ")? }\n" } else { ") }\n" })
     }
 }
 
@@ -354,7 +385,9 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(p.imports[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
-        write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, Needs {})
+        let throws = p.asks.func(i).throws
+        if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
+        write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, Needs { throws })
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -518,7 +551,7 @@ priv fn reserved_names(package: str) -> Set<u64> {
             first = false
         }
     }
-    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
+    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
     let _ = names.insert(hash_of(package))
     names
 }

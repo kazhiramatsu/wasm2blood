@@ -82,7 +82,12 @@ struct Export
 		size_t n = 0;
 		((arguments[n].kind = WASM_I32, arguments[n++].of.i32 = int32_t(args)), ...);
 		wasm_val_vec_t in = {sizeof...(args), arguments}, out = {results, &result};
-		check(!wasm_func_call(function, &in, &out), "a call failed");
+		if(wasm_trap_t* trap = wasm_func_call(function, &in, &out))
+		{
+			wasm_message_t message;
+			wasm_trap_message(trap, &message);
+			check(false, std::string("a call failed: ") + message.data);
+		}
 		return result.of.i32;
 	}
 };
