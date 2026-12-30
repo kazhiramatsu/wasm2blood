@@ -1,0 +1,36 @@
+name: Wasmer
+
+# Temporary: why Wasmer cannot run a module with exceptions here.
+on:
+  push:
+    branches: ['try/wasmer*']
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, file: wasmer-linux-aarch64 }
+          - { os: ubuntu-24.04, file: wasmer-linux-amd64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          mkdir -p w/wasmer && curl -fsSL -o w.tgz https://github.com/wasmerio/wasmer/releases/download/v7.6.0/${{ matrix.file }}.tar.gz && tar xzf w.tgz -C w
+          (sudo apt-get update -qq && sudo apt-get install -y -qq gdb) > /dev/null 2>&1 || true
+          export WASMER_DIR=$PWD/w/home
+          w/bin/wasmer compile --llvm --enable-exceptions tests/fixtures/errors.wasm -o w/wasmer/errors.bin
+          clang++ -g -std=c++17 -O2 -I w/include harness/programs/wasmer.cpp -L w/lib -lwasmer -Wl,-rpath,$PWD/w/lib -o w/bench
+          cd w; ldd bench
+          for f in parser parser_errors; do ./bench $f 2 && r=0 || r=$?; echo "$f: $r"; done
+          gdb -batch -ex run -ex bt --args ./bench parser 1 2>&1 | tail -40
+          echo "== with libunwind"; ls /usr/lib/*/libunwind* /usr/lib/*/libgcc_s* 2>/dev/null
+          clang++ -std=c++17 -O2 -I include ../harness/programs/wasmer.cpp lib/libwasmer.a -lpthread -ldl -lm -o bench-static 2>&1 | tail -3
+          for f in parser parser_errors; do ./bench-static $f 2 && r=0 || r=$?; echo "$f: $r"; done
+          echo "== compiled in the process"
+          strings -a lib/libwasmer.so | grep -i "register_frame\|unwind" | head
