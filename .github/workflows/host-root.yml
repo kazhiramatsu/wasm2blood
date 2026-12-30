@@ -1,0 +1,24 @@
+name: Host references to objects
+on: [push]
+permissions:
+  contents: read
+jobs:
+  handles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Reproduce the lost reference
+        run: |
+          git restore -s HEAD~2 -- converter
+          ./harness.sh token --before
+      - name: Verify the object kept by the host
+        if: always()
+        run: |
+          git restore -s HEAD -- converter
+          ./harness.sh token
+      - run: ./harness.sh check
+        if: always()
