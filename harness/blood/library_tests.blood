@@ -677,6 +677,48 @@ pub fn probe(mut i: Instance) {
     }
 }
 
+test "a call keeps cyclic arrays alive across three words of roots" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_roots")?
+        let wat = r#"(module
+            (type $row (array (mut anyref)))
+            (func $make (param i32) (result (ref $row)) (local $r (ref $row))
+                (local.set $r (array.new_default $row (i32.const 126)))
+                (array.set $row (local.get $r) (i32.const 0) (local.get $r))
+                (array.set $row (local.get $r) (i32.const 125) (ref.i31 (local.get 0)))
+                (local.get $r))
+            (func (export "sum") (result i32)
+"#
+        // Each array takes exactly two lines. Only its local keeps it alive.
+        for _ in 0..130 { wat.push(r#" (local (ref $row))"#) }
+        for n in 0..130 { wat.push(" (local.set $n (call 0 (i32.const ${n + 1})))\n") }
+        wat.push(" (drop (call 0 (i32.const 0))) i32.const 0\n")
+        for n in 0..130 {
+            wat.push(" local.get $n i32.const 0 array.get 0 ref.cast (ref 0) i32.const 125 array.get 0 ref.cast (ref i31) i31.get_s i32.add\n")
+        }
+        wat.push("))")
+        let _ = t.assemble("$dir/cycles", wat)?
+        make_dir("$dir/cycles")?
+        write_text("$dir/cycles/imports.blood", r#"namespace cycles
+pub fn check_empty(mut i: Instance) {
+  collect(mut i.mem, mut i.g, STACK)
+  let high = i.g.high.to_u32()
+  assert high > HEAP && skip_lines(i.mem, HEAP, high, false) == high
+}
+"#)?
+        let body = r#"
+  let i = cycles.new()
+  for _ in 0..2 {
+    assert cycles.sum(mut i) == 8515i32
+    cycles.check_empty(mut i)
+  }
+"#
+        let lib = Library { module: "cycles", options: ["--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "each host hold keeps an object and its children alive until released" {
     provide { Machine } {
         let t = tools()
