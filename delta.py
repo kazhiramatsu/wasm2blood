@@ -19,8 +19,6 @@ kinds = list(got); base, last = kinds[0], kinds[1]
 print('total', {k: round(sum(got[k][0].values()) / 1e6, 2) for k in kinds}, 'calls', {k: round(sum(got[k][1].values()) / 1e6, 2) for k in kinds})
 every = set().union(*(got[k][0] for k in kinds)); by = sorted(every, key=lambda f: -max(abs(got[k][0][f] - got[base][0][f]) for k in kinds))
 for f in by[:30]: print(f'  {f[-40:]:40}', '  '.join(f'{k} {got[k][0][f] / 1e6:8.2f} M {got[k][1][f] / 1e3:8.1f} k size {got[k][2][f]:5}' for k in kinds))
-for f in sorted(every, key=lambda f: -(got[last][0][f] - got[base][0][f]))[:4]:
-    for k in (base, last):
-        lines = got[k][3][f]; print(f'--- {f} in {k}'); shown = 0
-        for c, a, t in lines:
-            if c and shown < 260: print(f'{c / 1e3:9.1f} {a} {t[:90]}'); shown += 1
+print('fewer calls')
+for f in sorted(every, key=lambda f: got[last][1][f] - got[base][1][f])[:70]:
+    if got[last][1][f] < got[base][1][f]: print(f'  {f[-40:]:40}', '  '.join(f'{k} {got[k][0][f] / 1e6:8.2f} M {got[k][1][f] / 1e3:8.1f} k size {got[k][2][f]:5}' for k in kinds))

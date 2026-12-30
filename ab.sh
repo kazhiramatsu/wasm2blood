@@ -2,7 +2,7 @@
 # The same benchmark, made by several versions of the converter, by turns on one host. Not for main.
 set -e
 grep -m1 "CPU part" /proc/cpuinfo
-sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" > /dev/null; sudo sysctl -qw kernel.perf_event_paranoid=-1
+sudo apt-get install -y --no-install-recommends lld "linux-tools-$(uname -r)" > /dev/null; sudo sysctl -qw kernel.perf_event_paranoid=-1
 names=()
 while read -r name commit; do
   dir=$RUNNER_TEMP/$name
