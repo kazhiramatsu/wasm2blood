@@ -1,45 +1,45 @@
-# KPIs (926cff8)
+# KPIs (4ac26a2)
 
 | Kind | KPI | Limit | Before | Now | Verdict |
 |---|---|---|---|---|---|
 | record | Workloads | at least 8 | 8 | 8 | — |
-| record | Processor of the host | at least 0 | 3460 | 3401 | — |
+| record | Processor of the host | at least 0 | 3401 | 3401 | — |
 | **must** | Wrong results | at most 0 | 0 | 0 | ✅ |
-| **must** | Run time vs wasm2go (worst) | below 1 | 0.83 | 0.82 | ✅ |
+| **must** | Run time vs wasm2go (worst) | below 1 | 0.82 | 0.82 | ✅ |
 | **must** | Peak memory at run time vs wasm2go (worst) | below 1 | 0.93 | 0.93 | ✅ |
 | **must** | Translation time vs wasm2go (worst) | below 1 | 0.01 | 0.01 | ✅ |
 | **must** | Peak memory of translation vs wasm2go (worst) | below 1 | 0.09 | 0.09 | ✅ |
-| record | Translate + build time vs wasm2go | below 1 | 2.00 | 2.02 | — |
-| record | Peak memory of translate + build vs wasm2go | below 1 | 1.86 | 2.43 | — |
+| record | Translate + build time vs wasm2go | below 1 | 2.02 | 2.07 | — |
+| record | Peak memory of translate + build vs wasm2go | below 1 | 2.43 | 2.36 | — |
 | **must** | Memory growth over repetitions | at most 0 | 0 | 0 | ✅ |
-| goal | Run time vs wasm2go (mean) | at most 0.80 | 0.70 | 0.69 | ✅ |
+| goal | Run time vs wasm2go (mean) | at most 0.80 | 0.69 | 0.69 | ✅ |
 | goal | Peak memory at run time vs wasm2go (mean) | at most 0.70 | 0.61 | 0.61 | ✅ |
 | goal | Instructions vs wasm2go (worst) | at most 1 | 0.96 | 0.96 | ✅ |
-| goal | Instructions vs wasm2go (mean) | at most 0.80 | 0.67 | 0.67 | ✅ |
-| **must** | Run time vs wasm2go default (worst) | below 1 | 0.81 | 0.81 | ✅ |
+| goal | Instructions vs wasm2go (mean) | at most 0.80 | 0.67 | 0.66 | ✅ |
+| **must** | Run time vs wasm2go default (worst) | below 1 | 0.81 | 0.80 | ✅ |
 | **must** | Peak memory at run time vs wasm2go default (worst) | below 1 | 0.92 | 0.92 | ✅ |
 | **must** | Translation time vs wasm2go default (worst) | below 1 | 0.00 | 0.00 | ✅ |
 | **must** | Peak memory of translation vs wasm2go default (worst) | below 1 | 0.02 | 0.02 | ✅ |
-| record | Translate + build time vs wasm2go default | below 1 | 0.79 | 0.80 | — |
-| record | Peak memory of translate + build vs wasm2go default | below 1 | 1.80 | 2.41 | — |
-| goal | Run time vs wasm2go default (mean) | at most 0.80 | 0.66 | 0.66 | ✅ |
-| goal | Instructions vs wasm2go default (mean) | at most 0.80 | 0.65 | 0.65 | ✅ |
-| goal | Run time vs WAVM (mean) | at most 1 | 0.92 | 0.92 | ✅ |
+| record | Translate + build time vs wasm2go default | below 1 | 0.80 | 0.82 | — |
+| record | Peak memory of translate + build vs wasm2go default | below 1 | 2.41 | 2.22 | — |
+| goal | Run time vs wasm2go default (mean) | at most 0.80 | 0.66 | 0.65 | ✅ |
+| goal | Instructions vs wasm2go default (mean) | at most 0.80 | 0.65 | 0.64 | ✅ |
+| goal | Run time vs WAVM (mean) | at most 1 | 0.92 | 0.90 | ✅ |
 | goal | Run time vs WAVM (worst) | at most 1 | 1.00 | 1.00 | ✅ |
-| goal | Instructions vs WAVM (mean) | at most 1 | 0.93 | 0.93 | ✅ |
-| record | Run time vs native (mean) | at most 1 | 1.01 | 1.01 | — |
-| goal | Default arena vs original malloc | at most 0.90 | 0.91 | 0.90 | ⚠️ not reached yet |
-| goal | --fast vs default | at most 0.95 | 0.97 | 0.99 | ⚠️ not reached yet |
+| goal | Instructions vs WAVM (mean) | at most 1 | 0.93 | 0.91 | ✅ |
+| record | Run time vs native (mean) | at most 1 | 1.01 | 1.00 | — |
+| goal | Default arena vs original malloc | at most 0.90 | 0.90 | 0.90 | ⚠️ not reached yet |
+| goal | --fast vs default | at most 0.95 | 0.99 | 0.98 | ⚠️ not reached yet |
 | goal | Heap size vs original malloc (worst) | at most 1.50 | 1.45 | 1.45 | ✅ |
-| goal | Physical memory per instance (KB) | at most 64 | 3.33 | 3.32 | ✅ |
+| goal | Physical memory per instance (KB) | at most 64 | 3.32 | 3.22 | ✅ |
 | goal | Functions translated (%) | at least 100 | 100 | 100 | ✅ |
-| goal | Source growth (worst, factor) | at most 8 | 5.47 | 5.47 | ✅ |
+| goal | Source growth (worst, factor) | at most 8 | 5.47 | 5.49 | ✅ |
 | goal | Allocations in the translator (per function) | at most 0.50 | 0.28 | 0.28 | ✅ |
 | **must** | Official spec tests failed | at most 0 | 0 | 0 | ✅ |
 | record | Official spec tests covered (%) | at least 100 | 85.59 | 85.59 | — |
 | **must** | Differences from wasmtime in fuzzing | at most 0 | 0 | 0 | ✅ |
 | **must** | Out-of-bounds accesses that trap with `--strict` (%) | at least 100 | 100 | 100 | ✅ |
-| record | Run time with `--strict` vs default | at most 1 | 1.64 | 1.73 | — |
+| record | Run time with `--strict` vs default | at most 1 | 1.73 | 1.57 | — |
 
 ## Details
 
@@ -47,55 +47,55 @@
 
 | Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| run sha256 | 82.8 / 144.5 / **0.57** | 4.0 / 7.3 / **0.54** | 1051.8 / 1505.1 / **0.70** |
-| run md5 | 48.5 / 60.8 / **0.80** | 3.9 / 7.6 / **0.51** | 336.2 / 349.6 / **0.96** |
-| run crc32 | 13.9 / 21.3 / **0.65** | 4.0 / 7.5 / **0.53** | 142.6 / 285.5 / **0.50** |
-| run blake3 | 46.6 / 56.6 / **0.82** | 4.0 / 7.7 / **0.52** | 536.6 / 639.0 / **0.84** |
-| run zstd | 34.7 / 54.7 / **0.63** | 53.4 / 57.7 / **0.93** | 387.1 / 733.2 / **0.53** |
-| run json | 87.3 / 120.8 / **0.72** | 42.4 / 51.1 / **0.83** | 987.4 / 1528.4 / **0.65** |
-| run json_small | 94.4 / 146.5 / **0.64** | 4.0 / 7.2 / **0.55** | 1234.9 / 2020.2 / **0.61** |
-| run sqlite | 95.4 / 127.0 / **0.75** | 7.4 / 11.7 / **0.63** | 1010.3 / 1445.0 / **0.70** |
-| translate zstd | 3.6 / 413.7 / **0.01** | 3.4 / 36.5 / **0.09** | 12.8 / 4299.9 / **0.00** |
-| translate cjson | 3.3 / 558.5 / **0.01** | 3.1 / 52.0 / **0.06** | 9.8 / 6077.2 / **0.00** |
-| translate sqlite | 10.1 / 6250.1 / **0.00** | 7.6 / 416.1 / **0.02** | 176.9 / 68785.9 / **0.00** |
-| translate + build zstd | 2596.5 / 1285.7 / **2.02** | 370.1 / 152.6 / **2.43** | — |
+| run sha256 | 82.8 / 144.5 / **0.57** | 3.9 / 7.5 / **0.53** | 1051.8 / 1505.2 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 4.0 / 7.6 / **0.52** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.3 / **0.65** | 4.0 / 7.5 / **0.53** | 142.6 / 285.6 / **0.50** |
+| run blake3 | 46.4 / 56.6 / **0.82** | 3.9 / 7.5 / **0.52** | 533.6 / 638.9 / **0.84** |
+| run zstd | 34.3 / 54.6 / **0.63** | 53.5 / 57.8 / **0.93** | 384.6 / 733.2 / **0.52** |
+| run json | 84.9 / 120.9 / **0.70** | 42.4 / 51.4 / **0.83** | 955.5 / 1528.4 / **0.63** |
+| run json_small | 90.5 / 146.8 / **0.62** | 4.0 / 7.3 / **0.54** | 1169.8 / 2020.2 / **0.58** |
+| run sqlite | 93.7 / 126.4 / **0.74** | 7.4 / 11.7 / **0.63** | 990.3 / 1445.0 / **0.69** |
+| translate zstd | 3.7 / 412.2 / **0.01** | 3.4 / 36.5 / **0.09** | 12.8 / 4299.4 / **0.00** |
+| translate cjson | 3.3 / 562.4 / **0.01** | 3.1 / 52.7 / **0.06** | 9.9 / 6103.0 / **0.00** |
+| translate sqlite | 10.3 / 6344.0 / **0.00** | 8.2 / 462.2 / **0.02** | 178.3 / 68134.3 / **0.00** |
+| translate + build zstd | 2652.6 / 1279.2 / **2.07** | 335.7 / 142.2 / **2.36** | — |
 
 **Compared with wasm2go default** (blood / wasm2go / ratio)
 
 | Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| run sha256 | 82.8 / 145.0 / **0.57** | 4.0 / 8.2 / **0.48** | 1051.8 / 1507.7 / **0.70** |
-| run md5 | 48.5 / 60.8 / **0.80** | 3.9 / 8.2 / **0.48** | 336.2 / 349.6 / **0.96** |
-| run crc32 | 13.9 / 21.2 / **0.65** | 4.0 / 8.2 / **0.48** | 142.6 / 285.6 / **0.50** |
-| run blake3 | 46.6 / 57.6 / **0.81** | 4.0 / 8.2 / **0.49** | 536.6 / 646.8 / **0.83** |
-| run zstd | 34.7 / 55.8 / **0.62** | 53.4 / 58.4 / **0.92** | 387.1 / 740.5 / **0.52** |
-| run json | 87.3 / 138.2 / **0.63** | 42.4 / 52.0 / **0.81** | 987.4 / 1633.7 / **0.60** |
-| run json_small | 94.4 / 162.9 / **0.58** | 4.0 / 8.2 / **0.49** | 1234.9 / 2137.8 / **0.58** |
-| run sqlite | 95.4 / 143.7 / **0.66** | 7.4 / 11.6 / **0.64** | 1010.3 / 1538.9 / **0.66** |
-| translate zstd | 3.6 / 2902.9 / **0.00** | 3.4 / 156.0 / **0.02** | 12.8 / 31150.1 / **0.00** |
-| translate cjson | 3.3 / 8271.4 / **0.00** | 3.1 / 404.3 / **0.01** | 9.8 / 98691.6 / **0.00** |
-| translate sqlite | 10.1 / 44941.3 / **0.00** | 7.6 / 1546.3 / **0.00** | 176.9 / 569877.6 / **0.00** |
-| translate + build zstd | 2596.5 / 3236.7 / **0.80** | 370.1 / 153.3 / **2.41** | — |
+| run sha256 | 82.8 / 145.0 / **0.57** | 3.9 / 8.2 / **0.48** | 1051.8 / 1507.7 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 4.0 / 8.2 / **0.49** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.3 / **0.65** | 4.0 / 8.2 / **0.48** | 142.6 / 285.6 / **0.50** |
+| run blake3 | 46.4 / 57.7 / **0.80** | 3.9 / 8.2 / **0.48** | 533.6 / 646.7 / **0.83** |
+| run zstd | 34.3 / 54.9 / **0.62** | 53.5 / 58.2 / **0.92** | 384.6 / 740.5 / **0.52** |
+| run json | 84.9 / 138.2 / **0.61** | 42.4 / 52.1 / **0.81** | 955.5 / 1633.6 / **0.58** |
+| run json_small | 90.5 / 162.6 / **0.56** | 4.0 / 8.2 / **0.49** | 1169.8 / 2137.8 / **0.55** |
+| run sqlite | 93.7 / 143.2 / **0.65** | 7.4 / 11.6 / **0.63** | 990.3 / 1538.9 / **0.64** |
+| translate zstd | 3.7 / 2914.7 / **0.00** | 3.4 / 159.3 / **0.02** | 12.8 / 30731.1 / **0.00** |
+| translate cjson | 3.3 / 8235.9 / **0.00** | 3.1 / 398.4 / **0.01** | 9.9 / 96015.7 / **0.00** |
+| translate sqlite | 10.3 / 45120.5 / **0.00** | 8.2 / 1502.2 / **0.01** | 178.3 / 572434.8 / **0.00** |
+| translate + build zstd | 2652.6 / 3224.2 / **0.82** | 335.7 / 151.0 / **2.22** | — |
 
 | Run | Time, ms (blood / WAVM / native) | Million instructions (blood / WAVM / native) | Peak, MB (blood / WAVM / native) |
 |---|---|---|---|
-| sha256 | 82.8 / 96.9 / 84.1 | 1051.8 / 1044.1 / 1007.7 | 4.0 / 45.5 / 2.9 |
-| md5 | 48.5 / 48.7 / 48.4 | 336.2 / 335.9 / 319.9 | 3.9 / 45.5 / 2.9 |
+| sha256 | 82.8 / 96.9 / 84.1 | 1051.8 / 1044.1 / 1007.7 | 3.9 / 45.5 / 2.9 |
+| md5 | 48.5 / 48.7 / 48.4 | 336.2 / 335.8 / 319.9 | 4.0 / 45.5 / 2.9 |
 | crc32 | 13.9 / 14.3 / 14.9 | 142.6 / 156.5 / 151.0 | 4.0 / 45.5 / 2.9 |
-| blake3 | 46.6 / 48.6 / 45.4 | 536.6 / 551.2 / 522.0 | 4.0 / 45.5 / 2.9 |
-| zstd | 34.7 / 37.9 / 26.3 | 387.1 / 419.2 / 262.5 | 53.4 / 93.6 / 44.5 |
-| json | 87.3 / 97.8 / 108.8 | 987.4 / 1123.2 / 1030.8 | 42.4 / 90.3 / 51.6 |
-| json_small | 94.4 / 121.2 / 88.9 | 1234.9 / 1583.6 / 1216.7 | 4.0 / 46.4 / 2.9 |
-| sqlite | 95.4 / 97.5 / — | 1010.3 / 1036.4 / — | 7.4 / 80.8 / — |
+| blake3 | 46.4 / 48.6 / 45.4 | 533.6 / 551.2 / 522.0 | 3.9 / 45.5 / 2.9 |
+| zstd | 34.3 / 37.8 / 25.7 | 384.6 / 419.2 / 262.5 | 53.5 / 93.7 / 44.5 |
+| json | 84.9 / 97.6 / 105.9 | 955.5 / 1123.3 / 1030.8 | 42.4 / 90.4 / 51.6 |
+| json_small | 90.5 / 120.9 / 88.8 | 1169.8 / 1583.5 / 1216.7 | 4.0 / 46.5 / 2.9 |
+| sqlite | 93.7 / 97.3 / — | 990.3 / 1036.6 / — | 7.4 / 80.9 / — |
 
 **The converter in Blood and the one in Rust**, by number of threads (time, ms / peak, MB / million instructions)
 
 | Module | Converter | 1 | 2 | 4 |
 |---|---|---|---|---|
-| sqlite | Blood | 24.2 / 5.2 / 176.0 | 14.5 / 6.4 / 176.6 | 10.3 / 8.0 / 176.9 |
-| sqlite | Rust | 29.6 / 26.7 / 224.2 | 18.8 / 30.3 / 224.4 | 16.6 / 40.9 / 224.7 |
-| esbuild | Blood | 357.5 / 34.4 / 3533.3 | 195.3 / 39.8 / 3535.2 | 119.8 / 44.1 / 3536.2 |
-| esbuild | Rust | 422.1 / 89.3 / 4489.3 | 251.4 / 109.5 / 4489.9 | 168.1 / 142.2 / 4491.0 |
+| sqlite | Blood | 24.4 / 5.2 / 176.8 | 14.2 / 6.5 / 177.7 | 10.6 / 7.7 / 178.2 |
+| sqlite | Rust | 29.9 / 26.5 / 224.8 | 18.9 / 30.3 / 225.1 | 16.6 / 40.9 / 225.3 |
+| esbuild | Blood | 358.1 / 34.4 / 3537.0 | 196.4 / 40.1 / 3539.4 | 119.6 / 44.7 / 3540.9 |
+| esbuild | Rust | 415.1 / 89.3 / 4491.5 | 247.8 / 109.6 / 4492.0 | 167.0 / 143.0 / 4493.3 |
 
 ## How it is measured
 

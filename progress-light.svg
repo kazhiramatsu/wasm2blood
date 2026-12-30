@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 304" width="780" height="304" role="img" aria-label="Progress by commit (wasm2go -pure = 1.00, lower is better)" font-family="system-ui, sans-serif">
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="16.0" y="26.0" font-size="15" fill="#191919" text-anchor="start" font-weight="600">Progress by commit (wasm2go -pure = 1.00, lower is better)</text>
-<text x="16.0" y="45.0" font-size="12" fill="#666666" text-anchor="start">From the first commit e949ce5 (2026-12-29) to the latest 926cff8 (2026-12-30), 28 measurements</text>
+<text x="16.0" y="45.0" font-size="12" fill="#666666" text-anchor="start">From the first commit e949ce5 (2026-12-29) to the latest 4ac26a2 (2026-12-30), 29 measurements</text>
 <text x="44.0" y="266.0" font-size="11" fill="#666666" text-anchor="end">0.00</text>
 <line x1="52.0" y1="262.0" x2="630.0" y2="262.0" stroke="#e4e4e4" stroke-width="1"/>
 <text x="44.0" y="227.2" font-size="11" fill="#666666" text-anchor="end">0.25</text>
@@ -17,28 +17,30 @@
 <text x="630.0" y="100.8" font-size="11" fill="#666666" text-anchor="end">wasm2go 1.00</text>
 <text x="66.0" y="280.0" font-size="11" fill="#666666" text-anchor="middle">e949ce5</text>
 <text x="66.0" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
-<text x="147.5" y="280.0" font-size="11" fill="#666666" text-anchor="middle">b481b75</text>
-<text x="147.5" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
-<text x="229.0" y="280.0" font-size="11" fill="#666666" text-anchor="middle">0a96e2a</text>
-<text x="229.0" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
-<text x="310.4" y="280.0" font-size="11" fill="#666666" text-anchor="middle">55c1687</text>
-<text x="310.4" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
-<text x="391.9" y="280.0" font-size="11" fill="#666666" text-anchor="middle">1d1258e</text>
-<text x="391.9" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
-<text x="473.4" y="280.0" font-size="11" fill="#666666" text-anchor="middle">63d1f59</text>
-<text x="473.4" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
-<text x="616.0" y="280.0" font-size="11" fill="#666666" text-anchor="middle">926cff8</text>
+<text x="144.6" y="280.0" font-size="11" fill="#666666" text-anchor="middle">b481b75</text>
+<text x="144.6" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
+<text x="223.1" y="280.0" font-size="11" fill="#666666" text-anchor="middle">0a96e2a</text>
+<text x="223.1" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
+<text x="301.7" y="280.0" font-size="11" fill="#666666" text-anchor="middle">55c1687</text>
+<text x="301.7" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-29</text>
+<text x="380.3" y="280.0" font-size="11" fill="#666666" text-anchor="middle">1d1258e</text>
+<text x="380.3" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
+<text x="458.9" y="280.0" font-size="11" fill="#666666" text-anchor="middle">63d1f59</text>
+<text x="458.9" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
+<text x="537.4" y="280.0" font-size="11" fill="#666666" text-anchor="middle">8992460</text>
+<text x="537.4" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
+<text x="616.0" y="280.0" font-size="11" fill="#666666" text-anchor="middle">4ac26a2</text>
 <text x="616.0" y="294.0" font-size="11" fill="#666666" text-anchor="middle">12-30</text>
-<polyline points="66.0,138.7 86.4,144.2 106.7,135.5 127.1,145.8 147.5,146.1 167.9,152.0 188.2,152.4 208.6,152.4 229.0,152.0 249.3,152.4 269.7,152.4 290.1,152.8 310.4,152.6 330.8,152.7 351.2,151.0 371.6,151.4 391.9,151.4 412.3,151.2 432.7,151.1 453.0,151.7 473.4,139.3 493.8,139.3 514.1,152.0 534.5,139.7 554.9,153.6 575.3,142.7 595.6,142.5 616.0,154.2" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="154.2" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>Run time: 0.69</title></circle>
-<polyline points="66.0,156.1 86.4,156.3 106.7,158.4 127.1,159.4 147.5,164.3 167.9,165.0 188.2,165.2 208.6,162.0 229.0,163.8 249.3,162.6 269.7,160.6 290.1,160.7 310.4,161.7 330.8,157.2 351.2,167.8 371.6,167.5 391.9,168.0 412.3,166.9 432.7,168.3 453.0,167.1 473.4,167.7 493.8,168.4 514.1,166.9 534.5,167.0 554.9,170.0 575.3,168.3 595.6,167.4 616.0,166.7" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="166.7" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>Peak memory: 0.61</title></circle>
-<polyline points="66.0,139.0 86.4,149.2 106.7,151.5 127.1,151.5 147.5,151.5 167.9,156.2 188.2,156.2 208.6,156.2 229.0,156.2 249.3,156.2 269.7,156.2 290.1,156.0 310.4,156.0 330.8,156.0 351.2,155.0 371.6,155.0 391.9,155.1 412.3,155.0 432.7,155.0 453.0,155.4 473.4,155.4 493.8,155.4 514.1,155.7 534.5,155.7 554.9,157.3 575.3,157.3 595.6,157.9 616.0,157.9" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="616.0" cy="157.9" r="4.5" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>Instructions: 0.67</title></circle>
-<line x1="623.0" y1="154.2" x2="644.0" y2="154.2" stroke="#257de0" stroke-width="1"/>
-<text x="648.0" y="158.2" font-size="12" fill="#191919" text-anchor="start">Run time 0.69</text>
-<line x1="623.0" y1="157.9" x2="644.0" y2="172.2" stroke="#00b894" stroke-width="1"/>
-<text x="648.0" y="176.2" font-size="12" fill="#191919" text-anchor="start">Instructions 0.67</text>
-<line x1="623.0" y1="166.7" x2="644.0" y2="190.2" stroke="#f47230" stroke-width="1"/>
-<text x="648.0" y="194.2" font-size="12" fill="#191919" text-anchor="start">Peak memory 0.61</text>
+<polyline points="66.0,138.7 85.6,144.2 105.3,135.5 124.9,145.8 144.6,146.1 164.2,152.0 183.9,152.4 203.5,152.4 223.1,152.0 242.8,152.4 262.4,152.4 282.1,152.8 301.7,152.6 321.4,152.7 341.0,151.0 360.6,151.4 380.3,151.4 399.9,151.2 419.6,151.1 439.2,151.7 458.9,139.3 478.5,139.3 498.1,152.0 517.8,139.7 537.4,153.6 557.1,142.7 576.7,142.5 596.4,154.2 616.0,155.5" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="155.5" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>Run time: 0.69</title></circle>
+<polyline points="66.0,156.1 85.6,156.3 105.3,158.4 124.9,159.4 144.6,164.3 164.2,165.0 183.9,165.2 203.5,162.0 223.1,163.8 242.8,162.6 262.4,160.6 282.1,160.7 301.7,161.7 321.4,157.2 341.0,167.8 360.6,167.5 380.3,168.0 399.9,166.9 419.6,168.3 439.2,167.1 458.9,167.7 478.5,168.4 498.1,166.9 517.8,167.0 537.4,170.0 557.1,168.3 576.7,167.4 596.4,166.7 616.0,166.9" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="166.9" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>Peak memory: 0.61</title></circle>
+<polyline points="66.0,139.0 85.6,149.2 105.3,151.5 124.9,151.5 144.6,151.5 164.2,156.2 183.9,156.2 203.5,156.2 223.1,156.2 242.8,156.2 262.4,156.2 282.1,156.0 301.7,156.0 321.4,156.0 341.0,155.0 360.6,155.0 380.3,155.1 399.9,155.0 419.6,155.0 439.2,155.4 458.9,155.4 478.5,155.4 498.1,155.7 517.8,155.7 537.4,157.3 557.1,157.3 576.7,157.9 596.4,157.9 616.0,159.4" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="616.0" cy="159.4" r="4.5" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>Instructions: 0.66</title></circle>
+<line x1="623.0" y1="155.5" x2="644.0" y2="155.5" stroke="#257de0" stroke-width="1"/>
+<text x="648.0" y="159.5" font-size="12" fill="#191919" text-anchor="start">Run time 0.69</text>
+<line x1="623.0" y1="159.4" x2="644.0" y2="173.5" stroke="#00b894" stroke-width="1"/>
+<text x="648.0" y="177.5" font-size="12" fill="#191919" text-anchor="start">Instructions 0.66</text>
+<line x1="623.0" y1="166.9" x2="644.0" y2="191.5" stroke="#f47230" stroke-width="1"/>
+<text x="648.0" y="195.5" font-size="12" fill="#191919" text-anchor="start">Peak memory 0.61</text>
 </svg>
