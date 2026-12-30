@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -37,15 +37,15 @@ jobs:
           ./harness.sh fuzz --again --mode x64
       - name: With one mistake each
         run: |
-          # A timeout on a busy runner is no evidence that a test caught a mistake.
+          # A timeout or an interrupted process is no evidence of a wrong answer.
           wrong_answers() {
-            grep '^FAILED .* gave ' "$1" | grep -cv ' gave crash: does not end,' || true
+            grep '^FAILED .* gave ' "$1" | grep -cv ' gave crash:' || true
           }
           missed=0
           n=0
           for patch in tests/mutants/*.patch; do
             n=$((n + 1))
-            if [ $((n % 8)) != ${{ matrix.part }} ]; then continue; fi
+            if [ $((n % ${{ strategy.job-total }})) != ${{ matrix.part }} ]; then continue; fi
             name=$(basename "$patch" .patch)
             case $name in
               object-end) mode=strict ;;
