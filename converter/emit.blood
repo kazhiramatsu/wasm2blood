@@ -1017,7 +1017,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     if accesses {
         e.put(if e.strict { "_in(" } else { "(" })
         if !e.shared && (s.form is .Store | .StoreLane) { e.put("mut ") }
-        e.address(ir, node_id(n.b), n.a)
+        e.address(ir, node_id(n.b), n.a, op == V128_LOAD && n.c == 1)
         if s.count > 1 {
             e.put(", ")
             e.value(ir, node_id(n.c))
@@ -1261,13 +1261,15 @@ fn Emit.start_store(mut e: Emit) {
 }
 
 /// The memory, the address and the offset of an access.
-fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32, hide: bool = false) {
     e.memory(ir.memory_of(address))
     e.put(", ")
     // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
     let far = offset >> 23 != 0 && !e.strict
     if far { e.put("far(") }
+    if hide { e.put("std.i32.black_box(") }
     e.value(ir, address)
+    if hide { e.put(")") }
     e.put(", ")
     e.number(offset)
     if far { e.put("), 0") }
