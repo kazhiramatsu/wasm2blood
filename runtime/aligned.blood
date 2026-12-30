@@ -29,7 +29,8 @@ priv fn heap_aligned(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
   g.bump = g.bump - rest
   if q != p { st32(mut m, p - 8i32, 0u64, (q - p) | 2i32) }
   st32(mut m, q - 8i32, 0u64, h - (q - p) - rest)
-  live_add(mut m, p, p - q - rest)
+  // Returning the tail has also lowered the bump by the same amount.
+  live_add(mut m, p, p - q)
   q
 }
 @overflow(wrap)

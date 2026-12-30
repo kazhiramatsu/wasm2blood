@@ -11,7 +11,9 @@
 // g.heap: one byte per chunk of the address space: 2 = free, 1 = retired and searchable, 0 = anything else.
 // The lowest free chunks are taken first, so free space joins up by itself and there is nothing to merge.
 
-// Changes the live bytes of the chunk that a is in.
+// The primary chunk stores live bytes minus g.bump. A simple allocation
+// increases both equally. All other chunks keep the ordinary live count.
+// A bump address is 8 modulo 16, so these two encodings are disjoint.
 @inline(always) @overflow(wrap)
 priv fn live_add(mut m: [u8], a: i32, t: i32) {
   let c: i32 = a & (-65536i32)
@@ -25,7 +27,6 @@ priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
   let a: i32 = g.bump
   if (a + t).to_u32() > g.end.to_u32() { return heap_refill(move pass(mut m), mut g, t) }
   g.bump = a + t
-  live_add(mut m, a, t)
   st32(mut m, a, 0u64, t)
   a + 8i32
 }
@@ -38,7 +39,7 @@ priv fn heap_free(move w: [u8], mut g: G, p: i32) {
   let c: i32 = p & (-65536i32)
   let v: i32 = ld32(m, c, 0u64) - (h & (-16i32))
   st32(mut m, c, 0u64, v)
-  if v == 0i32 { chunk_release(move pass(mut m), mut g, c) }
+  if v == 0i32 || v + g.bump == 0i32 { chunk_release(move pass(mut m), mut g, c) }
 }
 @inline(always) @overflow(wrap)
 priv fn chunk_index(a: i32) -> i32 { a >> 16i32 & 65535i32 }
@@ -60,7 +61,11 @@ priv fn chunk_release(move w: [u8], mut g: G, c: i32) {
     return
   }
   // One of the two current chunks.
-  if (g.end - 1i32) & (-65536i32) == c { g.bump = c + 8i32; g.end = c + 65528i32 } else { g.bump2 = c + 8i32; g.end2 = c + 65528i32 }
+  if (g.end - 1i32) & (-65536i32) == c {
+    g.bump = c + 8i32
+    g.end = c + 65528i32
+    st32(mut m, c, 0u64, 0i32 - g.bump)
+  } else { g.bump2 = c + 8i32; g.end2 = c + 65528i32 }
 }
 // The lowest k free chunks in a row, extended by growing memory if it ends in free chunks. Zero if out of memory.
 // g.clean says whether all of it is new and therefore still zero.
@@ -151,7 +156,13 @@ priv fn swap_holes(mut g: G) {
 @inline(never) @overflow(wrap)
 priv fn heap_refill(move w: [u8], mut g: G, t: i32) -> i32 {
   let m: [u8] = own(mut w)
-  if t <= 1024i32 { return refill(move pass(mut m), mut g, t) }
+  if t <= 1024i32 {
+    // Refill sees ordinary counts while it retires or reuses a chunk.
+    if g.end != 0i32 { live_add(mut m, g.bump, g.bump) }
+    let next = refill(move pass(mut m), mut g, t)
+    if g.end != 0i32 { live_add(mut m, g.bump, 0i32 - g.bump) }
+    return next
+  }
   swap_holes(mut g)
   let p: i32 = if (g.bump + t).to_u32() <= g.end.to_u32() { bump_take(mut m, mut g, t) } else { refill(move pass(mut m), mut g, t) }
   swap_holes(mut g)
@@ -243,7 +254,7 @@ priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   } else {
     if n.to_u32() <= cap.to_u32() { return p }
     let t: i32 = (n + 23i32) & (-16i32)
-    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; live_add(mut m, p - 8i32, t - h); st32(mut m, p - 8i32, 0u64, t); return p }
+    if n.to_u32() <= 32000u32 && g.bump == p - 8i32 + h && (p - 8i32 + t).to_u32() <= g.end.to_u32() { g.bump = p - 8i32 + t; st32(mut m, p - 8i32, 0u64, t); return p }
   }
   let q: i32 = heap_malloc(move pass(mut m), mut g, n)
   if q == 0i32 { return 0i32 }
