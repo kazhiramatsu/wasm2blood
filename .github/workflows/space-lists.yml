@@ -1,0 +1,41 @@
+name: Allocation with small gaps
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Original
+        run: |
+          git restore --source=HEAD~2 -- converter runtime
+          ./harness.sh chains --strict
+      - name: Count occupied runs
+        if: always()
+        run: |
+          git restore --source=HEAD -- converter runtime
+          ./harness.sh chains --strict
+          ./harness.sh chains --strict --restructure --collect-often
+      - run: ./harness.sh spec objects roots passive hosts
+        if: always()
+      - run: ./harness.sh check
+        if: always()
+  timeouts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec objects roots passive hosts
