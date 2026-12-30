@@ -620,6 +620,30 @@ pub fn main() {
     }
 }
 
+test "many shared stores in one function do not exhaust block expansion" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_stores")?
+        let wat = "(module (memory 1 1 shared) (func (export \"write_all\") (param i32)\n"
+        for n in 0u64..256u64 { wat.push("(i32.store8 offset=$n (local.get 0) (i32.const $n))\n") }
+        wat.push("))")
+        let _ = t.assemble("$dir/buffer", wat)?
+        let body = r#"
+  let a = buffer.new()
+  let memory = buffer.memory_handle(a)
+  let b = buffer.new_in(memory)
+  buffer.write_all(mut a, 65280)
+  let data = buffer.read_bytes(b, 65280, 256)
+  for n in 0u64..256u64 { assert data[n] == n.to_u8() }
+  buffer.close_instance(move a)
+  buffer.close_instance(move b)
+  memory.release()
+"#
+        let lib = Library { module: "buffer", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a scoped fork borrows a handle before creating its own instance" {
     provide { Machine } {
         let t = tools()

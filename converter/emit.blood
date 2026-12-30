@@ -753,7 +753,6 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
     } else if op >= 0x45 && op <= 0xc4 {
         e.arithmetic(ir, id, n)
     } else if op >= 0x28 && op <= 0x35 {
-        e.open_memory()
         e.put(LOADS[op - 0x28])
         e.put(if e.strict { "_in(" } else { "(" })
         e.address(ir, node_id(n.b), n.a)
@@ -1018,11 +1017,10 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         return
     }
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
-    if accesses { e.open_memory() }
     e.put(VECTOR_NAMES[n.kind & 255])
     if accesses {
         e.put(if e.strict { "_in(" } else { "(" })
-        if s.form is .Store | .StoreLane { e.put("mut ") }
+        if !e.shared && (s.form is .Store | .StoreLane) { e.put("mut ") }
         e.address(ir, node_id(n.b), n.a)
         if s.count > 1 {
             e.put(", ")
@@ -1054,12 +1052,11 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.put(", ")
         e.number(n.kind >> 16)
     }
-    if accesses && e.strict {
+    if accesses && e.strict && !e.shared {
         e.put(", ")
         e.pages(ir.memory_of(node_id(n.b)))
     }
     e.put(if quiet != 0 { "))" } else { ")" })
-    if accesses { e.close_memory() }
 }
 
 /// Whether `n` takes a lane of at most 32 bits out of a vector.
@@ -1261,11 +1258,11 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
     e.put(")")
 }
 
-/// In shared mode operands are already in slots. No other access, call or
-/// computation that could trap runs while this instruction holds the lock.
-fn Emit.open_memory(mut e: Emit) { if e.shared { e.put("g.shared.state.with_mutex({ mut locked => locked.access { mut ram, extent => ") } }
-
-fn Emit.close_memory(mut e: Emit) { if e.shared { e.put(" } })") } }
+/// A shared store takes a handle. The helper holds the lock only while
+/// checking and accessing memory, after evaluation of all operands.
+fn Emit.start_store(mut e: Emit) {
+    e.put(if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
+}
 
 /// The memory, the address and the offset of an access.
 fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
@@ -1282,24 +1279,22 @@ fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
 
 /// The end of an access, which comes with the size of the memory in strict mode.
 fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
-    if e.strict {
+    if e.strict && !e.shared {
         e.put(", ")
         e.pages(ir.memory_of(address))
     }
     e.put(")")
-    e.close_memory()
 }
 
 /// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
-    if e.shared { e.put("ram"); return }
+    if e.shared { e.put("g.shared"); return }
     e.put(if memory == 0 { "m" } else { "g.m" })
     if memory > 0 { e.number(memory - e.shift) }
 }
 
 priv fn Emit.pages(mut e: Emit, memory: u32) {
-    if e.shared { e.put("extent"); return }
     e.put("g.pages")
     if memory > e.shift { e.number(memory - e.shift) }
 }
@@ -1422,9 +1417,8 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
     }
     e.line()
     if n.kind >= 0x36 && n.kind <= 0x3e {
-        e.open_memory()
         e.put(STORES[n.kind - 0x36])
-        e.put(if e.strict { "_in(mut " } else { "(mut " })
+        e.start_store()
         e.address(ir, node_id(n.b), n.a)
         e.put(", ")
         e.value(ir, node_id(n.c))
@@ -1488,13 +1482,12 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         }
         EVAL => e.value(ir, node_id(n.a))
         MEM_COPY => {
-            e.open_memory()
             // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
             let length = ir.get(node_id(n.c))
             let (to, from) = (ir.memory_of(node_id(n.a)), ir.memory_of(node_id(n.b)))
             let short = is_integer(length, 16) && !e.strict && to == from
             e.put(if short { "copy16" } else if to == from { "copy" } else { "copy_between" })
-            e.put(if e.strict { "_in(mut " } else { "(mut " })
+            e.start_store()
             e.memory(to)
             e.put(", ")
             if to != from {
@@ -1506,21 +1499,20 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(", ")
                 e.value(ir, node_id(n.c))
             }
-            if e.strict {
+            if e.strict && !e.shared {
                 e.put(", ")
                 e.pages(to)
             }
             if to == from {
                 e.put(")")
-                e.close_memory()
             } else {
                 e.end_access(ir, node_id(n.b))
             }
         }
         MEM_INIT => {
             let operands = list_id(n.a)
-            e.open_memory()
-            e.put(if e.strict { "init_in(mut " } else { "init(mut " })
+            e.put("init")
+            e.start_store()
             e.memory(ir.memory_of(ir.item(operands, 0)))
             e.put(", ")
             if n.b == DROPPED {
@@ -1567,8 +1559,8 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(if computed { " = []" } else { " = 0i32" })
         }
         MEM_FILL => {
-            e.open_memory()
-            e.put(if e.strict { "fill_in(mut " } else { "fill(mut " })
+            e.put("fill")
+            e.start_store()
             e.memory(ir.memory_of(node_id(n.a)))
             e.put(", ")
             e.infix(ir, node_id(n.a), ", ", node_id(n.b))

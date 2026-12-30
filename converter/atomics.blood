@@ -150,10 +150,9 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
         e.put(")")
         return
     }
-    e.open_memory()
     e.put(if kind == COMPARE { EXCHANGES[width] } else if kind > 0 { CHANGES[width] } else if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" })
     if e.strict { e.put("_in") }
-    e.put(if kind > 0 { "(mut " } else { "(" })
+    e.put(if kind > 0 && !e.shared { "(mut " } else { "(" })
     e.address(ir, address, n.a)
     if kind > 0 && kind != COMPARE {
         e.put(", ")
