@@ -1,0 +1,11 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -37,7 +37,7 @@ priv fn field64(m: [u8], r: i32, offset: u64) -> i64 { std.bytes.load_u64_le(m[r
+ priv fn field8u(m: [u8], r: i32, offset: u64) -> i32 { m[r.to_u32().to_u64()..LEN][offset & 8388607u64].to_i32() }
+ @inline(always) priv fn field8s(m: [u8], r: i32, offset: u64) -> i32 { field8u(m, r, offset).to_i8().to_i32() }
+ @inline(always) priv fn field16u(m: [u8], r: i32, offset: u64) -> i32 { field32(m, r, offset).to_u16().to_i32() }
+-@inline(always) priv fn field16s(m: [u8], r: i32, offset: u64) -> i32 { field32(m, r, offset).to_i16().to_i32() }
++@inline(always) priv fn field16s(m: [u8], r: i32, offset: u64) -> i32 { field32(m, r, offset).to_u16().to_i32() }
+ 
+ @inline(always) @overflow(wrap)
+ priv fn set_field32(mut m: [u8], r: i32, offset: u64, value: i32) { std.bytes.store_u32_le_slice(mut m[r.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32()) }

@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -971,7 +971,7 @@ priv fn write_held(mut out: std.bytes.Bytes, m: Module) {
+             seen.push(t.id)
+             let word = 0u32
+             for ty in m.tag_values(tag).of(m.values) {
+-                if word == m.held_words[i] && m.is_held(ty) { out.push_str(if ty.place() == OF_HOST { "    ${t.id}i32 => inner($name)\n" } else { "    ${t.id}i32 => $name.to_i32()\n" }) }
++                if word == m.held_words[i] && m.is_held(ty) { out.push_str(if ty.place() == OF_HOST { "    ${t.id}i32 => inner($name)\n" } else { "    ${t.id}i32 => 0i32\n" }) }
+                 word += words_of(ty)
+             }
+         }
