@@ -196,7 +196,7 @@ impl<'f> Emit<'_, 'f, '_> {
         if self.uses_memory {
             self.memory = "m";
             self.line();
-            put!(self, "let m: [u8] = own(mut w)");
+            put!(self, "let m = own(mut w)");
         }
         let (locals, slots) = (&self.buffers.locals, &self.buffers.slots);
         let slots =
@@ -216,9 +216,6 @@ impl<'f> Emit<'_, 'f, '_> {
                         number(self.out, local as u64);
                     }
                     Variable::Slot(slot) => self.slot(slot, ty),
-                }
-                if group.len() == 1 {
-                    put!(self, ": ", ty.name());
                 }
             }
             put!(self, if group.len() > 1 { ") = " } else { " = " });
