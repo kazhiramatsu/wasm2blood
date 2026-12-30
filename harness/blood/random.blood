@@ -318,7 +318,7 @@ priv fn leaves() -> Vec<Vec<u8>> {
 /// x, or an exception whose values are constants but for one.
 priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     let b = Body {
-        out: [], random: random.clone(), kinds: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
+        out: [], random, kinds: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
         budget: 0, branchy: false, tables: 0, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.out.push(0)

@@ -166,7 +166,7 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
                 smiths.push(t.wasm_tools(smith(mut r, "$work/seed-$n", path))?)
                 asked.push(path.clone())
             } else {
-                let again = r.clone()
+                let again = r
                 let module = random_module(mut r, false)
                 if module.has_old && n % 2 == 0 {
                     // Wasmtime does not know the older instructions for exceptions, but the same module with the newer ones.
