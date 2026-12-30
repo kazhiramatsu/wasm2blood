@@ -1510,7 +1510,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(", g.t")
                 e.number(n.c)
             }
-            if n.kind == TABLE_INIT { e.items(n.c & ~COMPUTED, n.c == DROPPED, n.c & COMPUTED != 0) }
+            if n.kind == TABLE_INIT { e.items(n.c) }
             let operands = list_id(n.a)
             for i in 0u32..3 {
                 e.put(", ")
@@ -1520,9 +1520,9 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         }
         DATA_DROP | ELEM_DROP => {
             // Drop the references too, so they no longer keep their objects alive.
-            let computed = n.kind == ELEM_DROP && n.b != 0
+            let computed = n.kind == ELEM_DROP && n.a & COMPUTED != 0
             e.put(if n.kind == DATA_DROP { "g.d" } else if computed { "g.l" } else { "g.e" })
-            e.number(n.a)
+            e.number(if computed { n.a & ~COMPUTED } else { n.a })
             e.put(if computed { " = []" } else { " = 0i32" })
         }
         MEM_FILL => {
