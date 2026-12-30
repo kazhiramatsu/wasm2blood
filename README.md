@@ -211,6 +211,8 @@ app.close_files(mut i)
 
 Of WASI preview 1, only sockets and `proc_raise` are missing, and `poll_oneoff` waits for nothing but time: to it, files are always ready. All 72 programs of the [official tests](https://github.com/WebAssembly/wasi-testsuite) pass. Modules for WASI 0.2 and later are components, which wasm2blood does not read.
 
+CI also reruns the 72 programs with `--shared`. It marks the memory in a copy of each binary as shared and makes the implicit wasm32 maximum of 65,536 pages explicit where needed. The code, arguments, files, expected output and exit status stay the same. These runs use one worker. [Separate tests](harness/blood/sharing_tests.blood) check concurrent access during host calls.
+
 ### Libraries wrapped by wasmify
 
 [wasmify](https://github.com/goccy/wasmify) turns C++ libraries into Wasm modules and describes their classes in a `.proto` file. The plugin for `protoc` in `wasmify/` makes a Blood package of that file, with a type for each class:
@@ -436,9 +438,10 @@ The rule for every change: for both running and translating, wasm2blood **must b
 
 ```sh
 ./harness.sh setup          # download the pinned tools and sample modules into .tools
-./harness.sh check          # types, lints and most tests
+./harness.sh check          # types, lints, worker tests and the official thread scripts
 ./harness.sh spec           # official WebAssembly tests (takes a few minutes)
 ./harness.sh wasi           # official tests for WASI
+./harness.sh wasi --shared  # the same programs with shared memories
 ./harness.sh fuzz           # random modules, compared with Wasmtime
 ./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
 ./harness.sh converter      # build the converter into target/converter
@@ -450,6 +453,8 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ```
 
 Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./harness.sh converter` to build the converter or `./harness.sh spec --mode strict NAME` to check a single script you just wrote.
+
+Use `./harness.sh fuzz --mode shared` to check only the eligible random modules with one shared memory. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
