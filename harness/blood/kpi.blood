@@ -228,7 +228,7 @@ fn kpis() -> Vec<Kpi> {
             value: .Covered
         }
         Kpi {
-            id: "loop.counted", title: "SIMD instructions that Blood can express", kind: .Record, limit: .AtLeast(40.0), noise: 0.0
+            id: "loop.counted", title: "SIMD instructions that Blood does not hold up", kind: .Record, limit: .AtLeast(40.0), noise: 0.0
             how: "Number of loops, of 40, that have to be at least as fast as in Wasmer and Wasmtime. Blood has no operation for the others; the report names them, and they are part of the means"
             value: .Counted
         }
@@ -284,7 +284,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "loop.slower", title: "SIMD instructions slower than in Wasmer or Wasmtime", kind: .Must, limit: .AtMost(0.0), noise: 0.0
-            how: "Number of these loops that take over 5% longer than in one of the two, without those that need an instruction which Blood cannot express; the report names them. Where all of them use the same instruction of the processor, there can only be a tie"
+            how: "Number of these loops that take over 5% longer than in one of the two, without those that Blood itself holds up; the report names them. Where all of them use the same instruction of the processor, there can only be a tie"
             value: .Slower { bases: ["wasmer", "wasmtime"], factor: 1.05 }
         }
         Kpi {
@@ -642,7 +642,7 @@ priv fn loops(r: Results) -> str {
         }
         out.push("\n")
     }
-    if SKIPPED.len() > 0 { out.push("\n**Allowed to be slower**, because Blood cannot express the instruction (ratio to Wasmer / Wasmtime):\n\n") }
+    if SKIPPED.len() > 0 { out.push("\n**Allowed to be slower**, because Blood itself, not the translation, holds them up (ratio to Wasmer / Wasmtime):\n\n") }
     for (name, why) in SKIPPED {
         let ratios: Vec<f64> = []
         for engine in ["wasmer", "wasmtime"] { if r.ratio("loop", "blood", engine, name, "ms") is .Some(v) { ratios.push(v) } }
