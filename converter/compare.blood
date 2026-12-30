@@ -182,13 +182,24 @@ fn Emit.compare_lanes(mut e: Emit, ir: Arena, n: Node) -> bool {
     let index = op - first
     let (a, b) = (constant_lanes(ir, ir.get(node_id(n.a)), wide), constant_lanes(ir, ir.get(node_id(n.b)), wide))
     let left = a is .Some(_)
-    let .Some(lanes) = (if left { a } else { b }) else { return false }
-    let .Some(limit) = neighbors(lanes, wide, looks_above(index, left), false) else { return false }
-    e.put(VECTOR_NAMES[first + swapped(index)])
+    // A strict comparison beyond infinity is always false, just as with NaN.
+    // An inclusive one still accepts infinity itself and has no such rewrite.
+    if (if left { a } else { b }) is .Some(lanes) && neighbors(lanes, wide, looks_above(index, left), index < 4) is .Some(limit) {
+        e.put(VECTOR_NAMES[first + swapped(index)])
+        e.put("(")
+        if left { e.constant_vector(limit) } else { e.value(ir, node_id(n.a)) }
+        e.put(", ")
+        if left { e.value(ir, node_id(n.b)) } else { e.constant_vector(limit) }
+        e.put(")")
+        return true
+    }
+    // Even a single extracted bit can select a float. Hide the mask from
+    // LLVM when inlining could turn this into a comparison with a constant.
+    e.needs_bias = true
+    e.put("v128_xor(")
+    e.put(VECTOR_NAMES[op])
     e.put("(")
-    if left { e.constant_vector(limit) } else { e.value(ir, node_id(n.a)) }
-    e.put(", ")
-    if left { e.value(ir, node_id(n.b)) } else { e.constant_vector(limit) }
-    e.put(")")
+    e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+    e.put("), v128_const(bias, bias))")
     true
 }
