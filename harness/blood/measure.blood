@@ -60,7 +60,7 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
         for workload in WORKLOADS {
             for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
         }
-        t.run_vectors(mut r)?
+        t.run_extensions(mut r)?
         for variant in VARIANTS {
             t.run_workload(Engine { name: "blood", program: t.bench("blood/app/bench") }, variant, mut answers, mut r)?
         }
@@ -70,12 +70,19 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
     r
 }
 
-/// All that uses SIMD, once on every engine.
-fn Tools.run_vectors(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
+/// Some programs, once on every engine that knows their instructions.
+priv fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Machine } fails { Failure } {
     let answers: Map<str, str> = Map.new()
-    for workload in SIMD {
+    for workload in names {
         for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
     }
+}
+
+/// All that uses SIMD or exceptions, once on every engine.
+fn Tools.run_extensions(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
+    t.run_programs(SIMD.to_vec(), mut r)?
+    t.run_programs(THROWING.to_vec(), mut r)?
+    let answers: Map<str, str> = Map.new()
     for engine in t.engines("sqlite")? {
         run_loops(engine, "simd_ops", LOOPS.to_vec(), mut answers, mut r)?
         if loops_for(engine.name).len() > LOOPS.len() { run_loops(engine, "relaxed_ops", RELAXED_LOOPS.to_vec(), mut answers, mut r)? }

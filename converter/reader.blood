@@ -116,10 +116,7 @@ fn Reader.value_type(mut r: Reader, types: u64) -> Ty fails { Fault } {
         0x7b => .V128
         0x63 => r.heap_type(types)?
         // Never null, and so not the same as `funcref` and `externref`.
-        0x64 => {
-            let _ = r.heap_type(types)?
-            .OtherRef
-        }
+        0x64 => if r.heap_type(types)? == .ExnRef { .Exn } else { .OtherRef }
         _ => {
             r.at -= 1
             if first < 0x40 { fail Fault.Type }
@@ -138,8 +135,9 @@ fn Reader.heap_type(mut r: Reader, types: u64) -> Ty fails { Fault } {
     match index {
         -16 => .FuncRef
         -17 => .ExternRef
+        -23 => .ExnRef
         // From the proposals for garbage collection, exceptions and stack switching.
-        -11 | -12 | -13 | -14 | -15 | -18 | -19 | -20 | -21 | -22 | -23 | -24 => .OtherRef
+        -11 | -12 | -13 | -14 | -15 | -18 | -19 | -20 | -21 | -22 | -24 => .OtherRef
         _ => fail Fault.Type
     }
 }

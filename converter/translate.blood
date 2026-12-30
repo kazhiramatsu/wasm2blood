@@ -103,10 +103,13 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
         part.calls.record(v.callees, v.indirect)
         if v.calls > MAX_DIRECT { part.calls.busy.push(m.imported() + i) }
         if v.compares { part.calls.comparing.push(m.imported() + i) }
+        if v.throws { part.calls.throwing.push(m.imported() + i) }
     }
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
     part.calls.inits = v.inits
+    part.calls.exceptions = v.exceptions
+    part.calls.shields.append_copy(v.shields)
     part.calls.written.append_copy(v.written)
     part.calls.read.append_copy(v.read)
     part.calls.references.append_copy(v.references)
@@ -142,9 +145,10 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
     }
 }
 
-/// Whether a global needs what the runtime has for vectors.
+/// Whether a global or an exception needs what the runtime has for vectors.
 priv fn has_vector(m: Module) -> bool {
     for global in m.globals { if global.ty == .V128 { return true } }
+    for tag in 0..m.tags.len().to_u32() { for ty in m.tag_values(tag).of(m.values) { if ty == .V128 { return true } } }
     false
 }
 
@@ -166,7 +170,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
-        vectors: g.vectors || has_vector(m), inits: g.inits, shuffles
+        vectors: g.vectors || has_vector(m), inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
         state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports
     }
 }
@@ -230,8 +234,11 @@ priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, all
 priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> Outcome needs { std.sys.Fs } {
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
-    let lower = Lower { strict: p.strict }
-    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone() }
+    let lower = Lower { strict: p.strict, throws: p.asks.throws.clone() }
+    let emit = Emit {
+        out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone(), throws: p.asks.throws.clone()
+        exception_words: p.module.exception_words
+    }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]
         emit.out.clear()

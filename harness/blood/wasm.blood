@@ -10,7 +10,7 @@ pub enum Item { Function, Table, Memory, Global, Tag }
 pub struct Export { name: str, item: Item, index: u64 }
 
 /// `index` is its place among the functions, if it is one.
-pub struct Import { module: str, name: str, index: Option<u64> }
+pub struct Import { module: str, name: str, item: Item, index: Option<u64> }
 
 pub struct Outline {
     imports: Vec<Import>
@@ -29,6 +29,7 @@ const F64: u8 = 0x7c
 const V128: u8 = 0x7b
 const FUNCREF: u8 = 0x70
 const EXTERNREF: u8 = 0x6f
+const EXNREF: u8 = 0x69
 
 struct Bytes { bytes: Vec<u8>, at: u64 }
 
@@ -96,8 +97,8 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
             }
         } else if id == 2 {
             for _ in 0..b.count()? {
-                let import = Import { module: b.name()?, name: b.name()?, index: .None }
-                match item(b.byte()?)? {
+                let import = Import { module: b.name()?, name: b.name()?, item: item(b.byte()?)?, index: .None }
+                match import.item {
                     .Function => {
                         import.index = .Some(o.functions.len())
                         o.functions.push(b.count()?)

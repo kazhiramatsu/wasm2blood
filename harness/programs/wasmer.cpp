@@ -25,6 +25,14 @@ static wasm_trap_t* host(void* to, const wasm_val_vec_t*, wasm_val_vec_t* result
 	return nullptr;
 }
 
+static wasm_trap_t* environment(void*, const wasm_val_vec_t* arguments, wasm_val_vec_t* results)
+{
+	leaveEmpty((uint8_t*)wasm_memory_data(memory), arguments->data[0].of.i32, arguments->data[1].of.i32);
+	results->data[0].kind = WASM_I32;
+	results->data[0].of.i32 = 0;
+	return nullptr;
+}
+
 static void load(const std::string& name)
 {
 	wasm_store_t* store = wasm_store_new(wasm_engine_new());
@@ -42,9 +50,9 @@ static void load(const std::string& name)
 		check(type, "an import that is not a function");
 		const wasm_name_t* import = wasm_importtype_name(wanted.data[i]);
 		const wasm_valtype_vec_t* results = wasm_functype_results(type);
-		Answer* to = new Answer{results->size ? wasm_valtype_kind(results->data[0]) : wasm_valkind_t(WASM_I32),
-			answer(std::string(import->data, import->size))};
-		items.push_back(wasm_func_as_extern(wasm_func_new_with_env(store, type, host, to, nullptr)));
+		std::string called(import->data, import->size);
+		Answer* to = new Answer{results->size ? wasm_valtype_kind(results->data[0]) : wasm_valkind_t(WASM_I32), answer(called)};
+		items.push_back(wasm_func_as_extern(wasm_func_new_with_env(store, type, isEnvironment(called) ? environment : host, to, nullptr)));
 	}
 	wasm_extern_vec_t imports = {items.size(), items.data()};
 	wasm_trap_t* trap = nullptr;
@@ -82,7 +90,12 @@ struct Export
 		size_t n = 0;
 		((arguments[n].kind = WASM_I32, arguments[n++].of.i32 = int32_t(args)), ...);
 		wasm_val_vec_t in = {sizeof...(args), arguments}, out = {results, &result};
-		check(!wasm_func_call(function, &in, &out), "a call failed");
+		if(wasm_trap_t* trap = wasm_func_call(function, &in, &out))
+		{
+			wasm_message_t message;
+			wasm_trap_message(trap, &message);
+			check(false, std::string("a call failed: ") + message.data);
+		}
 		return result.of.i32;
 	}
 };

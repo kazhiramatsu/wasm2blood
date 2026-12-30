@@ -72,6 +72,9 @@ pub struct Emit {
     inlined: bool = false
     /// For each function whether it compares floating-point numbers.
     comparing: Vec<bool>
+    /// What may come back with an exception, and how many values of 64 bits that has.
+    throws: Reached
+    exception_words: u32
     /// The next function needs an `f`.
     through_f: bool = false
     /// The services that the function needs.
@@ -98,6 +101,10 @@ pub struct Emit {
     /// The cost beyond which the text will not be used.
     priv give_up: u32 = 0
     priv uses_flag: bool = false
+    /// The function has a `TRY_CALL`, or is in one now, and the types of the values that it gives if there was an exception.
+    priv catches: bool = false
+    priv catching: bool = false
+    priv instead: Vec<u32> = []
     /// The next function may read a local with a floating-point number that nothing has been assigned to, which is 0.0.
     reads_zeros: bool = false
     /// Its constants.
@@ -163,6 +170,7 @@ fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option
         write_types(mut out, m.results(t))
     }
     out.push_str(asks.clause())
+    if asks.throws { out.push_str(" fails { Thrown }") }
     out.push_str(" {")
 }
 
@@ -181,7 +189,7 @@ fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, as
     out.push_u64(func.to_u64())
     out.push_str("(move m, mut g")
     write_arguments(mut out, t)
-    out.push_str(") }\n")
+    out.push_str(if asks.throws { ")? }\n" } else { ") }\n" })
 }
 
 priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) {
@@ -190,6 +198,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.max_cost = 0
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
+    e.catches = false
     e.uses_memory = false
     e.calls = 0
     e.state_count = 0
@@ -249,6 +258,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
         }
     }
     if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
+    if e.catches { insert(mut e.out, after_lets, "\n let ex: bool = false") }
     e.put("\n}\n")
 }
 
@@ -273,7 +283,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
         }
     }
     for i in 0..e.slots.len() {
-        for k in 0u8..5u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
+        for k in 0u8..6u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
     }
     let count = e.variables.len()
     let size: u64 = if count > MAX_LETS { LET_GROUP } else { 1 }
@@ -367,7 +377,8 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan(ir, node_id(n.b))
         }
         TUPLE => e.scan_list(ir, list_id(n.a))
-        MEM_GROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        THROW => e.scan_list(ir, list_id(n.b))
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
             if n.kind != SELECT { e.uses_memory = true }
@@ -448,7 +459,7 @@ priv fn Emit.close(mut e: Emit, cost: u32) {
 // ---- expressions ----
 
 priv fn is_bool(n: Node) -> bool {
-    n.kind >= 0x45 && n.kind <= 0x66
+    n.kind >= 0x45 && n.kind <= 0x66 || n.kind == CAUGHT
 }
 
 const COMPARISONS: [str; 10] = [" == ", " != ", " < ", " < ", " > ", " > ", " <= ", " <= ", " >= ", " >= "]
@@ -491,6 +502,8 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, a)
         e.put(FLOAT_COMPARISONS[(op - 0x5b) % 6])
         e.value(ir, b)
+    } else if op == CAUGHT {
+        e.put("ex")
     } else {
         e.value(ir, id)
         e.put(" != 0")
@@ -533,13 +546,32 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
     e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
     if !early {
         e.args(ir, args, func)
+        e.outcome(e.throws.func(func))
         return
     }
     for i in 0..count {
         e.put(", a")
         e.number(i)
     }
-    e.put(") }")
+    e.put(")")
+    e.outcome(e.throws.func(func))
+    e.put(" }")
+}
+
+/// What follows a call: an exception leaves the function too, or is noted in `ex`.
+priv fn Emit.outcome(mut e: Emit, throws: bool) {
+    if !throws { return }
+    if !e.catching {
+        e.put("?")
+        return
+    }
+    let count = e.instead.len()
+    e.put(if count == 0 { " catch { _ => { ex = true" } else if count == 1 { " catch { _ => { ex = true; " } else { " catch { _ => { ex = true; (" })
+    for i in 0..count {
+        if i > 0 { e.put(", ") }
+        e.put(TYPE_ZEROS[e.instead[i]])
+    }
+    e.put(if count > 1 { ") } }" } else { " } }" })
 }
 
 priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
@@ -762,6 +794,7 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.number(n.a)
             e.context()
             e.args(ir, list_id(n.b), n.a)
+            e.outcome(e.throws.func(n.a))
         }
         CALL_INDIRECT => {
             e.put(if n.a & 1 == 0 { "ci" } else { "cr" })
@@ -770,7 +803,19 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(", ")
             e.value(ir, node_id(n.b))
             e.args(ir, list_id(n.c), NO_FUNCTION)
+            e.outcome(e.throws.way(n.a))
         }
+        THROWN => e.put("g.thrown")
+        THROWN_TAG => e.put("g.thrown.tag")
+        THROWN_VALUE => {
+            e.put("g.thrown.x")
+            e.number(n.a)
+        }
+        TAG_OF => {
+            e.value(ir, node_id(n.a))
+            e.put(".tag")
+        }
+        NO_EXCEPTION => e.put("NO_EXCEPTION")
         TABLE_GET => {
             e.put("table_get(g.t")
             e.number(n.c)
@@ -1332,6 +1377,39 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         }
         RETURN_VOID => e.put("return")
         TRAP => e.put("assert false")
+        TRY_CALL => {
+            let call = ir.get(node_id(n.a))
+            e.instead.clear()
+            if call.kind == SET_SLOT { e.instead.push(call.b) }
+            if call.kind == SET_SLOTS { for i in 0..ir.count(list_id(call.a)) { e.instead.push(ir.get(ir.item(list_id(call.a), i)).b) } }
+            // The arm that catches is inside three pairs of braces.
+            if e.cost + MATCH_COST + IF_COST > e.max_cost { e.max_cost = e.cost + MATCH_COST + IF_COST }
+            e.put("ex = false")
+            e.catches = true
+            e.catching = true
+            e.stmt(ir, node_id(n.a))
+            e.catching = false
+        }
+        THROW => {
+            e.put("g.thrown = Exception { tag: ")
+            e.number(n.a)
+            e.put("i32")
+            let values = list_id(n.b)
+            for i in 0..e.exception_words {
+                e.put(", x")
+                e.number(i)
+                e.put(": ")
+                if i < ir.count(values) { e.value(ir, ir.item(values, i)) } else { e.put("0i64") }
+            }
+            e.put(" }")
+        }
+        THROW_REF => {
+            e.put("g.thrown = ")
+            e.value(ir, node_id(n.a))
+            e.line()
+            e.put("assert g.thrown.tag != 0i32")
+        }
+        FAIL => e.put("fail Thrown.Thrown")
         // A value in statement position.
         _ => { assert false }
     }
@@ -1372,7 +1450,7 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
     e.put("while true {")
     e.open(WHILE_COST)
     e.stmts(ir, body)
-    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID)
+    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID || last.kind == FAIL)
     if !leaves {
         e.line()
         e.put("break")
@@ -1513,7 +1591,7 @@ priv fn Emit.flat_stmt(mut e: Emit, ir: Arena, id: NodeId) {
         return
     }
     if e.fits(ir, n, WHILE_COST + MATCH_COST) {
-        e.ended = n.kind == BR || n.kind == RETURN || n.kind == RETURN_VOID
+        e.ended = n.kind == BR || n.kind == RETURN || n.kind == RETURN_VOID || n.kind == FAIL
         e.stmt(ir, id)
         return
     }
