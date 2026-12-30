@@ -11,7 +11,8 @@ const SPEC: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
 const PARTS: [str; 7] = ["simd", "relaxed-simd", "bulk-memory", "exceptions", "multi-memory", "memory64", "gc"]
 /// The proposal for threads with its tests, on its branch main.
 const THREADS_TESTS: str = "cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0"
-/// Its only file that needs no second thread.
+const THREAD_SCRIPTS: str = "test/core/threads"
+/// The only file in the proposal that needs no second thread.
 const ATOMICS: str = "test/core/threads/atomic.wast"
 /// The proposal for wide arithmetic, the same.
 const ARITHMETIC_TESTS: str = "93d0a5a7f5a2e09671fd1a6f1320d6af97a10b0a"
@@ -196,9 +197,9 @@ fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
         say("building wasm2go $WASM2GO")
         run(t.go(["install", "github.com/goccy/wasm2go/cmd/wasm2go@$WASM2GO"]))?
     }
-    for (name, commit, part) in [("spec", SPEC, "test/core"), ("threads", THREADS_TESTS, ATOMICS), ("wide-arithmetic", ARITHMETIC_TESTS, ARITHMETIC), ("wasi-testsuite", WASI_TESTS, "tests")] {
+    for (name, commit, part) in [("spec", SPEC, "test/core"), ("threads", THREADS_TESTS, THREAD_SCRIPTS), ("wide-arithmetic", ARITHMETIC_TESTS, ARITHMETIC), ("wasi-testsuite", WASI_TESTS, "tests")] {
         let dir = t.at(".tools/spec/$commit")
-        if exists("$dir/$part") { continue }
+        if exists("$dir/$part") && (name != "threads" || exists("$dir/$part/wait_notify.wast")) { continue }
         say("fetching the tests in WebAssembly/$name")
         make_dir(dir)?
         run(program("git", ["init", "-q"]).in_dir(dir))?
