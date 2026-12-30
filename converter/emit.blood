@@ -67,8 +67,8 @@ pub struct Emit {
     shared: bool = false
     /// This run of scalar instructions already holds the shared memory lock.
     priv held: bool = false
-    /// Groups available by number of accesses, up to GROUP_LENGTH.
-    priv groups: [u32; 65] = [0u32; 65]
+    /// Groups by number of accesses. The second half is for loops.
+    priv groups: [u32; 129] = [0u32; 129]
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
     /// Do not let Blood inline the next function.
@@ -93,7 +93,8 @@ pub struct Emit {
     priv func: u32 = 0
     priv imported: u32 = 0
     /// Lists that `scan_all` still has to visit.
-    priv pending: Vec<ListId> = []
+    priv pending: Vec<(ListId, bool)> = []
+    priv scanning_loop: bool = false
     priv regions: Vec<Region> = []
     priv states: Vec<State> = []
     priv tasks: Vec<Task> = []
@@ -331,9 +332,11 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
 
 /// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
 priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
-    if e.shared { e.groups = [0u32; 65] }
-    e.pending.push(body)
-    while (try e.pending.pop()) is .Ok(list) {
+    if e.shared { e.groups = [0u32; 129] }
+    e.pending.push((body, false))
+    while (try e.pending.pop()) is .Ok(item) {
+        let (list, in_loop) = item
+        e.scanning_loop = in_loop
         if e.shared { e.count_groups(ir, list) }
         e.scan_list(ir, list)
     }
@@ -434,20 +437,20 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.calls += 1
             e.scan_list(ir, list_id(n.b))
         }
-        BLOCK | LOOP => e.pending.push(list_id(n.b))
-        SEQ => e.pending.push(list_id(n.a))
+        BLOCK | LOOP => e.pending.push((list_id(n.b), e.scanning_loop || n.kind == LOOP))
+        SEQ => e.pending.push((list_id(n.a), e.scanning_loop))
         CALL_INDIRECT => {
             e.scan(ir, node_id(n.b))
             e.scan_list(ir, list_id(n.c))
         }
         BR_TABLE => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
+            e.pending.push((list_id(n.b), e.scanning_loop))
         }
         IF => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
-            e.pending.push(list_id(n.c))
+            e.pending.push((list_id(n.b), e.scanning_loop))
+            e.pending.push((list_id(n.c), e.scanning_loop))
         }
         _ => ()
     }
@@ -1410,16 +1413,17 @@ priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
     while i < ir.count(list) {
         let (stop, accesses) = lock_until(ir, list, i)
         if accesses < 2 { i += 1; continue }
-        e.groups[accesses] += 1
+        let score = if e.scanning_loop { accesses + GROUP_LENGTH } else { accesses }
+        e.groups[score] += 1
         i = stop
     }
 }
 
 /// A large function may have more candidates than Blood can expand. Use the
-/// available blocks where one lock replaces the most individual acquisitions.
+/// available blocks in loops first, then by number of acquisitions saved.
 priv fn Emit.limit_groups(mut e: Emit) {
     let remaining = GROUP_LIMIT
-    let size = GROUP_LENGTH
+    let size = GROUP_LENGTH * 2
     while size >= 2 {
         e.groups[size] = std.num.min(remaining, e.groups[size])
         remaining -= e.groups[size]
@@ -1468,9 +1472,11 @@ priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = fa
         if e.shared && e.cost + GROUP_COST <= MAX_COST {
             let (stop, accesses) = lock_until(ir, list, i)
             if accesses >= 2 {
-                let lock = e.groups[accesses] > 0
+                let in_loop = std.slice.any<Region>(e.regions, { r => r.is_loop })
+                let score = if in_loop { accesses + GROUP_LENGTH } else { accesses }
+                let lock = e.groups[score] > 0
                 if lock {
-                    e.groups[accesses] -= 1
+                    e.groups[score] -= 1
                     e.line()
                     e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
                     e.open(GROUP_COST)
