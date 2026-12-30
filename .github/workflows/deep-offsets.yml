@@ -1,0 +1,23 @@
+name: Keep large dynamic segment offset tables within Blood's depth limit
+on: [push]
+permissions:
+  contents: read
+jobs:
+  init:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh try-bank shared32
+      - run: ./harness.sh try-bank shared64
+      - run: ./harness.sh try-bank private32
+      - run: ./harness.sh try-bank private64
+      - run: ./harness.sh spec data segments passive memories
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh check
+        if: ${{ !cancelled() }}
