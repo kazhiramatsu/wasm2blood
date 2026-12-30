@@ -1,4 +1,4 @@
-name: Compare
+name: Units
 
 # Several versions of the converter on one host. For branches whose name begins with "ab/".
 on:
@@ -14,11 +14,11 @@ permissions:
 
 jobs:
   compare:
-    name: Compare (${{ matrix.host }})
+    name: Units (${{ matrix.host }})
     strategy:
       fail-fast: false
       matrix:
-        host: [1, 2, 3, 4, 5] # GitHub gives out different processors.
+        host: [1] # GitHub gives out different processors.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
