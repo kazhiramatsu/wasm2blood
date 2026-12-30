@@ -1,28 +1,31 @@
 namespace wasm2blood
 
-// What a caller has to provide: the services that functions of the module come to, by themselves or through others.
+// What a caller has to provide: the services that functions of the module come to, by themselves or through others. And whether an
+// exception may come back.
 
 @derive(Copy)
-pub struct Needs { callbacks: bool = false, wasi: bool = false }
+pub struct Needs { callbacks: bool = false, wasi: bool = false, throws: bool = false }
 
-/// The end of a signature.
+/// The services, for the end of a signature.
 fn Needs.clause(n: Needs) -> str {
     if n.callbacks && n.wasi { " needs { Callbacks, Wasi }" } else if n.callbacks { " needs { Callbacks }" } else if n.wasi { " needs { Wasi }" } else { "" }
 }
 
-fn Needs.and(n: Needs, other: Needs) -> Needs { Needs { callbacks: n.callbacks || other.callbacks, wasi: n.wasi || other.wasi } }
+fn Needs.and(n: Needs, other: Needs) -> Needs { Needs { callbacks: n.callbacks || other.callbacks, wasi: n.wasi || other.wasi, throws: n.throws || other.throws } }
 
-priv fn Reached.func(r: Reached, func: u32) -> bool { func < r.funcs.len() && r.funcs[func] }
+@inline
+fn Reached.func(r: Reached, func: u32) -> bool { func < r.funcs.len() && r.funcs[func] }
 
-priv fn Reached.way(r: Reached, way: u32) -> bool { way < r.ways.len() && r.ways[way] }
+@inline
+fn Reached.way(r: Reached, way: u32) -> bool { way < r.ways.len() && r.ways[way] }
 
-/// What comes to each service.
-pub struct Asks { callbacks: Reached, wasi: Reached }
+/// What comes to each service, and what comes to a `throw`.
+pub struct Asks { callbacks: Reached, wasi: Reached, throws: Reached }
 
-fn Asks.func(a: Asks, func: u32) -> Needs { Needs { callbacks: a.callbacks.func(func), wasi: a.wasi.func(func) } }
+fn Asks.func(a: Asks, func: u32) -> Needs { Needs { callbacks: a.callbacks.func(func), wasi: a.wasi.func(func), throws: a.throws.func(func) } }
 
 /// For a kind of indirect call; see [[Module.way]].
-fn Asks.way(a: Asks, way: u32) -> Needs { Needs { callbacks: a.callbacks.way(way), wasi: a.wasi.way(way) } }
+fn Asks.way(a: Asks, way: u32) -> Needs { Needs { callbacks: a.callbacks.way(way), wasi: a.wasi.way(way), throws: a.throws.way(way) } }
 
 /// The calls of the functions in `cut` do not count.
 fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
@@ -33,15 +36,19 @@ fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) ->
         if answer_allocator(m, wasm, i) is .Some(_) { answered.push(i) }
         if wasi_call(m, wasm, i) is .Some(.Known(name)) && !is_pure(name) { targets.push(i) }
     }
-    let wasi = leading_to(g, m, live, cut, targets.clone())
+    let wasi = leading_to(g, m, live, cut, [], targets.clone())
     // An answer needs memory, which is a call that the module does not show.
     let hidden = false
     for i in answered { if answer_allocator(m, wasm, i) is .Some(func) && wasi.func(func) { hidden = true } }
     if hidden {
         for i in answered { targets.push(i) }
-        wasi = leading_to(g, m, live, cut, move targets)
+        wasi = leading_to(g, m, live, cut, [], move targets)
     }
-    Asks { callbacks: leading_to(g, m, live, cut, move answered), wasi }
+    let throwing: Vec<u32> = []
+    for func in g.throwing { if live[func] && !cut.contains(func) { throwing.push(func) } }
+    // The host can only throw what the module knows: exceptions with an imported tag.
+    if !m.tag_imports.is_empty() { for i in 0..m.imported() { if live[i] && !is_provided(m, wasm, i) { throwing.push(i) } } }
+    Asks { callbacks: leading_to(g, m, live, cut, [], move answered), wasi, throws: leading_to(g, m, live, cut, g.shields, move throwing) }
 }
 
 /// Whether the output implements an import itself.

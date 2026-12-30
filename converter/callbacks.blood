@@ -40,7 +40,8 @@ fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             out.push_str("\n  let answer = callbacks_answer(m, g.pages")
             write_arguments(mut out, t)
             out.push_str(")\n  if answer.is_empty() { return 0i64 }\n")
-            out.push_str("  let at = f$allocator(mut m, mut g, answer.len().to_u32().to_i32())\n")
+            let caught = if p.asks.func(allocator).throws { " catch { _ => { assert false; 0i32 } }" } else { "" }
+            out.push_str("  let at = f$allocator(mut m, mut g, answer.len().to_u32().to_i32())$caught\n")
             out.push_str("  callbacks_place(mut m, answer, at)\n}\n")
         }
     }

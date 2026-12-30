@@ -1,15 +1,16 @@
 namespace wasm2blood
 
-/// A value type. `OtherRef` stands for all reference types of newer proposals. Only the validator needs that and `Any`.
+/// A value type. `Exn` is an `exnref` that is never null, and `OtherRef` stands for all reference types of newer proposals. Only the
+/// validator needs that and `Any`.
 @derive(Copy, Eq)
-pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, OtherRef, Any }
+pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, ExnRef, Exn, OtherRef, Any }
 
 /// The types of variables, by [[Ty.place]].
-const TYPES: [Ty; 5] = [.I32, .I64, .F32, .F64, .V128]
-const TYPE_NAMES: [str; 5] = ["i32", "i64", "f32", "f64", "simd<u8, 16>"]
-const TYPE_ZEROS: [str; 5] = ["0i32", "0i64", "0.0f32", "0.0f64", "std.simd.u8x16.splat(0u8)"]
+const TYPES: [Ty; 6] = [.I32, .I64, .F32, .F64, .V128, .ExnRef]
+const TYPE_NAMES: [str; 6] = ["i32", "i64", "f32", "f64", "simd<u8, 16>", "Exception"]
+const TYPE_ZEROS: [str; 6] = ["0i32", "0i64", "0.0f32", "0.0f64", "std.simd.u8x16.splat(0u8)", "NO_EXCEPTION"]
 /// As a part of names.
-const TYPE_WORDS: [str; 5] = ["i32", "i64", "f32", "f64", "v128"]
+const TYPE_WORDS: [str; 6] = ["i32", "i64", "f32", "f64", "v128", "exn"]
 
 @inline
 fn Ty.index(t: Ty) -> u64 {
@@ -21,17 +22,20 @@ fn Ty.index(t: Ty) -> u64 {
         .V128 => 4
         .FuncRef => 5
         .ExternRef => 6
-        .OtherRef => 7
-        .Any => 8
+        .ExnRef => 7
+        .Exn => 8
+        .OtherRef => 9
+        .Any => 10
     }
 }
 
 /// How a value is stored: a `funcref` as an `i32`, 0 for null or the number of a function plus one, and an `externref` as an `i64`,
-/// 0 for null or whatever the host makes of it.
+/// 0 for null or whatever the host makes of it. An `exnref` is the exception itself, with tag 0 for null.
 @inline
 fn Ty.place(t: Ty) -> u64 {
     match t {
         .FuncRef => 0
+        .ExnRef | .Exn => 5
         .ExternRef | .OtherRef | .Any => 1
         _ => t.index()
     }
@@ -39,17 +43,20 @@ fn Ty.place(t: Ty) -> u64 {
 
 /// Whether it can be translated.
 @inline
-fn Ty.is_known(t: Ty) -> bool { t.index() < 7 }
+fn Ty.is_known(t: Ty) -> bool { t.index() < 9 }
 
 /// Whether a value of type `t` may go where `want` is asked for. How newer reference types relate to others is not
 /// checked: a function that uses one is never translated.
 @inline
 fn Ty.fits(t: Ty, want: Ty) -> bool {
-    t == want || t == .Any || t == .OtherRef && want.is_reference() || want == .OtherRef && t.is_reference()
+    t == want || t == .Any || t == .Exn && want == .ExnRef || t == .OtherRef && want.is_reference() || want == .OtherRef && t.is_reference()
 }
 
 @inline
-fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .OtherRef }
+fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .ExnRef | .Exn | .OtherRef }
+
+@inline
+fn Ty.is_exception(t: Ty) -> bool { t is .ExnRef | .Exn }
 
 /// The type in Blood. Functions with other references only trap, so there anything will do.
 fn Ty.name(t: Ty) -> str { TYPE_NAMES[t.place()] }
@@ -159,7 +166,7 @@ fn Reason.text(u: Reason) -> str {
         .ValueType => "typed reference"
         .Bulk => "unknown opcode"
         .Memories => "several memories"
-        .Exceptions => "exception handling"
+        .Exceptions => "exception with a typed reference or another exception in it"
         .TailCalls => "tail call or typed function reference"
         .References => "reference type operation"
         .GarbageCollection => "garbage collection"
@@ -170,7 +177,6 @@ fn Reason.text(u: Reason) -> str {
 
 /// The reason for an opcode that lowering does not know.
 fn Reason.from_opcode(op: u8) -> Reason {
-    if op >= 0x06 && op <= 0x0a || op == 0x18 || op == 0x19 || op == 0x1f { return .Exceptions }
     if op >= 0x12 && op <= 0x15 { return .TailCalls }
     if op >= 0xd3 && op <= 0xd6 { return .References }
     if op == 0xfb { return .GarbageCollection }
