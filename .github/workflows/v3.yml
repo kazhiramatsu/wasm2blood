@@ -1,0 +1,110 @@
+name: Loops
+
+# Temporary: only what uses SIMD.
+on:
+  push:
+    branches: ['try/loops*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loops:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Instructions
+        run: |
+          grep -m1 "CPU part" /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=1
+          cat > /tmp/ub.c <<'EOF'
+          // Cycles per round of short instruction sequences.
+          #define _GNU_SOURCE
+          #include <linux/perf_event.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <sys/ioctl.h>
+          #include <sys/syscall.h>
+          #include <unistd.h>
+          static int fd;
+          static uint8_t mem[65536] __attribute__((aligned(4096)));
+          #define R 100000
+          #define B(name, per, body) static void name(void) { uint64_t best = ~0ull; for (int k = 0; k < 7; k++) { uint64_t n; \
+            ioctl(fd, PERF_EVENT_IOC_RESET, 0); ioctl(fd, PERF_EVENT_IOC_ENABLE, 0); \
+            __asm__ volatile("mov x9, %0\n mov x10, %1\n .p2align 6\n1:\n" body "subs x9, x9, #1\n b.ne 1b\n" :: "r"((uint64_t)R), "r"(mem) \
+              : "x9","x10","x11","x12","cc","memory","v0","v1","v2","v3","v4","v5","v6","v7","v8","v9","v10","v11","v12","v13","v14","v15","v16","v17","v18","v19","v20","v21","v22","v23"); \
+            ioctl(fd, PERF_EVENT_IOC_DISABLE, 0); if (read(fd, &n, 8) == 8 && n < best) best = n; } \
+            printf("%-34s %6.2f\n", #name, (double)best / R / per); }
+          #define X4(s) s s s s
+          B(chain_eor, 4, X4("eor v0.16b, v0.16b, v1.16b\n"))
+          B(chain_eor3, 4, X4("eor3 v0.16b, v0.16b, v1.16b, v2.16b\n"))
+          B(chain_shl, 4, X4("shl v0.4s, v0.4s, #1\n"))
+          B(chain_rot32_usra, 4, X4("shl v2.4s, v0.4s, #7\n usra v2.4s, v0.4s, #25\n mov v0.16b, v2.16b\n"))
+          B(chain_rot32_sri, 4, X4("shl v2.4s, v0.4s, #7\n sri v2.4s, v0.4s, #25\n mov v0.16b, v2.16b\n"))
+          B(chain_rot32_orr, 4, X4("shl v2.4s, v0.4s, #7\n ushr v3.4s, v0.4s, #25\n orr v0.16b, v2.16b, v3.16b\n"))
+          B(chain_eor_rot64_usra, 4, X4("eor v0.16b, v0.16b, v1.16b\n shl v2.2d, v0.2d, #13\n usra v2.2d, v0.2d, #51\n mov v0.16b, v2.16b\n"))
+          B(chain_eor_rot64_orr, 4, X4("eor v0.16b, v0.16b, v1.16b\n shl v2.2d, v0.2d, #13\n ushr v3.2d, v0.2d, #51\n orr v0.16b, v2.16b, v3.16b\n"))
+          B(chain_eor_rot64_xar, 4, X4("xar v0.2d, v0.2d, v1.2d, #51\n"))
+          B(chain_rev32, 4, X4("rev32 v0.8h, v0.8h\n"))
+          #define WIDE(a) a(0) a(1) a(2) a(3) a(4) a(5) a(6) a(7)
+          #define EOR(n) "eor v" #n ".16b, v" #n ".16b, v20.16b\n"
+          #define EOR3(n) "eor3 v" #n ".16b, v" #n ".16b, v20.16b, v21.16b\n"
+          #define SHL(n) "shl v" #n ".4s, v" #n ".4s, #1\n"
+          #define USRA(n) "usra v" #n ".4s, v20.4s, #25\n"
+          #define XAR(n) "xar v" #n ".2d, v" #n ".2d, v20.2d, #51\n"
+          #define SMULL(n) "smull v" #n ".8h, v20.8b, v21.8b\n"
+          #define SMULL2(n) "smull2 v" #n ".8h, v20.16b, v21.16b\n"
+          #define ADDP(n) "addp v" #n ".8h, v20.8h, v21.8h\n"
+          #define SDOT(n) "sdot v" #n ".4s, v20.16b, v21.16b\n"
+          #define FCVTZS(n) "fcvtzs v" #n ".4s, v20.4s\n"
+          B(each_eor, 8, WIDE(EOR)) B(each_eor3, 8, WIDE(EOR3)) B(each_shl, 8, WIDE(SHL)) B(each_usra, 8, WIDE(USRA)) B(each_xar, 8, WIDE(XAR))
+          B(each_smull, 8, WIDE(SMULL)) B(each_smull2, 8, WIDE(SMULL2)) B(each_addp, 8, WIDE(ADDP)) B(each_sdot, 8, WIDE(SDOT)) B(each_fcvtzs, 8, WIDE(FCVTZS))
+          #define ROTU(n) "shl v1" #n ".4s, v" #n ".4s, #7\n usra v1" #n ".4s, v" #n ".4s, #25\n mov v" #n ".16b, v1" #n ".16b\n"
+          #define ROTO(n) "shl v1" #n ".4s, v" #n ".4s, #7\n ushr v" #n ".4s, v" #n ".4s, #25\n orr v" #n ".16b, v1" #n ".16b, v" #n ".16b\n"
+          #define ROTS(n) "shl v1" #n ".4s, v" #n ".4s, #7\n sri v1" #n ".4s, v" #n ".4s, #25\n mov v" #n ".16b, v1" #n ".16b\n"
+          B(each_rot32_usra, 8, WIDE(ROTU)) B(each_rot32_orr, 8, WIDE(ROTO)) B(each_rot32_sri, 8, WIDE(ROTS))
+          #define DOT(q, w) "ldr q1, [x10, #16]\n ldr q2, [x10, #8208]\n smull2 v3.8h, v2.16b, v1.16b\n smull v1.8h, v2.8b, v1.8b\n addp v1.8h, v1.8h, v3.8h\n eor v2.16b, v0.16b, v1.16b\n str q2, [x10, #16400]\n" \
+            "ldr q2, [x10, #32]\n ldr q3, [x10, #8224]\n smull2 v4.8h, v3.16b, v2.16b\n smull v2.8h, v3.8b, v2.8b\n addp v2.8h, v2.8h, v4.8h\n" w "str q0, [x10, #16416]\n"
+          B(dot_loop_eor3, 2, DOT(, "eor3 v0.16b, v0.16b, v1.16b, v2.16b\n"))
+          B(dot_loop_eor, 2, "ldr q1, [x10, #16]\n ldr q2, [x10, #8208]\n smull2 v3.8h, v2.16b, v1.16b\n smull v1.8h, v2.8b, v1.8b\n addp v1.8h, v1.8h, v3.8h\n eor v0.16b, v0.16b, v1.16b\n str q0, [x10, #16400]\n"
+            "ldr q2, [x10, #32]\n ldr q3, [x10, #8224]\n smull2 v4.8h, v3.16b, v2.16b\n smull v2.8h, v3.8b, v2.8b\n addp v2.8h, v2.8h, v4.8h\n eor v0.16b, v0.16b, v2.16b\n str q0, [x10, #16416]\n")
+          #define TOINT(a, b) "ldr q1, [x10, #16]\n fcvtzs v2.4s, v1.4s\n ldr q3, [x10, #8208]\n bic v3.4s, #128, lsl #24\n fcvtzu v4.4s, v3.4s\n fcvtl v1.2d, v1.2s\n fcvtzs v1.2d, v1.2d\n sqxtn v1.2s, v1.2d\n" \
+            "fcvtl v3.2d, v3.2s\n fcvtzu v3.2d, v3.2d\n uqxtn v3.2s, v3.2d\n" a b "str q0, [x10, #16400]\n"
+          B(to_int_loop_eor3, 1, TOINT("eor3 v0.16b, v0.16b, v2.16b, v1.16b\n", "eor3 v0.16b, v0.16b, v4.16b, v3.16b\n"))
+          B(to_int_loop_eor, 1, TOINT("eor v0.16b, v0.16b, v2.16b\n eor v0.16b, v0.16b, v1.16b\n", "eor v0.16b, v0.16b, v4.16b\n eor v0.16b, v0.16b, v3.16b\n"))
+          #define SF(x, y) "ldr q1, [x10, #16]\n eor v0.16b, v1.16b, v0.16b\n" x "ldr q0, [x10, #8208]\n" y "sshr v0.8h, v0.8h, #3\n sshr v0.4s, v0.4s, #5\n eor v0.16b, v1.16b, v0.16b\n ushr v0.16b, v0.16b, #2\n str q0, [x10, #16400]\n"
+          #define U32 "shl v2.4s, v0.4s, #7\n usra v2.4s, v0.4s, #25\n"
+          #define O32 "shl v2.4s, v0.4s, #7\n ushr v3.4s, v0.4s, #25\n orr v2.16b, v2.16b, v3.16b\n"
+          B(shift_loop_usra, 1, SF(U32, "eor v0.16b, v0.16b, v2.16b\n shl v2.2d, v0.2d, #13\n usra v2.2d, v0.2d, #51\n mov v0.16b, v2.16b\n"))
+          B(shift_loop_orr, 1, SF(O32, "eor v0.16b, v0.16b, v2.16b\n shl v2.2d, v0.2d, #13\n ushr v3.2d, v0.2d, #51\n orr v0.16b, v2.16b, v3.16b\n"))
+          B(shift_loop_usra_xar, 1, SF(U32, "xar v0.2d, v0.2d, v2.2d, #51\n"))
+          B(shift_loop_orr_xar, 1, SF(O32, "xar v0.2d, v0.2d, v2.2d, #51\n"))
+          int main(void) {
+            struct perf_event_attr a; memset(&a, 0, sizeof a); a.size = sizeof a; a.type = PERF_TYPE_HARDWARE; a.config = PERF_COUNT_HW_CPU_CYCLES; a.disabled = 1; a.exclude_kernel = 1; a.exclude_hv = 1;
+            fd = syscall(SYS_perf_event_open, &a, 0, -1, -1, 0); if (fd < 0) { perror("perf"); return 1; }
+            chain_eor(); chain_eor3(); chain_shl(); chain_rot32_usra(); chain_rot32_sri(); chain_rot32_orr(); chain_eor_rot64_usra(); chain_eor_rot64_orr(); chain_eor_rot64_xar(); chain_rev32();
+            each_eor(); each_eor3(); each_shl(); each_usra(); each_xar(); each_smull(); each_smull2(); each_addp(); each_sdot(); each_fcvtzs(); each_rot32_usra(); each_rot32_orr(); each_rot32_sri();
+            dot_loop_eor3(); dot_loop_eor(); to_int_loop_eor3(); to_int_loop_eor(); shift_loop_usra(); shift_loop_orr(); shift_loop_usra_xar(); shift_loop_orr_xar();
+          }
+          EOF
+          sudo apt-get install -y --no-install-recommends clang > /dev/null 2>&1 || true
+          clang -march=armv8.2-a+sha3+dotprod -O2 /tmp/ub.c -o /tmp/ub && /tmp/ub
+      - uses: ./.github/actions/tools
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh extensions --rounds 5
+      - run: grep -m1 "CPU part" /proc/cpuinfo
