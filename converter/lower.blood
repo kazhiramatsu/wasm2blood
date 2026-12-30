@@ -1083,8 +1083,81 @@ priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported
         w.spill_memory(w.stack.len())
         w.stmt(node, 0)
     } else {
+        if op == V128_LOAD && !w.strict && !m.wide && memory + w.shift == 0 { w.join_stores(node) }
         w.push(node, s.out, deps, depth + 1)
     }
+}
+
+/// A local address plus a wrapping constant. The offset in a memory instruction
+/// is different: adding it does not wrap.
+priv fn lane_address(ir: Arena, id: NodeId) -> Option<(u32, u32)> {
+    let n = ir.get(id)
+    if n.kind == LOCAL { return .Some((n.a, 0)) }
+    if n.kind != 0x6a { return .None }
+    let (base, offset) = (ir.get(node_id(n.a)), ir.get(node_id(n.b)))
+    if base.kind == LOCAL && offset.kind == I32 { .Some((base.a, offset.a)) } else { .None }
+}
+
+/// A vector load has to wait for all the partial writes to the same bytes.
+/// Form the vector in registers and store it once. Only do this immediately
+/// before a read of the whole vector, with no other memory access in between.
+priv fn Lower.join_stores(mut w: Lower, load: Node) {
+    let first = w.frames[w.frames.len() - 1].first_stmt.to_u64()
+    let end = w.stmts.len()
+    if end < first + 3 || load.a >= 0x800000 { return }
+    let previous = w.stmts[end - 1]
+    let last = w.ir.get(previous.id)
+    let read = w.ir.get(node_id(load.b))
+    // A local.tee may name the address just before the load.
+    let address = node_id(load.b)
+    if last.kind == SET_LOCAL && read.kind == LOCAL && last.a == read.a {
+        address = node_id(last.b)
+        end -= 1
+    }
+    let .Some((base, add)) = lane_address(w.ir, address) else { return }
+    let (indices, mask): ([u64; 2], [u64; 2]) = ([0, 0], [0, 0])
+    let (at, wraps, source) = (end, false, 0u32)
+    while at > first {
+        let n = w.ir.get(w.stmts[at - 1].id)
+        if n.kind < VECTOR || shape_at(n.kind).form != .StoreLane || n.a >= 0x800000 { break }
+        let .Some((other, extra)) = lane_address(w.ir, node_id(n.b)) else { break }
+        let value = w.ir.get(node_id(n.c))
+        if other != base || value.kind != LOCAL || at < end && value.a != w.ir.get(node_id(source)).a { break }
+        if extra != add && n.a != load.a { break }
+        let offset = if extra == add { n.a.wrapping_sub(load.a) } else { extra.wrapping_sub(add) }
+        let size = 1u32 << shape_at(n.kind).align.to_u32()
+        if offset > 16 - size { break }
+        wraps = wraps || extra != add
+        source = n.c
+        // Read backwards, so the last store to each byte wins.
+        for i in 0..size {
+            let (half, shift) = ((offset + i) / 8, ((offset + i) % 8 * 8).to_u64())
+            if mask[half] >> shift & 255 != 0 { continue }
+            indices[half] |= ((n.kind >> 16) * size + i).to_u64() << shift
+            mask[half] |= 255u64 << shift
+        }
+        at -= 1
+    }
+    if end - at < 3 { return }
+    let tee = end != w.stmts.len()
+    w.stmts.truncate(end)
+    let otherwise = if wraps { w.take_stmts(at) } else { w.stmts.truncate(at); w.nothing() }
+    let lanes = w.quarters(Bits { low: indices[0], high: indices[1] })
+    let bytes = w.quarters(Bits { low: mask[0], high: mask[1] })
+    let order = w.ir.node(Node { kind: VECTOR + V128_CONST, a: lanes.raw })
+    let select = w.ir.node(Node { kind: VECTOR + V128_CONST, a: bytes.raw })
+    let moved = w.ir.node(Node { kind: VECTOR + I8X16_SWIZZLE, a: source, b: order.raw })
+    let old = w.ir.node(Node { kind: VECTOR + V128_LOAD, a: load.a, b: address.raw })
+    let result = w.ir.node(Node { kind: VECTOR + V128_BITSELECT, a: moved.raw, b: old.raw, c: select.raw })
+    w.stmt(Node { kind: VECTOR + V128_STORE, a: load.a, b: address.raw, c: result.raw }, 0)
+    if wraps {
+        // Some additions may wrap where others do not. Keep those stores as written.
+        let limit = w.ir.node(Node { kind: I32, a: 0xffff_fff0 })
+        let safe = w.ir.node(Node { kind: 0x4d, a: address.raw, b: limit.raw })
+        let merged = w.take_stmts(at)
+        w.if_stmt(safe, merged, otherwise)
+    }
+    if tee { w.stmts.push(previous) }
 }
 
 /// A list of 16 bytes, four to an item.

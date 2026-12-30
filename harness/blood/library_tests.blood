@@ -332,6 +332,32 @@ test "constant offsets reach the right bytes" {
     }
 }
 
+test "lane addresses can wrap around where a full load does not" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wrapping_lanes")?
+        let _ = t.assemble("$dir/lanes", r#"(module
+            (memory 1)
+            (func (export "write") (param $p i32) (local $v v128)
+                (local.set $v (v128.const i32x4 11 22 33 44))
+                (v128.store32_lane 1 (i32.add (local.get $p) (i32.const 4)) (local.get $v))
+                (v128.store32_lane 2 (i32.add (local.get $p) (i32.const 8)) (local.get $v))
+                (v128.store32_lane 3 (i32.add (local.get $p) (i32.const 12)) (local.get $v))
+                (drop (v128.load (local.get $p))))
+            (func (export "read") (param i32) (result i32) (i32.load (local.get 0))))"#)?
+        // In the default mode, the last load is within the reserved space past
+        // 4 GiB. The individual additions wrap back to the first three words.
+        let body = r#"
+  let i = lanes.new()
+  lanes.write(mut i, -4i32)
+  std.sys.Stdio.write_out("${lanes.read(mut i, 0i32)} ${lanes.read(mut i, 4i32)} ${lanes.read(mut i, 8i32)}\n")?
+"#
+        let app = t.build_app(dir, library("lanes"), "", body, "")?
+        assert read_text("$dir/lanes/code_0.blood")?.contains("v128_bitselect(")
+        assert output(program(app, []))? == "22 33 44\n"
+    }
+}
+
 test "each memory is on its own" {
     provide { Machine } {
         let t = tools()
