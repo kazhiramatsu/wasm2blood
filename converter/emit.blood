@@ -1272,6 +1272,13 @@ priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
         e.put(if wide { "i64_by_zero(" } else { "i32_by_zero(" })
         e.value(ir, a)
         e.put(")")
+    } else if index >= 3 && index <= 6 && may_be_nothing(ir, b) {
+        // The function hides the divisor from Blood, which would refuse this if it is 0.
+        let form = if wide { "64" } else { "32" }
+        e.put(if index >= 5 { "i${form}_rem" } else { "i${form}_div" })
+        e.put(if index % 2 == 1 { "_s(" } else { "_u(" })
+        e.infix(ir, a, ", ", b)
+        e.put(")")
     } else if index == 5 && !is_safe_divisor(ir.get(b)) {
         // The smallest number % -1 is 0 in wasm, but an overflow in Blood.
         e.put(if wide { "i64_rem_s(" } else { "i32_rem_s(" })
@@ -1300,6 +1307,29 @@ priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
         e.infix(ir, a, OPERATORS[index], b)
         e.put(")")
     }
+}
+
+/// Whether Blood may work out the value of an integer when it compiles.
+priv fn is_fixed(ir: Arena, id: NodeId) -> bool {
+    let n = ir.get(id)
+    let op = n.kind
+    if op == I32 || op == I64 { return true }
+    // Comparisons with zero, counts of bits and conversions.
+    if op == 0x45 || op == 0x50 || op >= 0x67 && op <= 0x69 || op >= 0x79 && op <= 0x7b || op == 0xa7 || op == 0xac || op == 0xad || op >= 0xc0 && op <= 0xc4 {
+        return is_fixed(ir, node_id(n.a))
+    }
+    if !(op >= 0x46 && op <= 0x4f || op >= 0x51 && op <= 0x5a || op >= 0x6a && op <= 0x78 || op >= 0x7c && op <= 0x8a) { return false }
+    let (a, b) = (node_id(n.a), node_id(n.b))
+    if is_fixed(ir, a) && is_fixed(ir, b) { return true }
+    // Whatever the other one is, nothing remains of it.
+    let absorbs = op == 0x6c || op == 0x71 || op == 0x7e || op == 0x83
+    absorbs && (may_be_nothing(ir, a) || may_be_nothing(ir, b))
+}
+
+/// Whether that value may be 0.
+priv fn may_be_nothing(ir: Arena, id: NodeId) -> bool {
+    let n = ir.get(id)
+    if n.kind == I32 { n.a == 0 } else if n.kind == I64 { bits_of(n) == 0 } else { is_fixed(ir, id) }
 }
 
 /// A constant other than -1.
