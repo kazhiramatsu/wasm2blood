@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -516,7 +516,7 @@
+     // The first increment may wrap. From then on the unsigned progression
+     // must land on the bound without another wrap or a change of stride.
+     let checked = start.a.wrapping_add(step.a)
+-    if checked > limit.a || (limit.a - checked) % step.a != 0 { return }
++    if checked > limit.a { return }
+     for i in first..end - 2 {
+         let n = w.ir.get(w.stmts[i].id)
+         match n.kind {

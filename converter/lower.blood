@@ -80,6 +80,7 @@ pub struct Lower {
     ir: Arena = Arena {}
     strict: bool = false
     shared: bool = false
+    x64: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
     /// Some instruction may read a local with a floating-point number that nothing has been assigned to.
@@ -470,7 +471,13 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
             if frame.uses > 0 { w.wrap(BLOCK, frame.label, frame.first_stmt.to_u64()) }
         }
         // A loop nobody continues runs once, so its statements just stay in the parent.
-        .Loop => { if frame.uses > 0 { w.wrap(LOOP, frame.label, frame.first_stmt.to_u64()) } }
+        .Loop => {
+            if frame.uses > 0 {
+                // On x64 the unsigned comparison gives shorter SIMD loops.
+                if !w.x64 && frame.uses == 1 { w.counted_loop(frame) }
+                w.wrap(LOOP, frame.label, frame.first_stmt.to_u64())
+            }
+        }
         .Then | .Else => {
             let end = w.take_stmts(frame.first_stmt.to_u64())
             let nothing = w.nothing()
@@ -484,6 +491,42 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
         }
     }
     w.leave(m, frame.base, frame.results)
+}
+
+/// An unsigned counter compared after each increment can use "i != end"
+/// if it reaches end exactly. LLVM can then count down and walk memory
+/// with one pointer. The initializer must run on every entry from outside.
+priv fn Lower.counted_loop(mut w: Lower, frame: Frame) {
+    let (first, end) = (frame.first_stmt.to_u64(), w.stmts.len())
+    if first <= w.frames[w.frames.len() - 1].first_stmt || end - first < 2 { return }
+    let branch = w.stmts[end - 1].id
+    let jump = w.ir.get(branch)
+    if jump.kind != BR_IF || jump.a != frame.label { return }
+    let condition = w.ir.get(node_id(jump.b))
+    if condition.kind != 0x49 { return } // i32.lt_u
+    let (index, limit) = (w.ir.get(node_id(condition.a)), w.ir.get(node_id(condition.b)))
+    if index.kind != LOCAL || limit.kind != I32 { return }
+    let init = w.ir.get(w.stmts[first - 1].id)
+    let next = w.ir.get(w.stmts[end - 2].id)
+    if init.kind != SET_LOCAL || init.a != index.a || next.kind != SET_LOCAL || next.a != index.a { return }
+    let (start, add) = (w.ir.get(node_id(init.b)), w.ir.get(node_id(next.b)))
+    if start.kind != I32 || add.kind != 0x6a { return }
+    let (base, step) = (w.ir.get(node_id(add.a)), w.ir.get(node_id(add.b)))
+    if base.kind != LOCAL || base.a != index.a || step.kind != I32 || step.a == 0 { return }
+    // The first increment may wrap. From then on the unsigned progression
+    // must land on the bound without another wrap or a change of stride.
+    let checked = start.a.wrapping_add(step.a)
+    if checked > limit.a || (limit.a - checked) % step.a != 0 { return }
+    for i in first..end - 2 {
+        let n = w.ir.get(w.stmts[i].id)
+        match n.kind {
+            SET_LOCAL => { if n.a == index.a { return } }
+            SET_SLOT | SET_SLOTS | SET_GLOBAL | EVAL => {}
+            _ => { if (n.kind < 0x36 || n.kind > 0x3e) && n.kind != VECTOR + V128_STORE { return } }
+        }
+    }
+    let ne = w.ir.node(Node { kind: 0x47, a: condition.a, b: condition.b })
+    w.ir.set(branch, Node { kind: BR_IF, a: jump.a, b: ne.raw })
 }
 
 /// What was assigned in a block may not have been after it.

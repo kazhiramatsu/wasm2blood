@@ -272,7 +272,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let shift = if p.module.heap { 1u32 } else { 0 }
-    let lower = Lower { strict: p.strict, shared: p.shared, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
+    let lower = Lower { strict: p.strict, shared: p.shared, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
     let emit = Emit {
         out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, state_machines: p.state_machines, comparing: p.comparing.clone(), throws: p.asks.throws.clone()
         exception_words: p.module.exception_words, collects: p.asks.collects.clone(), shift
