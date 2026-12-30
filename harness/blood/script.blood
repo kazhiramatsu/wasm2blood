@@ -68,6 +68,12 @@ priv fn expected(kind: str, text: str) -> Option<(u64, u64)> {
 
 /// All that are right, or nothing if one is neither a number nor a vector.
 fn Constant.patterns(c: Constant) -> Option<Vec<Pattern>> {
+    if c.kind == "externref" && (c.value is .None || c.text() == "any") {
+        // Any but null: at least one bit is set.
+        let bits: Vec<Pattern> = []
+        for n in 0u32..64 { bits.push(Pattern { mask: Bits { low: 1u64 << n }, want: Bits { low: 1u64 << n } }) }
+        return .Some(bits)
+    }
     if c.kind != "either" { return .Some([c.pattern()?]) }
     let all: Vec<Pattern> = []
     for value in c.values { all.push(value.pattern()?) }
@@ -109,8 +115,6 @@ fn Constant.pattern(c: Constant) -> Option<Pattern> {
 priv fn Constant.reference(c: Constant) -> Option<Pattern> {
     let text = if c.kind.contains("null") { "null" } else { "any" }
     if c.value is .Some(value) { text = value.as_str()? }
-    // What the module itself has behind it is up to the engine.
-    if c.kind == "externref" && text == "any" { return .Some(Pattern { mask: Bits { low: 1u64 << 63 }, want: Bits { low: 1u64 << 63 } }) }
     let number = if text == "null" { 0u64 } else if c.kind != "externref" { 1 } else { 1 + (std.num.parse_u64(text) catch { _ => return .None }) }
     .Some(Pattern { mask: Bits { low: 0xffff_ffff_ffff_ffff }, want: Bits { low: number } })
 }
@@ -140,8 +144,7 @@ fn Test.binary(t: Test, step: Step) -> Option<str> {
     if step.module_type == .Some("text") { .None } else { .Some("${t.dir}/$file") }
 }
 
-/// Makes these files from the official tests, and says which of the modules that are meant to be invalid are valid by now.
-/// The part of the target folder is for one `mode` only, if that is not empty: so several can run at the same time.
+/// Makes these files from the official tests. The part of the target folder is for one `mode` only, if that is not empty: so several can run at the same time.
 fn Tools.official_tests(t: Tools, only: Vec<str>, mode: str) -> Vec<Test> needs { Machine } fails { Failure } {
     t.scripts(t.official(), t.programs("official$mode"), only)?
 }
