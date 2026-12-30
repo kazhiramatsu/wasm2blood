@@ -25,6 +25,11 @@ for d in sys.argv[1:]:
             n[what, 'specialised' if k[2] else 'plain', here] += 1
             if here != 'here' and what != 'x': lost[k[1]] += 1
     print('==', d)
+    for f in sorted(glob.glob(d + '/*.ll')):
+        t = open(f).read()
+        for m in re.finditer(r'^define ([^\n]*?)@"?([^"(\s]+)"?\(([^\n]*)\{\n(.*?)^\}', t, re.M | re.S):
+            for c in re.finditer(r'call ([^@\n]*)@"?([^"(\s]*sqlite_sqlite\.(?:ci|put8|wasi|import)[^"(\s]*)"?\(', m[4]):
+                if not re.search(r'^define [^\n]*' + re.escape(c[2]) + r'"?\(', t, re.M): print('  lost', c[2][:90], 'in', m[1].split()[0], m[2][:90], f.split('-')[-1])
     for k, v in sorted(n.items()): print('  call', *k, v)
     for k, v in sorted(links.items()): print('  define', *k, v)
     print('  not inlined:', [x for x in lost.most_common() if not x[0].startswith('x')], sum(lost.values()))
