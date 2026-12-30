@@ -28,7 +28,7 @@ jobs:
             name=$(basename "$patch" .patch)
             case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
             git apply "$patch"
-            ./harness.sh spec combined extremes zeros loops constants relaxed simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 > mutant.log 2>&1 || true
+            ./harness.sh spec combined extremes single zeros loops constants relaxed simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions > mutant.log 2>&1 || true
             ./harness.sh fuzz --again --mode "$mode" >> mutant.log 2>&1 || true
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.
