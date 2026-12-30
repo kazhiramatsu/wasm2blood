@@ -1,21 +1,39 @@
-name: Mutants
+name: Mutants and random
 
-# Do fuzzing and our own tests find mistakes? Puts known ones into the converter, one at a time.
+# Temporary: only whether the answers are right.
 on:
   push:
-    paths: ["tests/mutants/**", "harness/blood/fuzz.blood", "harness/blood/random.blood", "harness/blood/random_objects.blood", "tests/scripts/**", ".github/workflows/mutants.yml"]
-  workflow_dispatch:
+    branches: ['try/mut*']
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        seed: [205, 206]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: ./harness.sh fuzz --seed ${{ matrix.seed }}
+      - run: ./harness.sh modules
+        if: ${{ !cancelled() && matrix.seed == 205 }}
   mutants:
     name: Known mistakes are found (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -29,9 +47,9 @@ jobs:
         run: |
           missed=0
           n=0
-          for patch in tests/mutants/*.patch; do
+          for patch in tests/mutants/object-*.patch; do
             n=$((n + 1))
-            if [ $((n % 4)) != ${{ matrix.part }} ]; then continue; fi
+            if [ $((n % 6)) != ${{ matrix.part }} ]; then continue; fi
             name=$(basename "$patch" .patch)
             case $name in structure-*|object-*) mode=restructured ;; x64-*) mode=x64 ;; *) mode=normal ;; esac
             git apply "$patch"
