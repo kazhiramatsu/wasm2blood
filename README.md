@@ -143,7 +143,16 @@ The first three also agree with their [C versions](tests/fixtures/src/objects.c)
 
 Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. The module must declare or import exactly one shared memory. It can have 32-bit or [64-bit addresses](#memory). The host starts the workers and creates one instance per worker. Each has its own globals, tables and object heap.
 
-In [this example](harness/blood/sharing_tests.blood), `increment` atomically adds one to a zero-initialized counter and returns its old value. Either worker can get there first.
+Here is the complete module in WebAssembly text format. Assemble it as `bank.wasm` and translate it with the command above. The exported function atomically adds one to a counter at byte zero and returns the old value.
+
+```wat
+(module
+  (memory 1 3 shared)
+  (func (export "increment") (result i32)
+    (i32.atomic.rmw.add (i32.const 0) (i32.const 1))))
+```
+
+In [this example](harness/blood/sharing_tests.blood), the workers get 0 and 1 in either order. The counter starts at zero.
 
 ```blood
 let memory = bank.shared_memory(1, 3) // initial and maximum size in 64 KiB pages

@@ -722,6 +722,20 @@ pub fn main() {
     }
 }
 
+test "the shared counter example in the README runs as written" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_readme")?
+        let readme = read_text(t.at("README.md"))?
+        let .Some((_, threads)) = cut(readme, "### Threads\n") else { fail Failure { message: "missing Threads section" } }
+        let .Some((_, module)) = cut(threads, "```wat\n") else { fail Failure { message: "missing counter module" } }
+        let .Some((_, example)) = cut(module, "```blood\n") else { fail Failure { message: "missing counter example" } }
+        let _ = t.assemble("$dir/bank", module.split("```")[0])?
+        let lib = Library { module: "bank", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", example.split("```")[0], "")?, []))?
+    }
+}
+
 test "only the selected memory and file helpers take names away from exports" {
     provide { Machine } {
         let t = tools()
