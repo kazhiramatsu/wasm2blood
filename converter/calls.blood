@@ -257,7 +257,7 @@ priv fn find(head: Vec<u32>, func: u32) -> u32 {
     at
 }
 
-const GROUP: u32 = 5000
+const GROUP: u32 = 8000
 const ALWAYS: u32 = 0
 const ONCE: u32 = 1000
 const HINT: u32 = 300
