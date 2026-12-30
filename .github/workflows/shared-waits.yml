@@ -1,0 +1,31 @@
+name: Shared waits with delayed registration and a producer and consumer in Wasm
+on: [push]
+permissions:
+  contents: read
+jobs:
+  threads:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Test all shared cases including the Wasm producer and consumer
+        run: ./harness.sh check
+      - name: Measure the original and revised wait paths on the same runner
+        if: runner.os == 'Linux' && success()
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          for op in probe ping; do
+            git restore --source=HEAD~2 -- converter/runtime.blood runtime/sharing.blood
+            ./harness.sh build-handshake "${op}_before"
+            git restore --source=HEAD -- converter/runtime.blood runtime/sharing.blood
+            ./harness.sh build-handshake "${op}_after"
+            ./harness.sh compare-waits "$op"
+          done
