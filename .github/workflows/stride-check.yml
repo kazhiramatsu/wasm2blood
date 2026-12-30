@@ -1,0 +1,24 @@
+name: Exercise exact strides, overshoots and loops entered repeatedly
+on: [push]
+permissions:
+  contents: read
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec strides branches loops
+      - name: Dropping the divisibility test must produce a wrong answer
+        run: |
+          git apply tests/mutants/stride-overshoot.patch
+          ./harness.sh spec --mode normal strides > mutant.log 2>&1 || true
+          git apply -R tests/mutants/stride-overshoot.patch
+          tail -n 14 mutant.log
+          grep '^FAILED .* gave ' mutant.log | grep -v ' gave crash:'
+      - run: ./harness.sh check
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh fuzz --seed 1062 --count 384
+        if: ${{ !cancelled() }}
+
