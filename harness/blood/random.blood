@@ -31,7 +31,8 @@ const THROWS: u8 = 12
 /// Makes a number of an object, see [[sum]].
 const SUM: u8 = 13
 const FIRST: u64 = 14
-/// Where that goes after each call from outside: behind what other instructions reach, but it counts as a part of the memory.
+/// Where the table checksum and the lengths from [[save_lengths]] go after each call.
+/// Other instructions leave these bytes alone, but they count towards the memory hash.
 const SHOWN: i64 = 65000
 
 // The opcodes of instructions for vectors, by what they take besides a vector and what they give.
@@ -272,6 +273,10 @@ fn random_module(mut random: Random, old: bool) -> Module {
             signed(mut out, SHOWN)
             out.push_bytes([0x10, SHOW, 0x36, 0, 0])
         }
+        if objects {
+            out.push(0x10)
+            unsigned(mut out, FIRST + 2 * count)
+        }
         out.push(0x0b)
         kinds.push(kind)
         bodies.push(out)
@@ -285,6 +290,15 @@ fn random_module(mut random: Random, old: bool) -> Module {
         functions.push([n.to_u8()])
     }
     for b in blocks { signatures.push(b.clone()) }
+    // Append the helper after the wrappers and its type after the block types, so
+    // the indices and the random choices for the rest of the module stay the same.
+    if objects {
+        let ty: Vec<u8> = []
+        unsigned(mut ty, signatures.len())
+        functions.push(ty)
+        signatures.push(signature([], []))
+        bodies.push(save_lengths(mut other, shapes, first_object, wide_first))
+    }
     let exports: Vec<Vec<u8>> = []
     for n in 0..count { exports.push([2, 'f', '0' + n.to_u8(), 0, (FIRST + count + n).to_u8()]) }
     exports.push([6, 'm', 'e', 'm', 'o', 'r', 'y', 2, 0])
