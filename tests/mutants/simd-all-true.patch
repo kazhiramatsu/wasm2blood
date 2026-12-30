@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -326,7 +326,7 @@
+@@ -328,7 +328,7 @@
  @inline(always) priv fn f64x2_ge(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { mask64(f64s(a) >= f64s(b)) }
  
  // From all lanes to one number.

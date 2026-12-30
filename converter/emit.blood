@@ -757,6 +757,8 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.shuffle(ir, n)
         return
     }
+    let op = n.kind & 255
+    if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
     if combined(ir, n) is .Some(c) {
         e.put(c.name)
         e.value(ir, c.a)
@@ -814,6 +816,54 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     }
     if accesses && e.strict { e.put(", g.pages") }
     e.put(if quiet != 0 { "))" } else { ")" })
+}
+
+/// The most summands that `Emit.products` looks at.
+const MAX_SUMMANDS: u64 = 8
+
+/// Writes a sum in a loop to which products of signed and of unsigned lanes are added, if `n` is one. ARM adds a product to a sum
+/// with the instruction that multiplies, and a chain of them is fast, but each change between signed and unsigned costs as much
+/// as another product. So the products are added first, where the next round does not wait for them.
+priv fn Emit.products(mut e: Emit, ir: Arena, n: Node, op: u32) -> bool {
+    if !std.slice.any<Region>(e.regions, { r => r.is_loop }) { return false }
+    let summands: Vec<NodeId> = []
+    summands_of(ir, n, op, mut summands)
+    if summands.len() > MAX_SUMMANDS { return false }
+    // The products of a type follow its addition: low and high with signs, low and high without.
+    let first = (VECTOR | op) + 14
+    let rest: Vec<NodeId> = []
+    let signed: Vec<NodeId> = []
+    let unsigned: Vec<NodeId> = []
+    for id in summands {
+        let kind = ir.get(id).kind
+        if kind < first || kind > first + 3 { rest.push(id) } else if kind < first + 2 { signed.push(id) } else { unsigned.push(id) }
+    }
+    if signed.is_empty() || unsigned.is_empty() || rest.len() != 1 || ir.get(rest[0]).kind != LOCAL { return false }
+    signed.append_copy(unsigned)
+    e.put(VECTOR_NAMES[op])
+    e.put("(")
+    e.value(ir, rest[0])
+    e.put(", kept(")
+    for _ in 1..signed.len() {
+        e.put(VECTOR_NAMES[op])
+        e.put("(")
+    }
+    for i in 0..signed.len() {
+        if i > 0 { e.put(", ") }
+        e.value(ir, signed[i])
+        if i > 0 { e.put(")") }
+    }
+    e.put("))")
+    true
+}
+
+/// Collects what is added. If there is more than `MAX_SUMMANDS`, some may be missing.
+priv fn summands_of(ir: Arena, n: Node, op: u32, mut summands: Vec<NodeId>) {
+    for id in [node_id(n.a), node_id(n.b)] {
+        let x = ir.get(id)
+        if summands.len() > MAX_SUMMANDS { return }
+        if x.kind == (VECTOR | op) { summands_of(ir, x, op, mut summands) } else { summands.push(id) }
+    }
 }
 
 /// An operand of `v128.xor`.

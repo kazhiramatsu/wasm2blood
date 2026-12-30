@@ -237,6 +237,38 @@ for name, (sets, step) in MIXERS.items():
         other = [y[i // 2] >> 32 * (i % 2) & 0xffffffff for i in range(4)]
         test(f'mix_{name}', [const64(s), const64(k), f'(i32.const {rounds})'], vector('i32x4', [a + b for a, b in zip(words, other)]))
 
+# Sums of products of signed and unsigned lanes, which are added up apart from the rest.
+def products_of(a, b, bits, half, sign):
+    count = 128 // bits
+    part = slice(count // 2, None) if half == 'high' else slice(count // 2)
+    x, y = ([v >> bits * i & (1 << bits) - 1 for v in [int.from_bytes(bytes(w), 'little')] for i in range(count)][part] for w in (a, b))
+    return [signed(p, bits) * signed(q, bits) if sign == 's' else p * q for p, q in zip(x, y)]
+
+
+for bits in (8, 16, 32):
+    narrow_, wide_ = f'i{bits}x{128 // bits}', f'i{2 * bits}x{64 // bits}'
+    for name, parts, before in [
+        ('both', 'low_s high_s low_u high_u', 1), ('turned', 'high_u low_s', 0), ('nested', 'low_u low_s high_u', 2), ('signed', 'low_s high_s', 1),
+        ('long', 'low_s high_s low_u high_u low_s high_u high_s low_u low_u', 1),
+    ]:
+        kinds = [k.split('_') for k in parts.split()]
+        terms = [f'({wide_}.extmul_{h}_{narrow_}_{s} (local.get $a) (local.get $b))' for h, s in kinds]
+        terms.insert(before, X)
+        whole_ = terms[0]
+        for t in terms[1:]: whole_ = by(f'{wide_}.add', t, whole_) if name == 'turned' else by(f'{wide_}.add', whole_, t)
+        if name == 'nested': whole_ = by(f'{wide_}.add', by(f'{wide_}.add', terms[0], terms[1]), by(f'{wide_}.add', terms[2], terms[3]))
+        function(f'add_{wide_}_{name}', 'v128', f"""(local $x v128)
+    (loop (local.set $x {whole_}) (local.set $a (v128.xor (local.get $a) {X}))
+      (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    {X}""", '(param $a v128) (param $b v128) (param $n i32)')
+        for rounds in (1, 3):
+            a, b = some_bytes(), some_bytes()
+            x, now = [0] * (64 // bits), a
+            for _ in range(rounds):
+                for h, s in kinds: x = [(p + q) % (1 << 2 * bits) for p, q in zip(x, products_of(now, b, bits, h, s))]
+                now = [p ^ q for p, q in zip(now, b''.join(p.to_bytes(bits // 4, 'little') for p in x))]
+            test(f'add_{wide_}_{name}', [vector('i8x16', a), vector('i8x16', b), f'(i32.const {rounds})'], vector(wide_, x))
+
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
 print(f'{len(functions)} functions, {len(tests)} tests')

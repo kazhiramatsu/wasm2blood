@@ -13,7 +13,6 @@ const V128_ANDNOT: u32 = 79
 const I64X2_SPLAT: u32 = 18
 const I64X2_SHR_S: u32 = 204
 const I64X2_SHR_U: u32 = 205
-const I64X2_ADD: u32 = 206
 const I64X2_SUB: u32 = 209
 const I64X2_MUL: u32 = 213
 
@@ -74,7 +73,7 @@ priv fn has_halves(ir: Arena, id: NodeId) -> bool {
         V128_LOAD => n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
         I64X2_SPLAT => is_simple(ir, node_id(n.a))
         V128_NOT => has_halves(ir, node_id(n.a))
-        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | I64X2_ADD | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a)) && has_halves(ir, node_id(n.b))
+        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a)) && has_halves(ir, node_id(n.b))
         SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => ir.get(node_id(n.b)).kind == I32 && has_halves(ir, node_id(n.a))
         _ => false
     }
@@ -102,7 +101,7 @@ priv fn comes_from(ir: Arena, id: NodeId, fit: Vec<bool>, chosen: Vec<bool>, mul
     if n.kind < VECTOR { return false }
     match n.kind & 255 {
         V128_NOT | SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => comes_from(ir, node_id(n.a), fit, chosen, multiplied)
-        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | I64X2_ADD | I64X2_SUB | I64X2_MUL => {
+        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => {
             let now = multiplied || n.kind & 255 == I64X2_MUL
             comes_from(ir, node_id(n.a), fit, chosen, now) || comes_from(ir, node_id(n.b), fit, chosen, now)
         }
@@ -187,7 +186,7 @@ priv fn Emit.half(mut e: Emit, ir: Arena, id: NodeId, high: u32) {
         _ => {
             e.put("(")
             e.half(ir, node_id(n.a), high)
-            e.put(match op { V128_AND => " & ", V128_ANDNOT => " & ~", V128_OR => " | ", V128_XOR => " ^ ", I64X2_ADD => " + ", I64X2_SUB => " - ", _ => " * " })
+            e.put(match op { V128_AND => " & ", V128_ANDNOT => " & ~", V128_OR => " | ", V128_XOR => " ^ ", ADD_I64X2 => " + ", I64X2_SUB => " - ", _ => " * " })
             e.half(ir, node_id(n.b), high)
             e.put(")")
         }
