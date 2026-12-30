@@ -136,11 +136,12 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
+    let everywhere = everywhere(g, m, live.funcs, outlined)
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, asks, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, everywhere, asks, strict: options.strict
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
@@ -260,6 +261,7 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
         try {
             let body = lower.function(p.module, wasm, func)?
             emit.outlined = p.outlined[func]
+            emit.everywhere = p.everywhere[func]
             emit.asks = p.asks.func(func)
             let as_is = !p.state_machines && !p.restructure
             if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { continue }

@@ -32,6 +32,7 @@ pub struct Plan {
     live: Live
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
+    everywhere: Vec<bool>
     /// The services that functions need.
     asks: Asks
     strict: bool

@@ -62,6 +62,7 @@ pub struct Emit {
     state_machines: bool
     /// Do not let Blood inline the next function.
     outlined: bool = false
+    everywhere: bool = false
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the types of its parameters.
@@ -172,7 +173,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.number(func)
     e.put("(mut m[0..LEN], mut g")
     write_arguments(mut e.out, t)
-    e.put(if e.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" })
+    e.put(if e.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else if e.everywhere { ") }\n@inline(always) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "w", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {

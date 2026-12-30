@@ -186,6 +186,25 @@ fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<boo
     chosen
 }
 
+/// Functions that Blood is to inline into other units, too, which it does by itself only with the very smallest.
+fn everywhere(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<bool> {
+    let callers: Vec<u32> = Vec.filled(m.funcs.len(), 0)
+    for func in m.imported()..m.funcs.len().to_u32() {
+        let start = g.start(func)
+        if !live[func] || start == 0 { continue }
+        for i in 0..g.at(start) { callers[g.at(start + 2 + i)] += 1 }
+    }
+    let chosen: Vec<bool> = Vec.filled(m.funcs.len(), false)
+    for func in m.imported()..m.funcs.len().to_u32() {
+        let size = size_of(m, func)
+        chosen[func] = live[func] && !outlined[func] && (size <= ALWAYS || callers[func] == 1 && size <= ONCE)
+    }
+    chosen
+}
+
+const ALWAYS: u32 = 60
+const ONCE: u32 = 0
+
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
     let all: Vec<u32> = []
