@@ -90,6 +90,8 @@ pub struct Emit {
     priv uses_flag: bool = false
     /// The function reads or writes memory itself, so it holds its own view of it (`m`). Otherwise calls pass on `w`.
     priv uses_memory: bool = false
+    /// The function ends right after the current statement, on every path that the borrow checker sees.
+    priv ends: bool = false
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     priv piece: u32 = 0
@@ -165,6 +167,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
     e.uses_memory = false
+    e.ends = false
     e.state_count = 0
     e.ended = false
     e.locals.clear()
@@ -195,15 +198,13 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     if flat {
         e.state_machine(ir, body, t.results != 0)
     } else {
-        for i in 0..count {
-            let id = ir.item(body, i)
-            let node = ir.get(id)
-            if node.kind == RETURN && i + 1 == count {
-                e.line()
-                e.value(ir, node_id(node.a))
-            } else {
-                e.stmt(ir, id)
-            }
+        if last_node(ir, body) is .Some(last) && last.kind == RETURN {
+            e.list(ir, body, count - 1)
+            e.line()
+            e.last_value(ir, node_id(last.a))
+        } else {
+            e.ends = true
+            e.list(ir, body, count)
         }
     }
     if m.result(t) is .Some(ty) {
@@ -417,6 +418,28 @@ priv fn Emit.unsigned(mut e: Emit, wide: bool) { e.put(if wide { ".to_u64()" } e
 @inline
 priv fn Emit.signed(mut e: Emit, wide: bool) { e.put(if wide { ".to_i64()" } else { ".to_i32()" }) }
 
+/// A value after which the function ends. A call can have `w` then: no other access to the memory follows that would have
+/// to read it again. If its view is the only thing on the stack, the call becomes a jump.
+priv fn Emit.last_value(mut e: Emit, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind == CALL && n.a >= e.imported {
+        e.put("x")
+        e.number(n.a)
+        e.put("(mut w, mut g")
+        e.args(ir, list_id(n.b))
+    } else if n.kind == CALL_INDIRECT {
+        e.put("xci")
+        e.number(n.a)
+        e.put("(mut w, mut g")
+        e.arg_list(ir, list_id(n.c))
+        e.put(", ")
+        e.value(ir, node_id(n.b))
+        e.put(")")
+    } else {
+        e.value(ir, id)
+    }
+}
+
 /// Two functions that call each other are not inlined, not even `f`, so this passes the fresh copy of the view on right
 /// here. Blood wants the arguments to be ready before that.
 priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
@@ -448,11 +471,15 @@ priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
 }
 
 priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
+    e.arg_list(ir, args)
+    e.put(")")
+}
+
+priv fn Emit.arg_list(mut e: Emit, ir: Arena, args: ListId) {
     for i in 0..ir.count(args) {
         e.put(", ")
         e.value(ir, ir.item(args, i))
     }
-    e.put(")")
 }
 
 /// The memory and the globals, which every call passes on.
@@ -753,12 +780,18 @@ priv fn is_safe_divisor(n: Node) -> bool {
 
 // ---- statements ----
 
-priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId) {
-    for i in 0..ir.count(list) {
+priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId) { e.list(ir, list, ir.count(list)) }
+
+/// The first `count` statements.
+priv fn Emit.list(mut e: Emit, ir: Arena, list: ListId, count: u32) {
+    let ends = e.ends
+    for i in 0..count {
         // Too deep already, so all this will be written again in another way.
         if e.max_cost > e.give_up { return }
+        e.ends = if i + 1 < ir.count(list) { ir.get(ir.item(list, i + 1)).kind == RETURN_VOID } else { ends }
         e.stmt(ir, ir.item(list, i))
     }
+    e.ends = ends
 }
 
 priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
@@ -795,7 +828,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(" = ")
             e.value(ir, node_id(n.b))
         }
-        EVAL => e.value(ir, node_id(n.a))
+        EVAL => if e.ends { e.last_value(ir, node_id(n.a)) } else { e.value(ir, node_id(n.a)) }
         MEM_COPY => {
             // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
             let length = ir.get(node_id(n.c))
@@ -842,7 +875,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         BR_TABLE => e.table(ir, node_id(n.a), list_id(n.b), NONE)
         RETURN => {
             e.put("return ")
-            e.value(ir, node_id(n.a))
+            e.last_value(ir, node_id(n.a))
         }
         RETURN_VOID => e.put("return")
         TRAP => e.put("assert false")
@@ -852,6 +885,8 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
 }
 
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
+    // What follows a region inside of a loop may start that loop again.
+    if e.ends { for i in 0..e.regions.len() { if e.regions[i].is_loop { e.ends = false } } }
     e.regions.push(Region { label, is_loop })
     e.put("while true {")
     e.open(WHILE_COST)

@@ -514,20 +514,25 @@ impl<'f> Lower<'f, '_, '_> {
         Ok(())
     }
 
-    fn set_local(&mut self, local: u32) -> Result<(), Unsupported> {
-        if local as usize >= self.locals.len() {
-            return Err("malformed function body");
-        }
-        let mut value = self.pop()?.id;
-        self.spill_where(self.stack.len(), |e| e.deps.locals & bit(local) != 0);
-        // `s0 = f(); l1 = s0` -> `l1 = f()`: the slot was popped, so nothing else reads it.
+    /// `s0 = f(); l1 = s0` -> `l1 = f()`, where `value` was popped, so that nothing else reads its slot.
+    fn unspill(&mut self, value: Id<'f>) -> Id<'f> {
         if let (Node::Slot(slot, _), Some(last)) = (self.ir.get(value), self.stmts[self.frames.last().unwrap().first_stmt..].last())
             && let Node::SetSlot(set, _, inner) = self.ir.get(last.id)
             && set == slot
         {
             self.stmts.pop();
-            value = inner;
+            return inner;
         }
+        value
+    }
+
+    fn set_local(&mut self, local: u32) -> Result<(), Unsupported> {
+        if local as usize >= self.locals.len() {
+            return Err("malformed function body");
+        }
+        let value = self.pop()?.id;
+        self.spill_where(self.stack.len(), |e| e.deps.locals & bit(local) != 0);
+        let value = self.unspill(value);
         self.stmt(Node::SetLocal(local, value));
         Ok(())
     }
@@ -596,6 +601,7 @@ impl<'f> Lower<'f, '_, '_> {
                     if self.frames[0].result.is_some() {
                         let value = self.pop()?.id;
                         self.spill_memory();
+                        let value = self.unspill(value);
                         self.stmt(Node::Return(value));
                     } else {
                         self.spill_memory();
@@ -746,6 +752,7 @@ impl<'f> Lower<'f, '_, '_> {
     fn finish(&mut self, dead: bool) -> Result<List<'f>, Unsupported> {
         if !dead && self.frames[0].result.is_some() {
             let value = self.pop()?.id;
+            let value = self.unspill(value);
             self.stmt(Node::Return(value));
         }
         Ok(self.take_stmts(0).0)

@@ -470,20 +470,25 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
     }
 }
 
-priv fn Lower.set_local(mut w: Lower, local: u32) {
-    let value = w.pop().id
-    let mask = bit(local)
-    for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }
-    // `s0 = f(); l1 = s0` -> `l1 = f()`: the slot was popped, so nothing else reads it.
+/// `s0 = f(); l1 = s0` -> `l1 = f()`, where `value` was popped, so that nothing else reads its slot.
+priv fn Lower.unspill(mut w: Lower, value: NodeId) -> NodeId {
     let node = w.ir.get(value)
     if node.kind == SLOT && w.stmts.len() > w.frames[w.frames.len() - 1].first_stmt {
         let last = w.stmts.len() - 1
         let set = w.ir.get(w.stmts[last].id)
         if set.kind == SET_SLOT && set.a == node.a {
             w.stmts.truncate(last)
-            value = NodeId { raw: set.c }
+            return NodeId { raw: set.c }
         }
     }
+    value
+}
+
+priv fn Lower.set_local(mut w: Lower, local: u32) {
+    let value = w.pop().id
+    let mask = bit(local)
+    for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }
+    value = w.unspill(value)
     w.stmt(Node { kind: SET_LOCAL, a: local, b: value.raw }, 0)
 }
 
@@ -658,10 +663,15 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
 }
 
 priv fn Lower.return_(mut w: Lower) {
-    let node = Node { kind: RETURN_VOID }
-    if w.frames[0].result is .Some(_) { node = Node { kind: RETURN, a: w.pop().id.raw } }
-    w.spill_memory(w.stack.len())
-    w.stmt(node, 0)
+    if w.frames[0].result is .Some(_) {
+        let value = w.pop().id
+        w.spill_memory(w.stack.len())
+        value = w.unspill(value)
+        w.stmt(Node { kind: RETURN, a: value.raw }, 0)
+    } else {
+        w.spill_memory(w.stack.len())
+        w.stmt(Node { kind: RETURN_VOID }, 0)
+    }
 }
 
 /// Continues where code can be reached again. Says whether that is the end of the function.
@@ -695,6 +705,7 @@ priv fn Lower.prefixed(mut w: Lower, mut r: Reader) fails { Unsupported, Fault }
 priv fn Lower.finish(mut w: Lower, falls: bool) -> ListId {
     if falls && w.frames[0].result is .Some(_) {
         let value = w.pop().id
+        value = w.unspill(value)
         w.stmt(Node { kind: RETURN, a: value.raw }, 0)
     }
     w.take_stmts(0).list
