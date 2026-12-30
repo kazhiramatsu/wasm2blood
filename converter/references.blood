@@ -3,7 +3,7 @@ namespace wasm2blood
 // Types of references, and the types of functions, structures and arrays that they refer to.
 //
 // In a [[Ty]], a reference is a number: twice what it refers to, plus one if it may be null. What it refers to is a type of the module,
-// by its canonical index, or one of the general ones below. `funcref`, `externref` and `exnref` are the same as those numbers for them,
+// by its canonical index, or one of the general ones below. The highest bit is set for a type of functions. `funcref`, `externref` and `exnref` are the same as those numbers for them,
 // and always written with their own names, so that equal types compare as equal.
 
 /// The first of the general ones. No module has as many types of its own.
@@ -22,6 +22,9 @@ const ARRAY: u32 = 0x3fff_000a
 const NO_DATA: u32 = 0x3fff_000b
 const GENERAL_COUNT: u32 = 12
 
+/// Set in the number of a reference to functions with a type of the module.
+const TO_FUNCTION: u32 = 0x8000_0000
+
 /// No type above this one.
 const NO_TYPE: u32 = 0xffff_ffff
 
@@ -35,6 +38,12 @@ fn reference(to: u32, nullable: bool) -> Ty {
     .Ref(to * 2 + (if nullable { 1u32 } else { 0 }))
 }
 
+/// The same with a type of the module. Until all of them are read, there is no difference.
+fn Module.reference(m: Module, to: u32, nullable: bool) -> Ty {
+    if to >= GENERAL { return reference(to, nullable) }
+    .Ref(to * 2 + (if nullable { 1u32 } else { 0 }) | (if m.types[to].kind == .Func { TO_FUNCTION } else { 0 }))
+}
+
 /// What a reference refers to, and whether it may be null.
 fn Ty.target(t: Ty) -> (u32, bool) {
     match t {
@@ -42,13 +51,14 @@ fn Ty.target(t: Ty) -> (u32, bool) {
         .ExternRef => (EXTERN, true)
         .ExnRef => (EXN, true)
         .Exn => (EXN, false)
-        .Ref(code) => (code >> 1, code & 1 != 0)
+        .Ref(code) => ((code & ~TO_FUNCTION) >> 1, code & 1 != 0)
         _ => (NO_TYPE, true)
     }
 }
 
 /// The same reference, but never null.
 fn Ty.some(t: Ty) -> Ty {
+    if t is .Ref(code) { return .Ref(code & ~1u32) }
     if t == .Any { return t }
     let (to, _) = t.target()
     reference(to, false)
@@ -99,8 +109,7 @@ fn Module.root(m: Module, to: u32) -> u32 {
 /// Whether the reference is one to a function.
 fn Module.is_function(m: Module, t: Ty) -> bool {
     if t == .FuncRef { return true }
-    let .Ref(code) = t else { return false }
-    m.root(code >> 1) == FUNC
+    t is .Ref(_) && t.place() == 0
 }
 
 /// A value type, whose references name canonical types. Inside a group of types that refer to each other, its own ones are as they
@@ -116,15 +125,17 @@ priv fn Module.limit(m: Module) -> u64 { if m.group_end > 0 { m.group_end } else
 @inline
 priv fn Module.canonical_type(m: Module, ty: Ty) -> Ty {
     let .Ref(code) = ty else { return ty }
-    if (code >> 1).to_u64() < m.canonical.len() { .Ref(m.canonical[code >> 1] * 2 + (code & 1)) } else { ty }
+    if (code >> 1).to_u64() >= m.canonical.len() { return ty }
+    let to = m.canonical[code >> 1]
+    if m.group_end > 0 { .Ref(to * 2 + (code & 1)) } else { m.reference(to, code & 1 != 0) }
 }
 
 /// The place of one value of this type in `values`, for blocks that have no type of their own.
 fn Module.single(m: Module, ty: Ty) -> Span {
-    let .Ref(code) = ty else { return Span { at: ty.index().to_u32(), len: 1 } }
-    let to = code >> 1
+    if !(ty is .Ref(_)) { return Span { at: ty.index().to_u32(), len: 1 } }
+    let (to, nullable) = ty.target()
     let place = if to < GENERAL { to } else { m.types.len().to_u32() + to - GENERAL }
-    Span { at: m.singles + place * 2 + (code & 1), len: 1 }
+    Span { at: m.singles + place * 2 + (if nullable { 1u32 } else { 0 }), len: 1 }
 }
 
 /// Once all types are read.
@@ -132,7 +143,7 @@ fn Module.write_singles(mut m: Module) {
     m.singles = m.values.len().to_u32()
     let named = m.types.len().to_u32()
     m.values.reserve((named + GENERAL_COUNT).to_u64() * 2)
-    for i in 0..(named + GENERAL_COUNT) * 2 { m.values.push(.Ref(if i < named * 2 { i } else { i - named * 2 + GENERAL * 2 })) }
+    for i in 0..(named + GENERAL_COUNT) * 2 { m.values.push(if i < named * 2 { m.reference(i / 2, i % 2 == 1) } else { .Ref(i - named * 2 + GENERAL * 2) }) }
 }
 
 // ---- the type section ----
@@ -200,6 +211,8 @@ fn Module.read_types(mut m: Module, mut r: Reader) fails { Fault, Error } {
         }
     }
     m.group_end = 0
+    for i in 0..m.values.len() { m.values[i] = m.canonical_type(m.values[i]) }
+    for i in 0..m.fields.len() { m.fields[i].ty = m.canonical_type(m.fields[i].ty) }
 }
 
 /// Types that were declared together, and what describes them in `words`.
@@ -347,7 +360,7 @@ fn Validator.reference(mut v: Validator, m: Module, mut r: Reader, op: u8, func:
             let index = r.u32()?
             let t = m.signature(index)?
             let to = m.canonical[index]
-            v.take(m, reference(to, true))?
+            v.take(m, m.reference(to, true))?
             v.by_reference = true
             v.note_indirect(m, to * 2 + 1, op == RETURN_CALL_REF, func)
             v.called(m, t, op == RETURN_CALL_REF)?
@@ -417,14 +430,13 @@ priv fn Lower.kept_top(mut w: Lower) -> Operand {
 /// Whether the reference is null.
 fn Lower.is_null(mut w: Lower, value: Operand) -> Node {
     if value.ty.place() == 5 { return Node { kind: I32_EQZ, a: w.ir.node(Node { kind: TAG_OF, a: value.id.raw }).raw } }
-    Node { kind: if value.ty.place() == 1 { I64_EQZ } else { I32_EQZ }, a: value.id.raw }
+    Node { kind: if value.ty.place() == OF_HOST { I64_EQZ } else { I32_EQZ }, a: value.id.raw }
 }
 
 /// Traps if the reference on top is null.
 fn Lower.some(mut w: Lower) {
     let ty = w.stack[w.stack.len() - 1].ty
-    let (to, may_be_null) = ty.target()
-    if !may_be_null { return }
+    if !ty.has_default() { return }
     let value = w.pop()
-    w.push(Node { kind: SOME, a: value.id.raw, b: ty.place().to_u32() }, reference(to, false), Deps { memory: true, ..value.deps }, value.depth + 1)
+    w.push(Node { kind: SOME, a: value.id.raw, b: ty.place().to_u32() }, ty.some(), Deps { memory: true, ..value.deps }, value.depth + 1)
 }

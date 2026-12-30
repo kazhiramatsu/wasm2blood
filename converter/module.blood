@@ -49,9 +49,14 @@ const MAX_TABLE: u64 = 10_000_000
 @derive(Copy, Eq)
 pub enum Mode { Active, Passive, Declared }
 
-/// `items` are functions plus one, or 0 for null. Active ones belong into `table` from `at` on, or from what `base` gives.
+/// `items` are functions plus one, or 0 for null. Active ones belong into `table` from `at` on, or from what `base` gives. If it is
+/// `computed`, some items are expressions that say more when an instance is made; see [[Later]].
 @derive(Copy)
-pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 0, base: Option<Span> = .None }
+pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 0, base: Option<Span> = .None, computed: bool = false }
+
+/// The expression for an item, by its place in `Module.items`.
+@derive(Copy)
+pub struct Later { item: u32, code: Span }
 
 @derive(Copy)
 pub struct Entry { index: u32, func: u32 }
@@ -127,6 +132,20 @@ pub struct Module {
     elements: Vec<Segment> = []
     /// The items of all of them.
     items: Vec<u32> = []
+    later: Vec<Later> = []
+    /// Whether arrays are made from element segments.
+    takes_items: bool = false
+    /// Whether there are objects, and whether a reference of the host may be one. From here on, see objects.blood.
+    heap: bool = false
+    mixes: bool = false
+    /// By type, and the places of all fields in their objects.
+    layouts: Vec<Layout> = []
+    places: Vec<u32> = []
+    /// How many types of arrays and of structures there are.
+    arrays: u32 = 0
+    structures: u32 = 0
+    /// Those of the numbers in an exception that may be a reference to an object.
+    held_words: Vec<u32> = []
     /// Functions whose references instructions may put into a table, so that indirect calls may come to them. Sorted.
     targets: Vec<u32> = []
     /// Whether the first table stays as it is, so that calls through it can be a `match` over its entries.
@@ -478,8 +497,15 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         for _ in 0..s.items.len {
             if expressions {
                 let item = m.constant(mut r, s.ty)?
-                let .Known(bits) = item else { fail Error { message: "an element that is an import is not supported" } }
-                m.items.push(bits.low.to_u32())
+                match item {
+                    .Known(bits) => m.items.push(bits.low.to_u32())
+                    .Code(code) => {
+                        s.computed = true
+                        m.later.push(Later { item: m.items.len().to_u32(), code })
+                        m.items.push(0)
+                    }
+                    .Import => ()
+                }
                 continue
             }
             let func = r.u32()?
@@ -514,9 +540,9 @@ fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
         m.kept[0] = true
         m.fixed = false
     }
-    // Segments whose place is not known yet.
+    // Segments whose place or elements are not known yet.
     for s in m.elements {
-        if s.mode != .Active || s.base is .None { continue }
+        if s.mode != .Active || s.base is .None && !s.computed { continue }
         m.kept[s.table] = true
         if s.table == 0 { m.fixed = false }
     }
