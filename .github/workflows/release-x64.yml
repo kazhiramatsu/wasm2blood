@@ -1,0 +1,40 @@
+name: Measure the shared-memory release on x64 including SIMD with --x64
+on: [push]
+permissions:
+  contents: read
+jobs:
+  x64:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh measure --out "$RUNNER_TEMP/kpi"
+      - name: Show the result
+        if: always()
+        run: cat "$RUNNER_TEMP/kpi/KPI.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kpi-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/kpi/*.tsv
+            ${{ runner.temp }}/kpi/KPI.md
