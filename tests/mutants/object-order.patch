@@ -7,5 +7,5 @@
 -    w.push(Node { kind: FIELD, a: object.id.raw, b: at, c: width }, ty, Deps { memory: mutable || object.deps.memory, ..object.deps }, object.depth + 1)
 +    w.push(Node { kind: FIELD, a: object.id.raw, b: at, c: width }, ty, Deps { memory: object.deps.memory, ..object.deps }, object.depth + 1)
  }
- 
+
  /// Which segment to copy from, or `DROPPED` if nothing can be left of it, and where that is; see [[NEW]].

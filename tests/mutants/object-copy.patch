@@ -7,5 +7,5 @@
 -  std.slice.copy_within(mut m, to, from, n.to_u32().to_u64() << shift)
 +  for k in 0u64..n.to_u32().to_u64() << shift { m[to + k] = m[from + k] }
  }
- 
+
  /// Copies from a data segment, of which `size` bytes are left from `from` on in `all`.
