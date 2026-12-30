@@ -1,0 +1,27 @@
+name: Check and build Dart
+on: [push]
+permissions:
+  contents: read
+jobs:
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Dart
+            source: Dart/build/flute.complex.dart2wasm.wasm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Compile with the generated stubs
+        run: |
+          free -h; df -h .
+          mkdir -p target/browser
+          curl -fsSL --retry 2 -o target/browser/sample.wasm https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads/${{ matrix.source }}
+          ./harness.sh browser
+      - name: Count the imported variables
+        if: always()
+        run: grep -c 'The value of the global variable at the start' target/browser/sample/imports.blood
