@@ -1,0 +1,58 @@
+name: Check single-half products on x64
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 -Ei 'model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Check individual signed and unsigned halves and their sums
+        run: |
+          ./harness.sh spec --mode x64 combined simd_i32x4_extmul_i16x8 simd_i16x8_extmul_i8x16
+          git restore --source=HEAD~2 -- converter runtime
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter runtime
+          ./harness.sh build-mask after
+          cd target/harness/tests
+          for item in low high; do
+            echo "$item"
+            for variant in before after; do
+              at="loop_${variant}_$item"
+              objdump -d -Mintel --no-show-raw-insn "$at/app/app" | sed '1,4d' >"$at/code.asm"
+              grep -hE 'dot_(low|high)|extend_(low|high)_i8x16|i32x4_dot_i16x8|i8x16_popcnt|i8x16_abs|i8x16_splat\(v' "$at"/*/code_*.blood | cut -c1-218 | head -6 || true
+            done
+            if cmp -s "loop_before_$item/code.asm" "loop_after_$item/code.asm"; then
+              echo "Identical disassembly for $item"
+            else
+              diff -u "loop_before_$item/code.asm" "loop_after_$item/code.asm" | head -12 || true
+            fi
+            diff -u "loop_before_$item/"*/code_0.blood "loop_after_$item/"*/code_0.blood | grep '^[-+][^+-]' | cut -c1-184 | head -9 || true
+          done
+          for name in before_low after_low before_high after_high; do
+            grep -m2 -B5 -A9 'vpmaddwd' "loop_${name}/code.asm" || true
+          done
+      - name: Measure each pair in alternating order and check every output
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-half-${{ matrix.run }}
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_after_low/*/code_*.blood
+            target/harness/tests/loop_after_high/*/code_*.blood
+          retention-days: 3
+

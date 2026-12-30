@@ -87,6 +87,65 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-mask" => {
+            t.build_converter()?
+            for task in ["low", "high"] {
+                let dir = t.scratch("loop_${rest[0]}_$task")?
+                let _ = t.assemble("$dir/half", r#"(module
+  (memory 1)
+  (func (export "work") (param $count i32) (local $p i32) (local $sum v128)
+    (loop $again
+      (local.set $p (i32.and (i32.shl (local.get $count) (i32.const 4)) (i32.const 8176)))
+      (local.set $sum (i32x4.add (local.get $sum)
+        (i32x4.dot_i16x8_s (i16x8.extend_SIDE_i8x16_s (v128.load (local.get $p)))
+                           (i16x8.extend_SIDE_i8x16_s (v128.load offset=8013 (local.get $p))))))
+      (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))
+    (v128.store (i32.const 16384) (local.get $sum))))"#.replace("SIDE", task))?
+                let lib = Library { module: "half", options: ["--x64"] }
+                let body = r#"
+  let i = half.new()
+  half.write_bytes(mut i, 0i32, pattern())
+  let count = if std.sys.Env.arg(0u64).is_some() { 250001i32 } else { 16777217i32 }
+  let start = std.perf.now_ns()
+  half.work(mut i, count)
+  let elapsed = std.perf.now_ns() - start
+  std.sys.Stdio.write_out("${elapsed} ${fnv(half.bytes(i, 16384i32, 16i32))}\n")?
+"#
+                let _ = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+            }
+        }
+        "compare-mask" => {
+            t.build_usage()?
+            for task in ["low", "high"] {
+                let expected = ""
+                let count = false
+                for round in 0u64..11u64 {
+                    for index in 0u64..2u64 {
+                        let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                        let u = t.measure(t.bench("tests/loop_${name}_$task/app/app"))?
+                        let values = u.out.trim().split(" ")
+                        if expected.is_empty() { expected = values[1].clone() }
+                        assert expected == values[1]
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { count = true; "unavailable" }
+                        say("$task $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                    }
+                }
+                if count && std.os.host_arch_raw() is .Some(.X86_64) {
+                    let few = ""
+                    for name in ["before", "after"] {
+                        let app = t.programs("tests/loop_${name}_$task/app/app")
+                        let report = t.programs("$name.callgrind")
+                        let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone(), "short"]))?
+                        let answer = out.trim().split(" ")[1].clone()
+                        if few.is_empty() { few = answer.clone() }
+                        assert few == answer
+                        for row in read_text(report)?.lines() {
+                            if row.starts_with("summary:") { say("count $task $name $row") }
+                        }
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
