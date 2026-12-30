@@ -126,6 +126,7 @@ app.release(mut i, list)
 - `from_host(mut i, value)` makes an `anyref` of a number that stands for something of yours, and `to_host(i, object)` gives you the number back. Numbers whose upper half is `0x8000_0000` are not for you: as an `externref`, the module's own objects have those.
 - An instance has room for 3.25 GiB of objects. If that is not enough, it traps. Nothing is set aside before the module makes its first object, except for addresses.
 - Collecting stops the instance and visits everything that is still in use. It happens at the earliest when as much has been allocated as was in use after the last collection, and 4 MiB more. Objects do not move.
+- What such compilers write for browsers also needs functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself.
 
 SPEED
 
