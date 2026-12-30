@@ -140,7 +140,7 @@ priv fn item(kind: u8) -> Item fails { Failure } {
 }
 
 /// In a generated module without imports, change only the shared bit of
-/// a single 32-bit memory that already declares a maximum.
+/// a single memory that already declares a maximum. Keep its address width.
 fn share_memory(move wasm: Vec<u8>) -> Option<Vec<u8>> fails { Failure } {
     let b = Bytes { bytes: wasm, at: 8 }
     while b.at < b.bytes.len() {
@@ -149,8 +149,10 @@ fn share_memory(move wasm: Vec<u8>) -> Option<Vec<u8>> fails { Failure } {
         let end = b.at + size
         if id == 2 && b.count()? != 0 { return .None }
         if id == 5 {
-            if b.count()? != 1 || b.byte()? != 1 { return .None }
-            b.bytes[b.at - 1] = 3
+            if b.count()? != 1 { return .None }
+            let flags = b.byte()?
+            if flags != 1 && flags != 5 { return .None }
+            b.bytes[b.at - 1] = flags | 2
             return .Some(b.bytes)
         }
         b.at = end

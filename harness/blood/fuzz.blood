@@ -277,7 +277,7 @@ fn Tools.shared_cases(t: Tools, all: Vec<Test>) -> Vec<Test> needs { std.sys.Fs,
         }
         if !steps.is_empty() { tests.push(Test { name: one.name.clone(), dir: dir.clone(), steps, vectors: one.vectors }) }
     }
-    say("$count modules with one shared 32-bit memory")
+    say("$count modules with one shared memory")
     tests
 }
 

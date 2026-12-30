@@ -110,7 +110,10 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.doubles { out.push_str(DOUBLES) }
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
-    if p.shared { out.push_str(SHARING) }
+    if p.shared {
+        out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.memories[0].max}i32\n")
+        write_copies(mut out, SHARING, wide, ["address", "at", "len"])
+    }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
         .Auto => {

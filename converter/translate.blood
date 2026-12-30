@@ -401,8 +401,8 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     m.settle_tables(calls)?
     m.check_wasi(wasm)?
     if options.shared {
-        if m.memories.len() != 1 || m.wide || !m.memories[0].shared {
-            fail Error { message: "--shared needs exactly one memory, declared shared with 32-bit addresses" }
+        if m.memories.len() != 1 || !m.memories[0].shared {
+            fail Error { message: "--shared needs exactly one memory, declared shared" }
         }
     }
     let choice = choose_allocator(m, wasm, calls, options)?
