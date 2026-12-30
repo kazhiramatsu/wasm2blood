@@ -106,6 +106,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
         if v.calls > MAX_DIRECT { part.calls.busy.push(m.imported() + i) }
         if v.compares { part.calls.comparing.push(m.imported() + i) }
         if v.throws { part.calls.throwing.push(m.imported() + i) }
+        if v.allocates { part.calls.allocating.push(m.imported() + i) }
     }
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
@@ -115,6 +116,10 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     if v.by_reference { part.calls.by_reference = true }
     part.calls.inits = v.inits
     part.calls.exceptions = v.exceptions
+    part.calls.objects = v.objects
+    part.calls.takes_items = v.takes_items
+    part.calls.mixes = v.mixes
+    part.calls.tests.append_copy(v.tests)
     part.calls.shields.append_copy(v.shields)
     part.calls.tails.append_copy(v.tails)
     part.calls.written.append_copy(v.written)
@@ -139,6 +144,11 @@ priv struct Choice { allocator: Allocator, family: Family, note: str }
 
 priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> Choice fails { Error } {
     if options.allocator == .Original { return Choice { allocator: .Original, family: Family {}, note: "requested" } }
+    if m.heap {
+        // Their memories are not where the arena would be.
+        if options.allocator == .Fast || options.family is .Some(_) { fail Error { message: "malloc cannot be replaced in a module with garbage collection" } }
+        return Choice { allocator: .Original, family: Family {}, note: "the module has garbage collection" }
+    }
     try {
         let family = find_malloc(m, wasm, g, options.family)?
         Choice { allocator: options.allocator, family, note: "" }
@@ -175,6 +185,9 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     }
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     // The same order and no repetitions, however many threads there were.
+    let tests = g.tests.clone()
+    tests.sort_unstable()
+    tests.dedup()
     let shuffles = g.shuffles.clone()
     shuffles.sort_unstable()
     shuffles.dedup()
@@ -183,7 +196,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, x64: options.x64
-        vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
+        vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports, groups
     }
 }
@@ -247,10 +260,11 @@ priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, all
 priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> Outcome needs { std.sys.Fs } {
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
-    let lower = Lower { strict: p.strict, throws: p.asks.throws.clone() }
+    let shift = if p.module.heap { 1u32 } else { 0 }
+    let lower = Lower { strict: p.strict, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
     let emit = Emit {
         out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone(), throws: p.asks.throws.clone()
-        exception_words: p.module.exception_words
+        exception_words: p.module.exception_words, collects: p.asks.collects.clone(), shift
     }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]
@@ -308,6 +322,7 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
                 emit.outlined = true
                 emit.through_f = false
                 emit.asks = p.asks.func(func)
+                if emit.asks.collects { lower.find_roots(p.module, body) }
                 write_body(mut lower, mut emit, p, func, body)
                 emit.hub = .None
             }
@@ -322,6 +337,7 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
             emit.inlined = p.inlined[func] && (group is .None || group is .Some(g) && g.nested.is_empty())
             emit.through_f = p.through_f[func]
             emit.asks = p.asks.func(func)
+            if emit.asks.collects { lower.find_roots(p.module, body) }
             write_body(mut lower, mut emit, p, func, body)
         } catch {
             Unsupported { why } => {
@@ -371,6 +387,7 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     }
     invalid(m, wasm, found)?
     if m.bodies.is_empty() { calls.no_tables(m.tables.len()) }
+    m.settle_objects(calls)
     m.settle_tables(calls)?
     m.check_wasi(wasm)?
     let choice = choose_allocator(m, wasm, calls, options)?

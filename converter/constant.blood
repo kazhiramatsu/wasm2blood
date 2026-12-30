@@ -59,7 +59,7 @@ fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault
                 m.referenced.push(func)
                 m.targets.push(func)
                 m.declare(func)
-                Term { ty: reference(m.funcs[func], false), bits: Bits { low: func.to_u64() + 1 }, known: true }
+                Term { ty: m.reference(m.funcs[func], false), bits: Bits { low: func.to_u64() + 1 }, known: true }
             }
             0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => {
                 if below.is_empty() { fail Fault.StackEmpty }
@@ -73,7 +73,11 @@ fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault
                 let value = match op { 0x6a | 0x7c => x.wrapping_add(y), 0x6b | 0x7d => x.wrapping_sub(y), _ => x.wrapping_mul(y) }
                 Term { ty, bits: Bits { low: if ty == .I32 { value & 0xffff_ffff } else { value } }, known: a.known && b.known }
             }
-            0xfb => fail Error { message: "unsupported constant expression" }
+            0xfb => {
+                if top is .Some(t) { below.push(t) }
+                top = .None
+                m.constant_object(mut r, mut below)?
+            }
             _ => fail Fault.Constant
         }
         if top is .Some(t) { below.push(t) }
@@ -84,8 +88,56 @@ fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault
     if result.known { .Known(result.bits) } else { .Code(Span { at: start.to_u32(), len: (r.at - start).to_u32() }) }
 }
 
+/// One about objects, whose operands are all in `stack`. Only an `i31` can be known already.
+priv fn Module.constant_object(mut m: Module, mut r: Reader, mut stack: Vec<Term>) -> Term fails { Fault, Error } {
+    let op = r.u32()?
+    let made: Term = Term { ty: .I32, bits: Bits { low: 0 }, known: false }
+    if op == 28 {
+        let number = m.constant_operand(mut stack, .I32)?
+        return Term { ty: reference(I31, false), bits: Bits { low: number.bits.low << 1 & 0xffff_ffff | 1 }, known: number.known }
+    }
+    m.heap = true
+    match op {
+        0 | 1 => {
+            let ty = m.object_type(mut r, .Struct)?
+            let t = m.types[ty]
+            for i in 0..t.params {
+                let f = m.fields[t.at + t.params - 1 - i]
+                if f.ty.is_exception() { fail Error { message: "a constant expression makes an object with an exception" } }
+                if op == 0 { let _ = m.constant_operand(mut stack, f.ty)? } else if !f.ty.has_default() { fail Fault.Mismatch }
+            }
+            made.ty = m.reference(ty, false)
+        }
+        6 | 7 | 8 => {
+            let ty = m.object_type(mut r, .Array)?
+            let f = m.element_of(ty)
+            if f.ty.is_exception() { fail Error { message: "a constant expression makes an object with an exception" } }
+            if op == 7 && !f.ty.has_default() { fail Fault.Mismatch }
+            if op == 8 { for _ in 0..r.u32()? { let _ = m.constant_operand(mut stack, f.ty)? } } else { let _ = m.constant_operand(mut stack, .I32)? }
+            if op == 6 { let _ = m.constant_operand(mut stack, f.ty)? }
+            made.ty = m.reference(ty, false)
+        }
+        26 | 27 => {
+            m.mixes = true
+            let from = m.constant_operand(mut stack, reference(if op == 26 { EXTERN } else { ANY }, true))?
+            made.ty = reference(if op == 26 { ANY } else { EXTERN }, from.ty.has_default())
+        }
+        _ => fail Fault.Constant
+    }
+    made
+}
+
+priv fn Module.constant_operand(m: Module, mut stack: Vec<Term>, want: Ty) -> Term fails { Fault } {
+    if stack.is_empty() { fail Fault.StackEmpty }
+    let last = stack.len() - 1
+    let found = stack[last]
+    stack.truncate(last)
+    if !m.fits(found.ty, want) { fail Fault.Mismatch }
+    found
+}
+
 fn literal(ty: Ty, bits: Bits) -> str {
-    if ty.is_reference() { return match ty.place() { 1 => "${bits.low}u64.to_i64()", 5 => "NO_EXCEPTION", _ => "${bits.low}u32.to_i32()" } }
+    if ty.is_reference() { return match ty.place() { OF_HOST => "${bits.low}u64.to_i64()", 5 => "NO_EXCEPTION", _ => "${bits.low}u32.to_i32()" } }
     match ty {
         .I64 => "${bits.low}u64.to_i64()"
         .F32 => "std.f32.from_bits(${bits.low}u32)"
@@ -95,17 +147,27 @@ fn literal(ty: Ty, bits: Bits) -> str {
     }
 }
 
-/// The value of a global variable in `new`, where those that depend on imports have variables of their own.
+/// The value of a global variable in `new`. Those that depend on imports have variables of their own. If there are objects, that is only
+/// for the first values of `G`, as all other expressions come after it.
 fn Module.global_text(m: Module, index: u32) -> str {
     let global = m.globals[index]
+    let name = if m.heap { "g.g$index" } else { "g$index" }
     match global.init {
         .Known(bits) => literal(global.ty, bits)
-        _ => if global.ty == .V128 { "g$index.clone()" } else { "g$index" }
+        _ => if global.ty == .V128 { "$name.clone()" } else { name }
     }
 }
 
-/// The expression in Blood. It is valid, as [[Module.constant]] has read it.
-fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
+/// What it has in the first `G`.
+fn Module.first_text(m: Module, index: u32) -> str {
+    let global = m.globals[index]
+    if !m.heap || global.init is .Known(_) { return m.global_text(index) }
+    if global.init == .Import { "g$index" } else { global.ty.zero() }
+}
+
+/// The expression in Blood. It is valid, as [[Module.constant]] has read it. For each object that is made, there are statements first, which
+/// go to `out`, and a variable that has the number `made`.
+fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes, mut made: u32) -> str {
     let r = Reader.over(wasm, code)
     let stack: Vec<str> = []
     try {
@@ -115,7 +177,16 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
                 0x0b => { break }
                 0x41 => stack.push(literal(.I32, Bits { low: r.signed(32)?.to_u32().to_u64() }))
                 0x42 => stack.push(literal(.I64, Bits { low: r.signed(64)?.to_u64() }))
+                0x43 => stack.push(literal(.F32, Bits { low: r.fixed32()?.to_u64() }))
+                0x44 => stack.push(literal(.F64, Bits { low: r.fixed64()? }))
                 0x23 => stack.push(m.global_text(r.u32()?))
+                0xd0 => stack.push(literal(m.heap_type(mut r)?, Bits { low: 0 }))
+                0xd2 => stack.push(literal(.FuncRef, Bits { low: r.u32()?.to_u64() + 1 }))
+                0xfb => m.object_text(mut r, mut stack, mut out, mut made)?
+                0xfd => {
+                    let _ = r.u32()?
+                    stack.push(literal(.V128, r.bits()?))
+                }
                 _ => {
                     let b = stack[stack.len() - 1].clone()
                     let a = stack[stack.len() - 2].clone()
@@ -131,9 +202,58 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span) -> str {
     stack[0].clone()
 }
 
+/// The same for an instruction about objects.
+priv fn Module.object_text(m: Module, mut r: Reader, mut stack: Vec<str>, mut out: std.bytes.Bytes, mut made: u32) fails { Fault } {
+    let op = r.u32()?
+    let name = "c$made"
+    if op >= 26 {
+        let value = take_text(mut stack)
+        if op == 28 {
+            stack.push("($value << 1i32 | 1i32)")
+            return
+        }
+        made += 1
+        out.push_str(if op == 26 { "  let $name: i32 = to_any(mut mem, mut g, 0i32, $value)\n" } else { "  let $name: i64 = to_extern(mem, $value)\n" })
+        stack.push(name)
+        return
+    }
+    let ty = m.canonical[r.u32()?]
+    let (t, number) = (m.types[ty], m.layouts[ty].number)
+    made += 1
+    let start = "  let $name: i32 = "
+    if op <= 1 {
+        let values: Vec<str> = []
+        for i in 0..t.params { values.push(if op == 1 { literal(m.fields[t.at + i].ty, Bits { low: 0 }) } else { stack[stack.len() - (t.params - i).to_u64()].clone() }) }
+        if op == 0 { stack.truncate(stack.len() - t.params.to_u64()) }
+        out.push_str("${start}make(mut mem, mut g, 0i32, ${number}i32, ${m.layouts[ty].size}i32)\n")
+        for i in 0..t.params { out.push_str("  ${SET_FIELDS[m.fields[t.at + i].width(false)]}mut mem, $name, ${m.places[t.at + i]}u64, ${values[i]})\n") }
+    } else {
+        let width = m.fields[t.at].width(false)
+        let count = if op == 8 { r.u32()? } else { 0u32 }
+        let length = if op == 8 { "${count}i32" } else { take_text(mut stack) }
+        out.push_str("${start}make_array(mut mem, mut g, 0i32, ${number}i32, $length, ${SHIFTS[width]}u64)\n")
+        if op == 7 { out.push_str("  clear(mut mem, g, $name, $length, ${SHIFTS[width]}u64)\n") }
+        if op == 6 {
+            let value = take_text(mut stack)
+            let n = "field32(mem, $name, 4u64)"
+            out.push_str(if width == 4 { "  array_fill128(mut mem, $name, 0i32, $value, $n)\n" } else { "  array_fill(mut mem, $name, 0i32, ${spread_text(value, width)}, $n, ${SHIFTS[width]}u64)\n" })
+        }
+        for i in 0..count { out.push_str("  ${SET_FIELDS[width]}mut mem, $name, ${FIRST_ELEMENT + (i << SHIFTS[width])}u64, ${stack[stack.len() - (count - i).to_u64()]})\n") }
+        stack.truncate(stack.len() - count.to_u64())
+    }
+    stack.push(name)
+}
+
+priv fn take_text(mut stack: Vec<str>) -> str {
+    let last = stack.len() - 1
+    let text = stack[last].clone()
+    stack.truncate(last)
+    text
+}
+
 /// The expression as an index of 32 bits; see [[Lower.narrow]].
-fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool) -> str {
-    let text = m.code_text(wasm, code)
+fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool, mut out: std.bytes.Bytes, mut made: u32) -> str {
+    let text = m.code_text(wasm, code, mut out, mut made)
     if wide { "std.num.min($text.to_u64(), 4294967295u64).to_u32().to_i32()" } else { text }
 }
 
@@ -151,6 +271,7 @@ fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 /// The start of `new`: everything that the values in `G` depend on.
 fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
     if m.hosts.is_empty() { return }
+    let made: u32 = 0
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
         if !memory.host { continue }
@@ -169,8 +290,12 @@ fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>
     for h in 0..m.hosts.len() {
         if m.hosts[h].item is .Global(index) { out.push_str("  let g$index: ${m.globals[index].ty.name()} = ${names[m.imports.len() + h]}()\n") }
     }
+    if m.heap { return }
     for i in 0..m.globals.len() {
-        if m.globals[i].init is .Code(code) { out.push_str("  let g$i: ${m.globals[i].ty.name()} = ${m.code_text(wasm, code)}\n") }
+        if m.globals[i].init is .Code(code) {
+            let text = m.code_text(wasm, code, mut out, mut made)
+            out.push_str("  let g$i: ${m.globals[i].ty.name()} = $text\n")
+        }
     }
 }
 

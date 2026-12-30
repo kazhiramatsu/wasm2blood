@@ -36,6 +36,14 @@ pub struct Calls {
     tails: Vec<Tail> = []
     /// Whether any function may hold an exception.
     exceptions: bool = false
+    /// Functions that make objects, whether any works with them, whether any makes them from element segments, and whether any turns references of the host into them or
+    /// back.
+    allocating: Vec<u32> = []
+    objects: bool = false
+    takes_items: bool = false
+    mixes: bool = false
+    /// Types of functions that references are compared with, with repetitions.
+    tests: Vec<u32> = []
 }
 
 /// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
@@ -87,6 +95,11 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     if more.by_reference { c.by_reference = true }
     if more.inits { c.inits = true }
     if more.exceptions { c.exceptions = true }
+    if more.objects { c.objects = true }
+    if more.takes_items { c.takes_items = true }
+    if more.mixes { c.mixes = true }
+    c.allocating.append_copy(more.allocating)
+    c.tests.append_copy(more.tests)
     c.throwing.append_copy(more.throwing)
     c.shields.append_copy(more.shields)
     c.tails.append_copy(more.tails)
