@@ -1,0 +1,30 @@
+name: Build the Kotlin Compose module with grouped global fields
+on: [push]
+permissions:
+  contents: read
+jobs:
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Restructured
+            flags: "--restructure"
+            source: Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Diagnose the compiler within 13 GiB of virtual memory
+        run: |
+          free -h
+          mkdir -p target/browser
+          curl -fsSL --retry 2 -o target/browser/sample.wasm https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads/${{ matrix.source }}
+          ./harness.sh converter
+          ulimit -v 13631488
+          ./harness.sh browser ${{ matrix.flags }}
+      - name: Count the imported variables
+        if: always()
+        run: grep -c 'The value of the global variable at the start' target/browser/sample/imports.blood
