@@ -90,7 +90,7 @@ priv fn uses_objects(module: str) -> bool { module == "objects" || module == "bo
 
 /// Keep the Java program and the collector out of the executable measured against
 /// wasm2go. Even unused code in that executable contributes to its peak memory.
-priv fn Tools.build_blood(t: Tools, objects: bool) needs { Machine } fails { Failure } {
+fn Tools.build_blood(t: Tools, objects: bool) needs { Machine } fails { Failure } {
     let dir = t.programs(if objects { "blood-gc" } else { "blood" })
     make_dir("$dir/app")?
     let (members, deps) = ("", "")
