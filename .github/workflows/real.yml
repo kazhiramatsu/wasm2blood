@@ -1,0 +1,78 @@
+name: Real
+
+# Temporary: modules that compilers for Java, Dart and Kotlin have made.
+on:
+  push:
+    branches: ['try/real*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [box2d, flute, compose]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      SOURCE: https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh converter
+      - name: Translate
+        run: |
+          mkdir -p real/app; cd real
+          case ${{ matrix.module }} in
+            box2d) path=j2cl-box2d-wasm/build/Box2dBenchmark_j2wasm_binary.wasm ;;
+            flute) path=Dart/build/flute.complex.dart2wasm.wasm ;;
+            compose) path=Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm ;;
+          esac
+          curl -sSfL -o module.wasm $SOURCE/$path
+          /usr/bin/time -v ../target/converter/wasm2blood module.wasm --name module -o module </dev/null 2>&1 | grep "functions\|imports\|Elapsed\|Maximum"
+          printf 'Workspace {\n    members: ["module", "app"]\n}\n' > workspace.blood
+          printf 'Package {\n    name: "app"\n    version: "0.1.0"\n    entry: "app.main"\n    deps: [Dep { name: "module", source: .Path { path: "../module" }, caps: [] }]\n}\n' > app/package.blood
+          if [ ${{ matrix.module }} = box2d ]; then
+            # Only the sine is ever called. The strings are not looked at.
+            perl -0pi -e 's/(priv fn import_string_const_\d+\(\) -> i64 \{\n)  assert false\n  0i64/$1  1i64/g; s/(fn import_imports_Math_sin.*?\{\n)  assert false\n  0\.0f64/$1  sine(p0)/s' module/imports.blood
+            cat >> module/imports.blood <<'B'
+
+          /// The sine for 0 to 2 pi, from its series.
+          priv fn sine(x: f64) -> f64 {
+            let y: f64 = if x > 3.141592653589793f64 { x - 6.283185307179586f64 } else { x }
+            let (term, sum, n): (f64, f64, f64) = (y, y, 1.0f64)
+            while n < 30.0f64 {
+              term = -term * y * y / ((n + 1.0f64) * (n + 2.0f64))
+              sum = sum + term
+              n = n + 2.0f64
+            }
+            sum
+          }
+          B
+            cat > app/main.blood <<'B'
+          namespace app
+          pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+            let i: module.Instance = module.new()
+            for _ in 0u64..5u64 {
+              let t: u64 = std.perf.now_ns()
+              module.runFixedCount(mut i, 5i32) catch { _ => { assert false } }
+              std.sys.Stdio.write_out("${(std.perf.now_ns() - t) / 1000u64} us for 5 rounds\n")?
+            }
+          }
+          B
+          else
+            printf 'namespace app\npub fn main() {\n  let _i: module.Instance = module.new()\n}\n' > app/main.blood
+          fi
+      - name: Check
+        run: cd real/module && /usr/bin/time -v ../../.tools/bin/blood check . 2>&1 | grep -v advice | grep "rror\|ok:\|-->\|Elapsed\|Maximum" | head -40
+      - name: Build
+        run: cd real/app && /usr/bin/time -v ../../.tools/bin/blood build app.main --release -o app 2>&1 | grep "rror\|ok:\|-->\|refused\|Elapsed\|Maximum" | head -40; ls -l app
+      - name: Run
+        if: matrix.module == 'box2d'
+        run: cd real/app && /usr/bin/time -v ./app 2>&1 | grep "us for\|rror\|assert\|Elapsed\|Maximum\|panic\|at "
