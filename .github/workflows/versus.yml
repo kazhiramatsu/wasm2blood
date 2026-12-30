@@ -1,0 +1,31 @@
+name: Compare
+
+# The same functions on WAVM. For branches whose name begins with "ab/". Not for main.
+on:
+  push:
+    branches: ['ab/**']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  WAVM_COMMIT: 4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09 # nightly/2026-04-05
+
+jobs:
+  compare:
+    name: Compare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-${{ env.WAVM_COMMIT }}-llvm21-${{ runner.os }}-${{ runner.arch }}
+          fail-on-cache-miss: true
+      - run: bash versus.sh
