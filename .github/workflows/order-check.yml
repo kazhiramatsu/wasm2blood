@@ -1,0 +1,32 @@
+name: Exercise the remaining fourteen known bugs with deterministic examples
+on: [push]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Order of reads and writes
+        run: ./harness.sh spec ordering
+      - name: One mistake at a time
+        run: |
+          missed=0
+          for bug in byte-table-less copy-direction copy-late-end copy16-overlap data-place float-min order-copy order-store several-else several-loop several-order sign-number table-move table-order; do
+            patch="tests/mutants/$bug.patch"
+            git apply "$patch"
+            ./harness.sh spec ordering >trial.log 2>&1 || true
+            git apply -R "$patch"
+            name=$(basename "$patch" .patch)
+            wrong=$(grep '^FAILED .* gave ' trial.log | grep -v ' gave crash:' | head -1 || true)
+            if [ -z "$wrong" ]; then
+              echo "MISSED $name"
+              tail -n 5 trial.log
+              missed=1
+            else
+              echo "Detected $name: $wrong"
+            fi
+          done
+          exit "$missed"
