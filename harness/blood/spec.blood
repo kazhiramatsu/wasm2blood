@@ -45,7 +45,7 @@ enum Expect {
 }
 
 /// `code` is a call, and `results` the types of what it gives. Where it `throws`, an exception may come out of it.
-struct Call { line: u64, code: str, results: Vec<u8>, expect: Expect, throws: bool = false }
+struct Call { line: u64, code: str, results: Vec<u8>, expect: Expect, throws: bool = false, setup: str = "" }
 
 /// One module with the commands that use it. Nothing is shared between modules, so each gets its own process.
 struct Unit {
@@ -242,7 +242,7 @@ struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome> }
 
 /// How a constant is written in Blood, after a comma. LLVM must not see its value: it would work out the answer itself, and the
 /// instructions that programs run would never be tested.
-priv fn argument(c: Constant) -> Option<str> {
+priv fn argument(c: Constant, mut hosts: Vec<u64>) -> Option<str> {
     let Bits { low, high } = c.pattern()?.want
     match c.kind {
         "i32" => .Some(", std.u32.black_box(${low}u32).to_i32()")
@@ -253,7 +253,11 @@ priv fn argument(c: Constant) -> Option<str> {
         // The only one that a script can give.
         "funcref" | "nullfuncref" | "nullref" => if low == 0 { .Some(", 0i32") } else { .None }
         // One that is not null is a thing of the host. It has the same number as an `externref`.
-        "anyref" => if low == 0 { .Some(", 0i32") } else { .Some(", $FROM_HOST${Constant { kind: "externref", ..c.clone() }.pattern()?.want.low}") }
+        "anyref" => {
+            if low == 0 { return .Some(", 0i32") }
+            hosts.push(Constant { kind: "externref", ..c.clone() }.pattern()?.want.low)
+            .Some(", host${hosts.len()}")
+        }
         // As the module has them.
         "i31ref" => .Some(", ${(std.num.parse_u64(c.value?.as_str()?) catch { _ => return .None }) << 1 & 0xffff_ffff | 1}u32.to_i32()")
         "exnref" => if low == 0 { .Some(", PACKAGE.NO_EXCEPTION") } else { .None }
@@ -261,8 +265,19 @@ priv fn argument(c: Constant) -> Option<str> {
     }
 }
 
-/// The variable for such a thing, up to its number.
-const FROM_HOST: str = "from_host"
+/// Making the next reference can collect the previous ones. Keep them until all arguments
+/// are ready. The called function takes over as soon as we release them.
+priv fn host_arguments(hosts: Vec<u64>) -> str {
+    if hosts.is_empty() { return "" }
+    let setup = ""
+    for n in 0..hosts.len() {
+        let name = "host${n + 1}"
+        setup.push("let $name: i32 = PACKAGE.from_host(mut i, ${hosts[n]}i64); ")
+        if n + 1 < hosts.len() { setup.push("PACKAGE.hold(mut i, $name); ") }
+    }
+    for n in 1..hosts.len() { setup.push("PACKAGE.release(mut i, host$n); ") }
+    setup
+}
 
 const KINDS: [(str, u8); 17] = [
     ("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF), ("exnref", EXNREF)
@@ -437,8 +452,9 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             }
             .Some(.Function { name, results, throws }) => {
                 let arguments: Option<str> = .Some("")
+                let hosts: Vec<u64> = []
                 for c in action.args {
-                    arguments = match (arguments, argument(c)) { (.Some(a), .Some(b)) => .Some("$a$b"), _ => .None }
+                    arguments = match (arguments, argument(c, mut hosts)) { (.Some(a), .Some(b)) => .Some("$a$b"), _ => .None }
                 }
                 let expect: Option<Expect> = if kind == "action" { .Some(.Anything) }
                     else if kind == "assert_return" { wanted(results, step.expected) }
@@ -450,8 +466,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 match (arguments, expect) {
                     (.Some(a), .Some(expect)) => {
                         let code = "PACKAGE.$name(mut i$a)"
-                        if cut(a, FROM_HOST) is .Some((_, number)) { code = "{ let $FROM_HOST$number: i32 = PACKAGE.from_host(mut i, ${number}i64); $code }" }
-                        s.units[unit].calls.push(Call { line: step.line, code, results, expect, throws })
+                        s.units[unit].calls.push(Call { line: step.line, code, results, expect, throws, setup: host_arguments(hosts) })
                     }
                     _ => o.skip("reference types")
                 }
@@ -487,7 +502,7 @@ priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fai
                 calls.push("    run_${n}_$at(mut i, skip)?\n")
                 code.push("priv fn run_${n}_$at(mut i: $package.Instance, skip: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {\n")
             }
-            code.push("  if wanted(skip, ${at}u64) { ${call.statement(at + 1, package)} }\n")
+            code.push("  if wanted(skip, ${at}u64) { ${call.setup.replace("PACKAGE", package)}${call.statement(at + 1, package)} }\n")
             if at % CHUNK == CHUNK - 1 || at == unit.calls.len() - 1 { code.push("}\n") }
         }
         calls.push("  }\n")
