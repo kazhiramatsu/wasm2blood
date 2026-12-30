@@ -1,0 +1,35 @@
+name: Random
+
+# Temporary: random modules, which are kept if something is wrong.
+on:
+  push:
+    branches: ['try/rand*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  random:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [221, 222, 223, 224]
+    name: random (${{ matrix.seed }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec branches
+      - run: ./harness.sh fuzz --seed ${{ matrix.seed }}
+      - uses: actions/upload-artifact@v6
+        if: ${{ failure() }}
+        with:
+          name: modules-${{ matrix.seed }}
+          path: |
+            target/harness/fuzz
+            target/harness/spec/*/g*/m222
