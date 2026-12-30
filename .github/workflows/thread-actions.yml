@@ -1,0 +1,23 @@
+name: Run the twelve official multi-thread scripts with separately translated packages
+on: [push]
+permissions:
+  contents: read
+jobs:
+  scripts:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh thread-scripts
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: worker-code-${{ runner.os }}
+          path: |
+            target/harness/tests/threads_*/app/main.blood
+            target/harness/tests/threads_*/actions.json
