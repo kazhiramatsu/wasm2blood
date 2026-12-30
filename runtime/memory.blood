@@ -1,7 +1,7 @@
 // Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
 // once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and
 // the masks fold away as offsets are constants. LEN is 0x101000000, which takes two instructions to load on ARM.
-priv const LEN: u64 = 4311744512u64
+priv const LEN: u64 = 8589934592u64
 
 /// Copies the address and length out of a parameter, which would otherwise be read and checked again at each use.
 @inline(always)
