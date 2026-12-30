@@ -948,7 +948,8 @@ fn unary(op: u8) -> (&'static str, &'static str) {
         0x7a => ("", ".to_u64().trailing_zeros().to_i64()"),
         0x7b => ("", ".to_u64().popcount().to_i64()"),
         0x8b => ("std.f32.abs(", ")"),
-        0x8c | 0x9a => ("(-", ")"),
+        // A sign right in front of a number would belong to it: `-1i64.to_f64()` is `(-1i64).to_f64()`.
+        0x8c | 0x9a => ("(-(", "))"),
         0x8d => ("std.f32.ceil(", ")"),
         0x8e => ("std.f32.floor(", ")"),
         0x8f => ("std.f32.trunc(", ")"),

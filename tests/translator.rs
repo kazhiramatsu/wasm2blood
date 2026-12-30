@@ -180,3 +180,9 @@ fn given_functions_are_checked() {
     }
     assert!(Family::parse("malloc").is_none() && Family::parse("alloc=1").is_none());
 }
+
+#[test]
+fn a_sign_does_not_become_part_of_a_number() {
+    let code = code(r#"(module (func (export "f") (result f64) (f64.neg (f64.convert_i64_u (i64.const 5)))))"#);
+    assert!(code.contains("(-(5i64.to_u64().to_f64()))"), "{code}");
+}

@@ -458,15 +458,15 @@ const STORES: [str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w
 priv struct Around { before: u8, after: u8 }
 
 /// Texts that [[around]] refers to.
-const PIECES: [str; 49] = [
-    "", ")", "(-", "std.f32.abs(", "std.f32.ceil(", "std.f32.floor(", "std.f32.trunc(", "std.f32.round_ties_even(", "std.f32.sqrt(", "std.f64.abs(",
+const PIECES: [str; 50] = [
+    "", ")", "(-(", "std.f32.abs(", "std.f32.ceil(", "std.f32.floor(", "std.f32.trunc(", "std.f32.round_ties_even(", "std.f32.sqrt(", "std.f64.abs(",
     "std.f64.ceil(", "std.f64.floor(", "std.f64.trunc(", "std.f64.round_ties_even(", "std.f64.sqrt(", "i32_trunc_f32_s(", "i32_trunc_f32_u(",
     "i32_trunc_f64_s(", "i32_trunc_f64_u(", "i64_trunc_f32_s(", "i64_trunc_f32_u(", "i64_trunc_f64_s(", "i64_trunc_f64_u(", "std.f32.from_bits(",
     "std.f64.from_bits(", ".to_u32().leading_zeros().to_i32()", ".to_u32().trailing_zeros().to_i32()", ".to_u32().popcount().to_i32()",
     ".to_u64().leading_zeros().to_i64()", ".to_u64().trailing_zeros().to_i64()", ".to_u64().popcount().to_i64()", ".to_i32()", ".to_i64()",
     ".to_u32().to_i64()", ".to_f32()", ".to_u32().to_f32()", ".to_u64().to_f32()", ".to_f64()", ".to_u32().to_f64()", ".to_u64().to_f64()",
     ".to_bits().to_i32()", ".to_bits().to_i64()", ".to_u32())", ".to_u64())", ".to_i8().to_i32()", ".to_i16().to_i32()", ".to_i8().to_i64()",
-    ".to_i16().to_i64()", ".to_i32().to_i64()",
+    ".to_i16().to_i64()", ".to_i32().to_i64()", "))",
 ]
 
 priv fn around(op: u32) -> Around {
@@ -478,7 +478,8 @@ priv fn around(op: u32) -> Around {
         0x7a => (0, 29)
         0x7b => (0, 30)
         0x8b => (3, 1)
-        0x8c | 0x9a => (2, 1)
+        // A sign right in front of a number would belong to it: `-1i64.to_f64()` is `(-1i64).to_f64()`.
+        0x8c | 0x9a => (2, 49)
         0x8d => (4, 1)
         0x8e => (5, 1)
         0x8f => (6, 1)

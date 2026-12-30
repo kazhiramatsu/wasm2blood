@@ -688,6 +688,15 @@ impl Body<'_> {
     }
 
     fn unary(&mut self, ty: u8, depth: usize) {
+        if matches!(ty, F32 | F64) && self.random.below(6) == 0 {
+            // A sign in front of a number, which must not become part of it.
+            let (from, convert) =
+                pick(self.random, if ty == F32 { &[(0x41, 0xb2), (0x41, 0xb3), (0x42, 0xb5)] } else { &[(0x41, 0xb7), (0x41, 0xb8), (0x42, 0xba)] });
+            self.out.push(from);
+            signed(&mut self.out, self.random.below(1000) as i64);
+            self.out.extend([convert, if ty == F32 { 0x8c } else { 0x9a }]);
+            return;
+        }
         let op = match ty {
             I32 => pick(self.random, &[0x67, 0x68, 0x69, 0xc0, 0xc1, 0x45, 0x50]),
             I64 => pick(self.random, &[0x79, 0x7a, 0x7b, 0xc2, 0xc3, 0xc4]),
