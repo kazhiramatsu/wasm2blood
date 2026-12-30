@@ -589,6 +589,10 @@ test "a linked memory64 client can create a larger memory than the package provi
         let large = t.assemble("$dir/large", r#"(module
             (memory (import "small" "ram") i64 0 65537 shared)
             (func (export "expand") (result i64) (memory.grow (i64.const 65537)))
+            (func (export "relay") (result i64)
+                (i64.store offset=4294967304 (i64.const 0)
+                    (i64.add (i64.load offset=4294967296 (i64.const 0)) (i64.const 1)))
+                (i64.load offset=4294967304 (i64.const 0)))
             (func (export "probe") (result i32)
                 (memory.atomic.wait64 offset=4294967296 (i64.const 0) (i64.const 42) (i64.const 0)))
             (func (export "pulse") (result i32)
@@ -611,6 +615,8 @@ pub fn main() {
   large.write_bytes(mut d, 4294967296i64, [42u8])
   assert large.probe(mut c) == 2 && large.pulse(mut d) == 0
   assert full.wait32(0, 4294967296u64, 42, 0) == 2
+  assert large.relay(mut c) == 43
+  assert large.read_bytes(d, 4294967304i64, 1) == [43u8] && large.read_bytes(d, 8, 1) == [0u8]
   large.close_instance(move c)
   large.close_instance(move d)
   full.release()
@@ -620,21 +626,74 @@ pub fn main() {
     }
 }
 
-test "many shared stores in one function do not exhaust block expansion" {
+test "consecutive scalar accesses preserve order and release before calls, growth and waiting" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_groups")?
+        let wasm = t.assemble("$dir/chain", r#"(module
+            (import "host" "exchange" (func $exchange (result i32)))
+            (memory 1 2 shared)
+            (func (export "advance") (param i32) (result i32)
+                (local $old i32)
+                (i32.store (i32.const 3) (local.get 0))
+                (i32.store offset=4 (i32.const 3) (i32.add (i32.load (i32.const 3)) (i32.const 1)))
+                (local.set $old (call $exchange))
+                (i32.store8 (i32.const 11) (i32.load8_u (i32.const 7)))
+                (drop (memory.grow (i32.const 1)))
+                (i32.store (i32.const 65536) (i32.load8_u (i32.const 11)))
+                (drop (memory.atomic.wait32 (i32.const 65536) (i32.const 41) (i64.const 1)))
+                (i32.store offset=4 (i32.const 65536) (i32.add (i32.load (i32.const 65536)) (i32.const 1)))
+                (local.get $old)))"#)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 4
+        make_dir("$dir/chain")?
+        write_text("$dir/chain/imports.blood", r#"namespace chain
+priv fn import_host_exchange(mut g: G) -> i32 {
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>
+    let old = std.bytes.load_u32_le(ram, 7)
+    ram[7] = 41u8
+    old.to_i32()
+  } }
+}
+"#)?
+        let body = r#"
+  let a = chain.new()
+  assert chain.advance(mut a, std.i32.MAX) == std.i32.MIN
+  assert chain.memory_pages(a) == 2
+  let bytes = chain.read_bytes(a, 65536, 8)
+  assert std.bytes.load_u32_le(bytes, 0) == 41 && std.bytes.load_u32_le(bytes, 4) == 42
+  chain.close_instance(move a)
+"#
+        let lib = Library { module: "chain", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "a long run of stores still shares one lock after too many pairs to expand" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_stores")?
         let wat = "(module (memory 1 1 shared) (func (export \"write_all\") (param i32)\n"
-        for n in 0u64..256u64 { wat.push("(i32.store8 offset=$n (local.get 0) (i32.const $n))\n") }
+        for n in 0u64..256u64 {
+            wat.push("(i32.store8 offset=$n (local.get 0) (i32.const $n))\n")
+            wat.push("(drop (i32.load8_u offset=$n (local.get 0))) (drop (memory.size))\n")
+        }
+        // The converter must still have room for the longer group at the end.
+        for n in [0u64, 2u64, 4u64] {
+            wat.push("(i32.store16 offset=${256 + n} (local.get 0) (i32.const 0x1234))\n")
+        }
         wat.push("))")
-        let _ = t.assemble("$dir/buffer", wat)?
+        let wasm = t.assemble("$dir/buffer", wat)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert code.contains("st8_in(g.shared") && count(code, "st16_held(") == 3
         let body = r#"
   let a = buffer.new()
   let memory = buffer.memory_handle(a)
   let b = buffer.new_in(memory)
-  buffer.write_all(mut a, 65280)
-  let data = buffer.read_bytes(b, 65280, 256)
+  buffer.write_all(mut a, 65274)
+  let data = buffer.read_bytes(b, 65274, 262)
   for n in 0u64..256u64 { assert data[n] == n.to_u8() }
+  for at in [256u64, 258u64, 260u64] { assert std.bytes.load_u16_le(data, at) == 0x1234u16 }
   buffer.close_instance(move a)
   buffer.close_instance(move b)
   memory.release()
@@ -747,10 +806,10 @@ test "only the selected memory and file helpers take names away from exports" {
         let wasm = t.assemble("$dir/names", r#"(module
             (memory 1 2 shared)
             (func (export "shared_memory") (export "new_in") (export "close_instance")
-                  (export "file_store") (export "shared_wasi_fd_read")))"#)?
+                  (export "file_store") (export "shared_wasi_fd_read") (export "st32_held")))"#)?
         let plain = t.translate(wasm, [])?.file("lib.blood")
         let shared = t.translate(wasm, ["--shared"])?.file("lib.blood")
-        for name in ["shared_memory", "new_in", "close_instance"] {
+        for name in ["shared_memory", "new_in", "close_instance", "st32_held"] {
             assert plain.contains("pub fn $name(") && shared.contains("pub fn ${name}_(")
         }
         for name in ["file_store", "shared_wasi_fd_read"] {
