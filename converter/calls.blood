@@ -202,8 +202,8 @@ fn everywhere(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<
     chosen
 }
 
-const ALWAYS: u32 = 200
-const ONCE: u32 = 0
+const ALWAYS: u32 = 120
+const ONCE: u32 = 600
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
