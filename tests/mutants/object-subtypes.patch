@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -48,7 +48,7 @@ fn Module.lay_out(mut m: Module) {
+             if !m.is_object_type(i) || m.types[i].kind != kind { continue }
+             let (t, below) = (m.types[i], m.layouts[i].below)
+             let number = if t.parent == NO_TYPE { free } else { next[t.parent] }
+-            if t.parent == NO_TYPE { free += below + 1 } else { next[t.parent] += below + 1 }
++            if t.parent == NO_TYPE { free += below + 1 } else { next[t.parent] += 1 }
+             next[i] = number + 1
+             m.layouts[i].number = number
+             m.lay_out_fields(i, t)

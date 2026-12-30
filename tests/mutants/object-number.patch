@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -625,7 +625,7 @@ fn Emit.is(mut e: Emit, ir: Arena, n: Node) {
+     match n.c & 12 {
+         IS_I31 => {
+             e.value(ir, x)
+-            e.put(" & 1i32 != 0i32")
++            e.put(" & 1i32 == 0i32")
+         }
+         IS_EQ => {
+             e.put("is_eq(m, ")
