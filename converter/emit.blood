@@ -62,6 +62,7 @@ pub struct Emit {
     state_machines: bool
     /// Do not let Blood inline the next function.
     outlined: bool = false
+    mark: u32 = 0
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the first one that is no import.
@@ -184,7 +185,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.func = func
     e.imported = m.imported()
     write_wrapper(mut e.out, m, func, t, e.asks)
-    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
+    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else if e.mark == 2 { "@inline(always) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {
@@ -641,6 +642,29 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.args(ir, list_id(n.b))
         }
         CALL_INDIRECT => {
+            if e.calls <= MAX_DIRECT {
+                let args = list_id(n.c)
+                let count = ir.count(args)
+                e.put("{ ")
+                for i in 0..count {
+                    e.put("let a")
+                    e.number(i)
+                    e.put(" = ")
+                    e.value(ir, ir.item(args, i))
+                    e.put("; ")
+                }
+                e.put("let at = ")
+                e.value(ir, node_id(n.b))
+                e.put("; xci")
+                e.number(n.a)
+                e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+                for i in 0..count {
+                    e.put(", a")
+                    e.number(i)
+                }
+                e.put(", at) }")
+                return
+            }
             e.put("ci")
             e.number(n.a)
             e.context()
