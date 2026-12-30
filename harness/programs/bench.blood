@@ -148,27 +148,28 @@ priv fn run_simd(name: str, reps: u64) needs { std.sys.Stdio } fails { std.sys.I
   report(best, fnv(simd.bytes(i, p, 262144i32)), simd.memory_pages(i))?
 }
 
-/// The loops in simd_ops.c, each with its time and what it left.
-priv fn run_loop(mut i: simd_ops.Instance, name: str, rounds: i32) {
-  // LOOPS
+// LOOPS in simd_ops.c and relaxed_ops.c, each with its time and what it left.
+priv fn run_loop_NAME(mut i: NAME.Instance, name: str, rounds: i32) {
+  // EACH
 }
 
-priv fn run_loops(reps: u64) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
-  let i: simd_ops.Instance = simd_ops.new()
-  let p: i32 = simd_ops.output(mut i)
+priv fn run_loops_NAME(reps: u64) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+  let i: NAME.Instance = NAME.new()
+  let p: i32 = NAME.output(mut i)
   let all: Vec<str> = std.os.args()
-  for n in 2u64..all.len() {
-    run_loop(mut i, all[n], 0i32)
+  for n in 3u64..all.len() {
+    run_loop_NAME(mut i, all[n], 0i32)
     let best: u64 = 99999999999u64
     for _r in 0u64..reps {
       let t: u64 = std.perf.now_ns()
-      run_loop(mut i, all[n], 1000i32)
+      run_loop_NAME(mut i, all[n], 1000i32)
       let d: u64 = std.perf.now_ns() - t
       if d < best { best = d }
     }
-    std.sys.Stdio.write_out("${all[n]} $best ${fnv(simd_ops.bytes(i, p, 8192i32))}\n")?
+    std.sys.Stdio.write_out("${all[n]} $best ${fnv(NAME.bytes(i, p, 8192i32))}\n")?
   }
 }
+// END
 
 /// Creates instances and keeps them all alive.
 priv fn run_instances(count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -180,6 +181,11 @@ priv fn run_instances(count: u64) needs { std.sys.Stdio } fails { std.sys.IoErro
 
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
   let name: str = std.sys.Env.arg(0u64).unwrap_or("")
+  if name == "loops" {
+    let (module, reps): (str, u64) = (std.sys.Env.arg(1u64).unwrap_or(""), std.num.parse_u64(std.sys.Env.arg(2u64).unwrap_or("1"))?)
+    if module == "simd_ops" { run_loops_simd_ops(reps)? } else { run_loops_relaxed_ops(reps)? }
+    return
+  }
   let reps: u64 = std.num.parse_u64(std.sys.Env.arg(1u64).unwrap_or("1"))?
   // DISPATCH
   if name == "zstd" { run_zstd(reps)? }
@@ -198,5 +204,4 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   if name == "sizes.own" { run_heap_own("sizes")? }
   if name == "instances" { run_instances(reps)? }
   // PROGRAMS
-  if name == "loops" { run_loops(reps)? }
 }

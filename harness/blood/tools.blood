@@ -7,6 +7,9 @@ const WASM2GO: str = "v0.9.1"
 
 /// The WebAssembly specification with its tests, at the tag wg-2.0.
 const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
+/// The same at the tag wg-3.0, for the folders of `RECENT`: what came later and is supported.
+const SPEC3: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
+const RECENT: [str; 1] = ["relaxed-simd"]
 
 /// The runtimes that have a program of their own in `programs/`, next to WAVM.
 const RUNTIMES: [str; 2] = ["wasmer", "wasmtime"]
@@ -45,7 +48,13 @@ fn Tools.module(t: Tools, name: str) -> str needs { std.sys.Fs } {
     if exists(fixture) { fixture } else { t.sample(name) }
 }
 
-fn Tools.official(t: Tools) -> str { t.at(".tools/spec/$SPEC/test/core") }
+/// The folders with the official tests.
+fn Tools.official(t: Tools) -> Vec<str> {
+    let core = t.at(".tools/spec/$SPEC/test/core")
+    let all: Vec<str> = [core.clone(), "$core/simd"]
+    for folder in RECENT { all.push(t.at(".tools/spec/$SPEC3/test/core/$folder")) }
+    all
+}
 
 /// The Blood compiler, with its cache kept out of the user's home directory.
 fn Tools.blood(t: Tools, arguments: Vec<str>) -> Program { program(t.at(".tools/bin/blood"), arguments) }
@@ -112,7 +121,9 @@ fn Tools.wasm_tools(t: Tools, arguments: Vec<str>) -> Program needs { std.sys.Fs
 }
 
 fn Tools.require(t: Tools) needs { std.sys.Fs } fails { Failure } {
-    for path in [t.wasm2go(), t.sample("esbuild"), t.sample("sqlite"), t.official()] {
+    let needed = t.official()
+    for path in [t.wasm2go(), t.sample("esbuild"), t.sample("sqlite")] { needed.push(path.clone()) }
+    for path in needed {
         if !exists(path) { fail Failure { message: "$path is missing. Run `./harness.sh setup` first." } }
     }
 }
@@ -164,13 +175,14 @@ fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
         say("building wasm2go $WASM2GO")
         run(t.go(["install", "github.com/goccy/wasm2go/cmd/wasm2go@$WASM2GO"]))?
     }
-    if !exists(t.official()) {
+    for commit in [SPEC, SPEC3] {
+        let dir = t.at(".tools/spec/$commit")
+        if exists("$dir/test/core") { continue }
         say("fetching the WebAssembly tests")
-        let dir = t.at(".tools/spec/$SPEC")
         make_dir(dir)?
         run(program("git", ["init", "-q"]).in_dir(dir))?
         // Git checks that the content belongs to this commit.
-        run(program("git", ["fetch", "-q", "--depth", "1", "https://github.com/WebAssembly/spec.git", SPEC]).in_dir(dir))?
+        run(program("git", ["fetch", "-q", "--depth", "1", "https://github.com/WebAssembly/spec.git", commit.clone()]).in_dir(dir))?
         run(program("git", ["checkout", "-q", "FETCH_HEAD", "--", "test/core"]).in_dir(dir))?
     }
     say("ready: ${t.root}/.tools")

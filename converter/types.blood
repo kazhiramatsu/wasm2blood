@@ -149,7 +149,6 @@ pub enum Reason {
     TailCalls
     References
     GarbageCollection
-    Simd
     Threads
     Opcode
 }
@@ -164,7 +163,6 @@ fn Reason.text(u: Reason) -> str {
         .TailCalls => "tail call or typed function reference"
         .References => "reference type operation"
         .GarbageCollection => "garbage collection"
-        .Simd => "relaxed SIMD"
         .Threads => "threads"
         .Opcode => "unknown opcode"
     }
@@ -176,7 +174,6 @@ fn Reason.from_opcode(op: u8) -> Reason {
     if op >= 0x12 && op <= 0x15 { return .TailCalls }
     if op >= 0xd3 && op <= 0xd6 { return .References }
     if op == 0xfb { return .GarbageCollection }
-    if op == 0xfd { return .Simd }
     if op == 0xfe { return .Threads }
     .Opcode
 }
