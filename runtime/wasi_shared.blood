@@ -90,29 +90,14 @@ priv fn shared_wasi_fd_write(mut g: G, fd: i32, list: i32, count: i32, out: i32)
 
 priv fn shared_wasi_fd_read(mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
   if fd != 0i32 { return WASI_BADF }
-  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
-  // Keep the validated addresses. The host or another worker can rewrite
-  // the buffer list before input arrives, and the data may overlap it.
-  let saved: Option<Vec<u8>> = g.shared.state.with_mutex { mut ram =>
-    if !wasi_buffers(ram.bytes, ram.pages, list, count) || !wasi_has(ram.pages, out, 4) { .None }
-    else { .Some(ram.bytes[first..first + many * 8].to_vec()) }
+  let saved = g.shared.state.with_mutex { mut ram =>
+    wasi_input_buffers(ram.bytes, ram.pages, list, count, out)
   }
   let .Some(buffers) = saved else { return WASI_FAULT }
-  let room = 0u64
-  for i in 0..many { room += wasi_get(buffers, i * 8 + 4) }
+  let room = wasi_room(buffers)
   let got = std.bytes.Bytes.new()
   if room > 0 { Wasi.input(mut got, room) }
-  let bytes: [u8] = got
-  g.shared.state.with_mutex { mut ram =>
-    let done = 0u64
-    for i in 0..many {
-      let (from, len, left) = (wasi_get(buffers, i * 8), wasi_get(buffers, i * 8 + 4), bytes.len() - done)
-      let size = if len < left { len } else { left }
-      let _ = std.slice.copy_from(mut ram.bytes[from..from + size], bytes[done..done + size])
-      done += size
-    }
-    wasi_set(mut ram.bytes, out, done)
-  }
+  g.shared.state.with_mutex { mut ram => wasi_scatter(mut ram.bytes, buffers, got, out) }
   0i32
 }
 
