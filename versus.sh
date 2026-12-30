@@ -15,6 +15,9 @@ export RUSTFLAGS=-Awarnings
 wait
 cd target/harness; T=$RUNNER_TEMP
 objdump -d --no-show-raw-insn blood/app/bench > $T/blood.dis &
+# WAVM compiles its entry thunks when it starts, for the CPU it finds: show it one without SVE, which valgrind does not know.
+sed -E 's/^(CPU part.*: ).*/\10xd0c/; s/^(Features.*: ).*/\1fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp/' /proc/cpuinfo > $T/cpuinfo
+sudo mount --bind $T/cpuinfo /proc/cpuinfo; grep -m2 'CPU part\|Features' /proc/cpuinfo
 for work in ${WORKS:-sqlite json}; do
   for engine in blood wavm; do
     program=blood/app/bench; [ $engine = wavm ] && program=./wavm-bench
