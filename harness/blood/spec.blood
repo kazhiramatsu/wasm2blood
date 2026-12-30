@@ -854,10 +854,12 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
 }
 
 /// Runs test files in every mode, or in one, and keeps the numbers for `measure`. True if nothing failed.
-fn Tools.test_all(t: Tools, group: str, tests: Vec<Test>, only: str) -> bool needs { Machine } fails { Failure } {
+fn Tools.test_all(t: Tools, group: str, all: Vec<Test>, only: str) -> bool needs { Machine } fails { Failure } {
     let (r, good) = (Results.new(), true)
     for mode in modes() {
         if !only.is_empty() && mode.name != only { continue }
+        let tests: Vec<Test> = []
+        for one in all { if mode.name != X64 || one.vectors || group == "fuzz" { tests.push(one.clone()) } }
         let outcomes = t.run_tests(mode, tests)?
         let (passed, failed, accesses, stopped) = (0u64, 0u64, 0u64, 0u64)
         let skipped: Map<str, u64> = Map.new()

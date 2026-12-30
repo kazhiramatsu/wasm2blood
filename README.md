@@ -217,6 +217,7 @@ Seven small programs written with SIMD instructions, and 50 loops that each repe
 - **Programs**: none is slower than in Wasmer or Wasmtime. For `matmul`, Wasmer is on par, and for `mesh`, Wasmtime is.
 - **Loops**: on average, they take 0.41 times as long as in Wasmer and 0.95 times as long as in Wasmtime. 40 of the 50 are at most 5% slower than in either of them, mostly on par with Wasmtime, because both use the same instructions of the processor.
 - **Slower than Wasmtime**: `minmax_f32` and `minmax_f64` (about 3.1 times the time), `nearest` (2.3), `pairwise` (2.1), `q15mulr` (2.0), `relaxed_q15mulr` (1.8), `relaxed_minmax_f32` and `relaxed_minmax_f64` (1.3), `dot` (1.2) and `pminmax` (1.1). `nearest` also takes twice as long as in Wasmer. Blood has no operation for the instructions of the processor that these need, or, for `pminmax`, LLVM adds copies of registers that the source cannot prevent. [KPI.md](../kpi/KPI.md) gives the reason for each. We measure them again with each new release of Blood.
+- **On x64**: the numbers above are from a machine with an ARM processor. If your program runs on x64, translate with `--x64`, which writes eight kinds of instructions the way those processors are fast at them. The package still runs on ARM, only slower. On an AMD EPYC 7763, 45 of the 50 loops are then at most 5% slower than in either runtime. The others are slower than in Wasmtime: `nearest` (2.7), `relaxed_q15mulr` (2.1), `q15mulr` (1.4), `relaxed_to_int` (1.3) and `store_lane` (1.1). On processors with AVX-512, Wasmtime also uses that, and wins at `popcnt`, `pairwise`, `pminmax`, `abs_neg` and `splat` too.
 
 ### Translating and building
 
@@ -293,7 +294,7 @@ The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) 
 - expect a stack overflow where Blood needs no stack (5, see below), or
 - fill a table with a reference that the module imports (1).
 
-CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
+CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so, and those for SIMD with `--x64`. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
 
 ### Known limits
 

@@ -1,0 +1,15 @@
+
+/// The products of lanes of 8 bits, two of them added. Those of `b` have no sign, and the sum stays within 16 bits. LLVM knows this
+/// as one instruction.
+@inline(always) @overflow(wrap) priv fn i16x8_relaxed_dot(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
+  let y: [u8; 16] = std.simd.u8x16.to_array(b)
+  let p: simd<i32, 8> = std.simd.i32x8.from_array([x[0].to_i32(), x[2].to_i32(), x[4].to_i32(), x[6].to_i32(), x[8].to_i32(), x[10].to_i32(), x[12].to_i32(), x[14].to_i32()])
+  let q: simd<i32, 8> = std.simd.i32x8.from_array([y[0].to_i32(), y[2].to_i32(), y[4].to_i32(), y[6].to_i32(), y[8].to_i32(), y[10].to_i32(), y[12].to_i32(), y[14].to_i32()])
+  let r: simd<i32, 8> = std.simd.i32x8.from_array([x[1].to_i32(), x[3].to_i32(), x[5].to_i32(), x[7].to_i32(), x[9].to_i32(), x[11].to_i32(), x[13].to_i32(), x[15].to_i32()])
+  let s: simd<i32, 8> = std.simd.i32x8.from_array([y[1].to_i32(), y[3].to_i32(), y[5].to_i32(), y[7].to_i32(), y[9].to_i32(), y[11].to_i32(), y[13].to_i32(), y[15].to_i32()])
+  let z: [i32; 8] = std.simd.i32x8.to_array(std.simd.i32x8.max(std.simd.i32x8.min(p * q + r * s, std.simd.i32x8.splat(32767i32)), std.simd.i32x8.splat(-32768i32)))
+  of_i16(std.simd.i16x8.from_array([z[0].to_i16(), z[1].to_i16(), z[2].to_i16(), z[3].to_i16(), z[4].to_i16(), z[5].to_i16(), z[6].to_i16(), z[7].to_i16()]))
+}
+/// The products of lanes of 8 bits, four of them added to a lane of `c`.
+@inline(always) priv fn i32x4_relaxed_dot_add(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> { i32x4_add(i32x4_extadd_pairwise_i16x8_s(i16x8_relaxed_dot(a, b)), c) }

@@ -113,8 +113,8 @@ priv fn Constant.reference(c: Constant) -> Option<Pattern> {
     .Some(Pattern { mask: Bits { low: 0xffff_ffff_ffff_ffff }, want: Bits { low: number } })
 }
 
-/// A test file by name, with its modules in `dir`.
-pub struct Test { name: str, dir: str, steps: Vec<Step> }
+/// A test file by name, with its modules in `dir`, and whether it hands vectors to them or gets some back.
+pub struct Test { name: str, dir: str, steps: Vec<Step>, vectors: bool }
 
 /// Reads all test files in `dir`, or those named in `only`.
 fn read_tests(dir: str, only: Vec<str>) -> Vec<Test> needs { std.sys.Fs } fails { Failure } {
@@ -127,7 +127,7 @@ fn read_tests(dir: str, only: Vec<str>) -> Vec<Test> needs { std.sys.Fs } fails 
         let script = std.json.decode<Script>(text) catch {
             e => fail Failure { message: "$dir/$file: expected ${e.expected}, found ${e.found}" }
         }
-        tests.push(Test { name, dir: dir.clone(), steps: script.commands.clone() })
+        tests.push(Test { name, dir: dir.clone(), steps: script.commands.clone(), vectors: text.contains("\"v128\"") })
     }
     tests
 }

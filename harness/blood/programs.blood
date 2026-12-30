@@ -82,10 +82,11 @@ priv fn Tools.build_blood(t: Tools) needs { Machine } fails { Failure } {
     let dir = t.programs("blood")
     make_dir("$dir/app")?
     let (members, deps) = ("", "")
+    let suited: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
     for p in packages() {
         let imports = "$dir/${p.name}/imports.blood"
         remove(imports)?
-        run(program(t.converter(), [t.module(p.module), "-o", "$dir/${p.name}"]).with(p.options))?
+        run(program(t.converter(), [t.module(p.module), "-o", "$dir/${p.name}"]).with(p.options).with(suited))?
         if p.name == "sqlite" { write_text(imports, sqlite_imports(read_text(imports)?)?)? }
         members.push("\"${p.name}\", ")
         deps.push("Dep { name: \"${p.name}\", source: .Path { path: \"../${p.name}\" }, caps: [] }, ")

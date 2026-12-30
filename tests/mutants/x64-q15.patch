@@ -1,0 +1,11 @@
+--- a/runtime/simd_x64.blood
++++ b/runtime/simd_x64.blood
+@@ -6,7 +6,7 @@
+ @inline(always) @overflow(wrap) priv fn i16x8_q15mulr_sat_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+   let p: [i32; 8] = std.simd.i32x8.to_array((whole32(a) * whole32(b)) >> std.simd.i32x8.splat(16i32))
+   let high: simd<i16, 8> = std.simd.i16x8.from_array([p[0].to_i16(), p[1].to_i16(), p[2].to_i16(), p[3].to_i16(), p[4].to_i16(), p[5].to_i16(), p[6].to_i16(), p[7].to_i16()])
+-  let low: simd<u8, 16> = i16x8_avgr_u(i16x8_mul(a, b), of_i16(std.simd.i16x8.splat(16383i16)))
++  let low: simd<u8, 16> = i16x8_avgr_u(i16x8_mul(a, b), of_i16(std.simd.i16x8.splat(0i16)))
+   of_i16(std.simd.i16x8.sat_add(high, high) + i16s(i16x8_shr_u(low, 14i32)))
+ }
+ @inline(always) priv fn i16x8_relaxed_q15mulr(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i16x8_q15mulr_sat_s(a, b) }

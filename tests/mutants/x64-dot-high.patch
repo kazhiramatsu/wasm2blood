@@ -1,0 +1,11 @@
+--- a/runtime/simd_x64.blood
++++ b/runtime/simd_x64.blood
+@@ -27,7 +27,7 @@
+ @inline(always) priv fn dot_low_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_s(a), i16x8_extend_low_i8x16_s(b)) }
+ @inline(always) priv fn dot_low_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_u(a), i16x8_extend_low_i8x16_u(b)) }
+ @inline(always) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_s(a), i16x8_extend_high_i8x16_s(b)) }
+-@inline(always) priv fn dot_high_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_u(a), i16x8_extend_high_i8x16_u(b)) }
++@inline(always) priv fn dot_high_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_u(a), i16x8_extend_low_i8x16_u(b)) }
+ /// The sums of four lanes of 8 bits.
+ @inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
+ @inline(always) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_u(a)) }
