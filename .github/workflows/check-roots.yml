@@ -1,0 +1,25 @@
+name: Check GC roots
+on: [push]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check the original
+        run: ./harness.sh spec roots
+      - name: Check each known mistake against the same script
+        run: |
+          failed=0
+          for error in thrown end order copy host-global; do
+            patch=tests/mutants/object-$error.patch
+            git apply "$patch"
+            ./harness.sh spec roots > "$error.log" 2>&1 || true
+            git apply -R "$patch"
+            echo "Checking $error"
+            grep '^FAILED .* gave ' "$error.log" || { head -25 "$error.log"; failed=1; }
+          done
+          exit "$failed"
