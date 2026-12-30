@@ -49,6 +49,10 @@ jobs:
             random=$(grep -c '^FAILED .* gave ' random.log || true)
             echo "$name: $fixed wrong answers in our tests, $random in random modules"
             # A few in random modules are luck, and lost with the next change of the fuzzer.
-            if [ "$fixed" = 0 ] && [ "$random" -lt 10 ]; then echo "MISSED  $name"; tail -3 mutant.log random.log; missed=1; fi
+            if [ "$fixed" = 0 ] && [ "$random" -lt 10 ]; then
+              echo "MISSED  $name"
+              tail -n 3 mutant.log random.log
+              missed=1
+            fi
           done
           exit $missed
