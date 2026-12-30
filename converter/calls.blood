@@ -213,7 +213,7 @@ fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> 
 }
 
 const ALWAYS: u32 = 0
-const HINT: u32 = 300
+const HINT: u32 = 120
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
