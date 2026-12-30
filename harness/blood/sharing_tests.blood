@@ -32,6 +32,14 @@ test "two workers share bytes, growth and notifications but keep their own globa
                 (memory.atomic.wait64 (i32.const 8) (local.get 0) (local.get 1)))
             (func (export "pulse") (param i32 i32) (result i32)
                 (memory.atomic.notify (local.get 0) (local.get 1))))"#)?
+        // Observe registration under the same lock. A counter updated before
+        // wait would sometimes let the notifying worker run too early.
+        make_dir("$dir/bank")?
+        write_text("$dir/bank/observe.blood", r#"namespace bank
+pub fn pending(i: Instance) -> u64 {
+  i.g.shared.state.with_mutex { mut ram => ram.waiters.len() }
+}
+"#)?
         let body = r#"
   let a = bank.new()
   let memory = bank.memory_handle(a)
@@ -71,13 +79,39 @@ test "two workers share bytes, growth and notifications but keep their own globa
     let (old1, size1, status1) = got[1]
     assert old0 + old1 == 1 && size0 + size1 == 3
     assert status0 == 0 && status1 == 1
+    // Both widths queue at the same address. A count of one must leave
+    // another waiter to wake, even when the first has not yet returned.
+    let replies = std.tasks.run_workers(3) { worker =>
+      let i = bank.new_in(memory)
+      for _ in 0..1000 { let _ = bank.increment(mut i) }
+      let status = -1i32
+      if worker == 0 {
+        status = bank.pause32(mut i, 0, 5000000000)
+      } else if worker == 1 {
+        status = bank.pause64(mut i, 0, 5000000000)
+      } else {
+        let start = std.sync.wait_clock_ns()
+        while bank.pending(i) != 2 {
+          assert std.sync.wait_clock_ns() - start < 5000000000u64
+        }
+        assert bank.pulse(mut i, 8, 1) == 1
+        assert bank.pulse(mut i, 8, -1) == 1
+        assert bank.pulse(mut i, 8, -1) == 0
+        status = 2
+      }
+      assert bank.my_count(mut i) == 1000
+      bank.close_instance(move i)
+      status
+    }
+    assert replies[0] == 0 && replies[1] == 0 && replies[2] == 2
   }
   memory.release()
+  assert bank.pending(b) == 0
   assert bank.memory_pages(b) == 3 && bank.current(mut b) == 3
   assert bank.add_page(mut b) == -1
-  assert bank.my_count(mut b) == 0 && bank.observe(mut b) == 2
-  assert bank.replace(mut b, 1, 77) == 2 && bank.observe(mut b) == 2
-  assert bank.replace(mut b, 2, 77) == 2 && bank.observe(mut b) == 77
+  assert bank.my_count(mut b) == 0 && bank.observe(mut b) == 3002
+  assert bank.replace(mut b, 1, 77) == 3002 && bank.observe(mut b) == 3002
+  assert bank.replace(mut b, 3002, 77) == 3002 && bank.observe(mut b) == 77
   bank.close_instance(move b)
 "#
         let lib = Library { module: "bank", options: ["--shared"] }
@@ -159,8 +193,9 @@ test "the shared 32-bit modules in both atomic instruction suites" {
         assert outcomes.len() == 2
         for o in outcomes {
             if !o.failures.is_empty() { warn(o.failures[0]) }
-            assert o.failures.is_empty() && o.skipped.is_empty() && o.passed > 100
+            assert o.failures.is_empty() && o.skipped.is_empty()
         }
+        assert outcomes[0].passed == 248 && outcomes[1].passed == 326
     }
 }
 
