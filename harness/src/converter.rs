@@ -19,7 +19,7 @@ use std::{
 use wasmparser::{Parser, Payload, Validator, WasmFeatures};
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [&str; 5] = ["memory", "strict", "heap", "fast", "wasi"];
+const TEXTS: [&str; 6] = ["memory", "strict", "heap", "fast", "wasi", "callbacks"];
 
 /// The source file with these constants.
 fn texts(tools: &Tools) -> Result<String> {

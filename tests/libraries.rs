@@ -33,11 +33,17 @@ fn run(test: &str, libraries: &[Library], body: &str) -> String {
 }
 
 fn build(test: &str, libraries: &[Library], body: &str) -> PathBuf {
-    build_with(test, libraries, body, "")
+    build_with(test, libraries, "", body, "")
 }
 
-/// The same with more services for the main function.
-fn build_with(test: &str, libraries: &[Library], body: &str, needs: &str) -> PathBuf {
+/// Turns a fixture that is written as text into a module.
+fn assemble(name: &str) {
+    let text = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).with_extension("wat");
+    fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).with_extension("wasm"), wat::parse_file(text).unwrap()).unwrap();
+}
+
+/// The same with more definitions, and more services for the main function.
+fn build_with(test: &str, libraries: &[Library], definitions: &str, body: &str, needs: &str) -> PathBuf {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&dir);
@@ -74,7 +80,8 @@ priv fn pattern() -> Vec<u8> {
   v
 }
 ";
-    let main = format!("namespace app\n{helpers}\npub fn main() needs {{ std.sys.Stdio, std.sys.Fs{needs} }} fails {{ std.sys.IoError }} {{\n{body}}}\n");
+    let main =
+        format!("namespace app\n{helpers}{definitions}\npub fn main() needs {{ std.sys.Stdio, std.sys.Fs{needs} }} fails {{ std.sys.IoError }} {{\n{body}}}\n");
     fs::write(app.join("main.blood"), main.replace("FIXTURES", fixtures.to_str().unwrap())).unwrap();
     let blood = std::env::var("BLOOD").unwrap_or("blood".into());
     output(Command::new(blood).current_dir(&app).args(["build", "app.main", "-o", "app"]));
@@ -433,8 +440,7 @@ fn constant_offsets_reach_the_right_bytes() {
 
 #[test]
 fn wasi_goes_through_the_service() {
-    let made = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi.wasm");
-    fs::write(&made, wat::parse_file(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasi.wat")).unwrap()).unwrap();
+    assemble("wasi");
     // Twice the same, first with nothing at all, then with what this process has.
     let calls = |name: &str| {
         format!(
@@ -456,7 +462,7 @@ fn wasi_goes_through_the_service() {
     };
     let end = "    wasi.end(mut i, 0i32, 7i32)\n    std.sys.Stdio.write_out(\"not reached\")?\n";
     let body = format!("  provide {{ wasi.Wasi.Nothing }} {{{}  }}\n  provide {{ wasi.Wasi.Process }} {{{}{end}  }}\n", calls("nothing"), calls("process"));
-    let program = build_with("wasi", &[library("wasi")], &body, ", std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random");
+    let program = build_with("wasi", &[library("wasi")], "", &body, ", std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random");
     let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi.txt");
     fs::write(&input, "one\ntwo, which does not fit into the first of the two buffers that `cat` has\n").unwrap();
     let result = Command::new(&program).arg0("name").args(["first", "2"]).stdin(fs::File::open(input).unwrap()).output().unwrap();
@@ -480,4 +486,35 @@ two, which does not fit into the first of the two buffers that `cat` has
 read 77
 ";
     assert_eq!((String::from_utf8_lossy(&result.stdout).as_ref(), result.status.code()), (expected, Some(7)));
+}
+
+#[test]
+fn callbacks_go_to_the_host() {
+    assemble("callbacks");
+    let objects = r#"
+layer Objects: callbacks.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    let answer: Vec<u8> = request.to_vec()
+    for _i in 0i32..object * 10i32 + method { answer.push(33u8) }
+    answer
+  }
+}
+"#;
+    let body = r#"
+  let i: callbacks.Instance = callbacks.new()
+  provide { callbacks.Callbacks.Nothing } {
+    std.sys.Stdio.write_out("nothing ${callbacks.ask(mut i, 1i32, 2i32)} used ${callbacks.used(mut i)}\n")?
+  }
+  provide { Objects } {
+    let answer = callbacks.ask(mut i, 1i32, 2i32).to_u64()
+    let (at, len) = ((answer >> 32).to_u32().to_i32(), (answer & 0xffff_ffffu64).to_u32().to_i32())
+    std.sys.Stdio.write_out(callbacks.bytes(i, at, len))?
+    std.sys.Stdio.write_out(" used ${callbacks.used(mut i)}\n")?
+    std.sys.Stdio.write_out("no memory ${callbacks.ask(mut i, 100i32, 0i32)}\n")?
+    std.sys.Stdio.write_out("outside ${callbacks.outside(mut i)}\n")?
+  }
+"#;
+    let result = Command::new(build_with("callbacks", &[library("callbacks")], objects, body, "")).output().unwrap();
+    let expected = "nothing 0 used 0\nrequest!!!!!!!!!!!! used 19\nno memory 0\n";
+    assert_eq!((String::from_utf8_lossy(&result.stdout).as_ref(), result.status.code()), (expected, Some(101)));
 }

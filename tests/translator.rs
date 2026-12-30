@@ -203,6 +203,25 @@ fn only_what_comes_to_wasi_needs_the_service() {
     assert!(!run(&fixture("zstd"), &options()).unwrap().1.contains_key("wasi.blood"));
 }
 
+#[test]
+fn callbacks_need_their_service_and_the_allocator() {
+    let wat = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/callbacks.wat")).unwrap();
+    let (report, files) = run(&wat::parse_str(&wat).unwrap(), &options()).unwrap();
+    let asking = |lib: &str, clause: &str| lib.lines().filter(|l| l.starts_with("pub fn ") && l.contains(clause)).count();
+    let lib = &files["lib.blood"];
+    assert_eq!((asking(lib, " needs { Callbacks } {"), asking(lib, " needs ")), (2, 2), "{lib}");
+    assert_eq!((report.imports, files.contains_key("imports.blood")), (0, false));
+    // An allocator that says something by WASI makes every callback need that as well.
+    let speaking = wat
+        .replace("(memory (export", "(import \"wasi_snapshot_preview1\" \"fd_write\" (func $write (param i32 i32 i32 i32) (result i32)))\n(memory (export")
+        .replace("(return (i32.const 0))", "(return (call $write (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0)))");
+    let lib = &run(&wat::parse_str(speaking).unwrap(), &options()).unwrap().1["lib.blood"];
+    assert_eq!((asking(lib, " needs { Callbacks, Wasi } {"), asking(lib, " needs { Wasi } {")), (2, 1), "{lib}");
+    // Without a function that gives memory, it is an import like any other.
+    let (report, files) = run(&wat::parse_str(wat.replace("wasm_alloc", "other")).unwrap(), &options()).unwrap();
+    assert_eq!((report.imports, files.contains_key("callbacks.blood")), (1, false));
+}
+
 // ---- malloc ----
 
 /// `$inner` stands for the state an allocator keeps; `extra` is the rest of the program.

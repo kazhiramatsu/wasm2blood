@@ -1,5 +1,6 @@
 //! Translates a WebAssembly module into a Blood source package.
 
+mod callbacks;
 pub mod calls;
 mod emit;
 pub mod ir;
@@ -8,6 +9,7 @@ pub mod malloc;
 pub mod module;
 mod package;
 mod reader;
+mod services;
 mod structure;
 mod translate;
 mod wasi;

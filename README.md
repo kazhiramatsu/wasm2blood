@@ -70,6 +70,10 @@ For anything in between, write a layer of your own: the service has nine functio
 
 There are no files yet: modules find no open directory, and all calls about files and sockets fail. The supported calls are `args_*`, `environ_*`, `clock_*`, `random_get`, `poll_oneoff` for sleeping, `sched_yield`, `proc_exit`, and reading and writing the three standard streams.
 
+### Libraries wrapped by wasmify
+
+[wasmify](https://github.com/goccy/wasmify) turns C++ libraries into Wasm modules. Such a module calls the methods that its host implements, for example those of an abstract class, through one import, `wasmify.callback_invoke`. For this, the package has a service, `Callbacks`, with a single function that gets the number of the object, the number of the method, and the request. `Callbacks.Nothing` is a layer for hosts that have no such objects.
+
 ## Performance
 
 On our eight workloads, the generated code is faster than that of wasm2go v0.9.1 every time. It also needs less peak memory and executes fewer instructions. This holds for both modes of wasm2go: `-pure`, which writes Go source, and the default, which runs the Go compiler during translation and keeps its output as assembly.
