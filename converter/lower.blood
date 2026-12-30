@@ -808,8 +808,11 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0x1b => w.select()
             0x1c => {
                 let _ = r.u32()?
-                if !m.value_type(mut r)?.is_known() { fail Unsupported { why: .ValueType } }
+                let ty = m.value_type(mut r)?
+                if !ty.is_known() { fail Unsupported { why: .ValueType } }
                 w.select()
+                // Each of the two may be narrower.
+                w.stack[w.stack.len() - 1].ty = ty
             }
             0x23 => {
                 let global = r.u32()?

@@ -240,6 +240,34 @@
 (assert_return (invoke "last" (i32.const 2) (i32.const 5)) (i32.const 10))
 (assert_trap (invoke "last" (i32.const 4) (i32.const 5)) "undefined element")
 
+;; The type of a choice is the one that is written, not that of its first value.
+(module
+  (type $op (func (param i32) (result i32)))
+  (elem declare func $double)
+  (func $double (type $op) (i32.mul (local.get 0) (i32.const 2)))
+  (func $pick (param i32) (result (ref null $op)) (select (result (ref null $op)) (ref.func $double) (ref.null $op) (local.get 0)))
+  (func $there (param $f (ref $op)) (param $which i32) (result i32)
+    (drop (ref.as_non_null (select (result (ref null $op)) (local.get $f) (ref.null $op) (local.get $which))))
+    (i32.const 1))
+  (func (export "is there") (param i32) (result i32) (call $there (ref.func $double) (local.get 0)))
+  (func (export "is null") (param i32) (result i32) (ref.is_null (select (result (ref null $op)) (ref.func $double) (ref.null $op) (local.get 0))))
+  (func (export "branch") (param i32) (result i32)
+    (block $null
+      (return (call_ref $op (i32.const 7)
+        (br_on_null $null (select (result (ref null $op)) (ref.func $double) (ref.null $op) (local.get 0))))))
+    (i32.const -1))
+  (func (export "call") (param i32) (result i32) (call_ref $op (i32.const 8) (call $pick (local.get 0))))
+)
+
+(assert_return (invoke "is there" (i32.const 1)) (i32.const 1))
+(assert_trap (invoke "is there" (i32.const 0)) "null reference")
+(assert_return (invoke "is null" (i32.const 1)) (i32.const 0))
+(assert_return (invoke "is null" (i32.const 0)) (i32.const 1))
+(assert_return (invoke "branch" (i32.const 1)) (i32.const 14))
+(assert_return (invoke "branch" (i32.const 0)) (i32.const -1))
+(assert_return (invoke "call" (i32.const 1)) (i32.const 16))
+(assert_trap (invoke "call" (i32.const 0)) "null function reference")
+
 ;; Variables that must be set first.
 (assert_invalid (module (type $t (func)) (func (local $x (ref $t)) (drop (local.get $x)))) "uninitialized local")
 (assert_invalid (module (type $t (func)) (elem declare func $f) (func $f (local $x (ref $t)) (block (local.set $x (ref.func $f))) (drop (local.get $x)))) "uninitialized local")
