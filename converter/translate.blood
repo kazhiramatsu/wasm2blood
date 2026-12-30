@@ -137,12 +137,13 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
     let marks = marks(g, m, live.funcs, outlined)
+    let groups = groups(g, m, live.funcs, choice.family.funcs())
     let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, marks, outlined_tables, asks, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, marks, groups, outlined_tables, asks, strict: options.strict
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
@@ -249,6 +250,7 @@ priv fn write_file(path: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails
 priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs: Span, mut skipped: Vec<Skipped>) {
     write_header(mut emit.out, p.name)
     let members = p.family.members()
+    emit.groups = p.groups.clone()
     for func in funcs.at..funcs.at + funcs.len {
         if !p.live.funcs[func] { continue }
         let replaced = false

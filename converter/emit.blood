@@ -63,6 +63,7 @@ pub struct Emit {
     /// Do not let Blood inline the next function.
     outlined: bool = false
     mark: u32 = 0
+    groups: Vec<u32> = []
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the types of its parameters.
@@ -150,10 +151,10 @@ fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {
 }
 
 /// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
-priv fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, asks: Needs) {
+priv fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, group: u32, t: FuncType, asks: Needs) {
     out.push_str("@inline(always) ")
     write_signature(mut out, m, "f", .Some(func), "mut m", "", "", t, asks)
-    out.push_str(" x")
+    out.push_str(" U$group.x")
     out.push_u64(func.to_u64())
     out.push_str("(move m, mut g")
     write_arguments(mut out, t)
@@ -183,9 +184,9 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.func = func
     e.params.clear()
     for i in 0..t.params { e.params.push(m.values[t.at + i]) }
-    write_wrapper(mut e.out, m, func, t, e.asks)
+    write_wrapper(mut e.out, m, func, e.groups[func], t, e.asks)
     e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else if e.mark == 2 { "@inline(always) @overflow(wrap)\n" } else if e.mark == 1 { "@inline @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
-    write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
+    write_signature(mut e.out, m, "U${e.groups[func]}.x", .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {
         e.line()
@@ -437,7 +438,9 @@ priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
             e.put("; ")
         }
     }
-    e.put("x")
+    e.put("U")
+    e.number(e.groups[e.func])
+    e.put(".x")
     e.number(e.func)
     e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
     if !early {
@@ -646,7 +649,9 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             }
             // Blood wants arguments that read the memory to be ready before the view is handed on.
             let start = e.out.len()
-            e.put("x")
+            e.put("U")
+            e.number(e.groups[n.a])
+            e.put(".x")
             e.number(n.a)
             e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
             let from = e.out.len()
@@ -661,7 +666,9 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
                 e.value(ir, ir.item(list_id(n.b), i))
                 e.put("; ")
             }
-            e.put("x")
+            e.put("U")
+            e.number(e.groups[n.a])
+            e.put(".x")
             e.number(n.a)
             e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
             for i in 0..ir.count(list_id(n.b)) {

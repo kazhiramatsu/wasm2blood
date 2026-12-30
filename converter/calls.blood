@@ -218,6 +218,46 @@ fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> 
     chosen
 }
 
+/// A call of a function, for [[groups]].
+@derive(Copy)
+priv struct CallEdge { from: u32, to: u32, weight: u32 }
+
+/// Functions that Blood is to compile together, so that it can inline them into each other: a group for each function.
+fn groups(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<u32> {
+    let count = m.funcs.len()
+    let callers: Vec<u32> = Vec.filled(count, 0)
+    let edges: Vec<CallEdge> = []
+    for func in m.imported()..count.to_u32() {
+        let start = g.start(func)
+        if !live[func] || start == 0 || cut.contains(func) { continue }
+        for i in 0..g.at(start) {
+            let to = g.at(start + 2 + i)
+            callers[to] += 1
+            if to >= m.imported() && to != func && !cut.contains(to) { edges.push(CallEdge { from: func, to, weight: size_of(m, to) }) }
+        }
+    }
+    // Functions with one caller first, then the smallest ones.
+    for i in 0..edges.len() { if callers[edges[i].to] > 1 { edges[i].weight = edges[i].weight * (if callers[edges[i].to] < 64 { callers[edges[i].to] } else { 64 }) + 0x0100_0000 } }
+    edges.sort_by { a, b => a.weight.cmp(b.weight).then(a.to.cmp(b.to)).then(a.from.cmp(b.from)) }
+    let head: Vec<u32> = [i.to_u32() for i in 0..count]
+    let total: Vec<u32> = Vec.filled(count, 0)
+    for func in m.imported()..count.to_u32() { total[func] = size_of(m, func) }
+    for e in edges {
+        let (a, b) = (find(head, e.from), find(head, e.to))
+        if a == b || total[a] + total[b] > GROUP { continue }
+        head[b] = a
+        total[a] += total[b]
+    }
+    [find(head, i.to_u32()) for i in 0..count]
+}
+
+priv fn find(head: Vec<u32>, func: u32) -> u32 {
+    let at = func
+    while head[at] != at { at = head[at] }
+    at
+}
+
+const GROUP: u32 = 5000
 const ALWAYS: u32 = 0
 const ONCE: u32 = 1000
 const HINT: u32 = 300

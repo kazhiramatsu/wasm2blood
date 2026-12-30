@@ -33,6 +33,7 @@ pub struct Plan {
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
     marks: Vec<u32>
+    groups: Vec<u32>
     /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
     /// The services that functions need.
@@ -98,6 +99,13 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let max = p.module.max_pages ?? 65536
     max = if extra > 0 { least(max + pages + extra, 65535) } else { least(max, 65536) }
 
+    let seen: Vec<bool> = Vec.filled(p.groups.len(), false)
+    for func in p.module.imported()..p.module.funcs.len().to_u32() {
+        let group = p.groups[func]
+        if !p.live.funcs[func] || seen[group] { continue }
+        seen[group] = true
+        out.push_str("struct U$group {}\n")
+    }
     out.push_str("/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32")
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
@@ -505,7 +513,7 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
 /// The same function under the name that direct calls use.
 priv fn write_x(mut out: std.bytes.Bytes, p: Plan, func: u32, t: FuncType) {
     out.push_str("@inline(always) ")
-    write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
+    write_signature(mut out, p.module, "U${p.groups[func]}.x", .Some(func), "move w", "", "", t, p.asks.func(func))
     out.push_str(" f$func(mut w, mut g")
     write_arguments(mut out, t)
     out.push_str(") }\n")
