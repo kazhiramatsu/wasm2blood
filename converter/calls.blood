@@ -202,25 +202,57 @@ fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> V
     leading_to(g, m, small, cut, move targets).types
 }
 
-/// Functions that Blood is to offer to other units: 1 as a hint, 2 to be inlined wherever they are called.
+/// Functions that Blood is to inline wherever they are called: 2. Decides like LLVM would if it saw the whole module: from the
+/// innermost functions outwards, by the size that a function has with everything that was inlined into it.
 fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> {
-    let chosen: Vec<u32> = Vec.filled(m.funcs.len(), 0u32)
-    let callers: Vec<u32> = Vec.filled(m.funcs.len(), 0)
-    for func in m.imported()..m.funcs.len().to_u32() {
+    let count = m.funcs.len()
+    let chosen: Vec<u32> = Vec.filled(count, 0u32)
+    let callers: Vec<u32> = Vec.filled(count, 0)
+    let sizes: Vec<u32> = Vec.filled(count, 0)
+    for func in m.imported()..count.to_u32() {
         let start = g.start(func)
+        sizes[func] = size_of(m, func)
         if !live[func] || start == 0 { continue }
         for i in 0..g.at(start) { callers[g.at(start + 2 + i)] += 1 }
     }
-    for func in m.imported()..m.funcs.len().to_u32() {
-        let size = size_of(m, func)
-        if live[func] && !outlined[func] { chosen[func] = if size <= ALWAYS || callers[func] == 1 && size <= ONCE { 2 } else if size <= HINT { 1 } else { 0 } }
+    let seen: Vec<bool> = Vec.filled(count, false)
+    // The way from the root, with the number of the next call to follow.
+    let path: Vec<Span> = []
+    for root in m.imported()..count.to_u32() {
+        if !live[root] || seen[root] { continue }
+        seen[root] = true
+        path.push(Span { at: root, len: 0 })
+        while !path.is_empty() {
+            let last = path.len() - 1
+            let func = path[last].at
+            let start = g.start(func)
+            let next = path[last].len
+            if start != 0 && next < g.at(start) {
+                path[last].len = next + 1
+                let to = g.at(start + 2 + next)
+                if to >= m.imported() && !seen[to] {
+                    seen[to] = true
+                    path.push(Span { at: to, len: 0 })
+                }
+                continue
+            }
+            path.truncate(last)
+            let itself = false
+            if start != 0 {
+                for i in 0..g.at(start) {
+                    let to = g.at(start + 2 + i)
+                    if to == func { itself = true }
+                    if chosen[to] == 2 { sizes[func] += sizes[to] }
+                }
+            }
+            if !outlined[func] && !itself && (sizes[func] <= ALWAYS || callers[func] == 1 && sizes[func] <= ONCE) { chosen[func] = 2 }
+        }
     }
     chosen
 }
 
 const ALWAYS: u32 = 0
-const ONCE: u32 = 0
-const HINT: u32 = 0
+const ONCE: u32 = 600
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
