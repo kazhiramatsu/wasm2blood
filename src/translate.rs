@@ -73,6 +73,8 @@ pub(crate) struct Plan<'a> {
     pub outlined: Vec<bool>,
     /// The same for dispatchers, by canonical type; see [`Calls::break_table_circles`].
     pub outlined_tables: Vec<bool>,
+    /// Functions that need an `f`; see [`Calls::through_f`].
+    pub through_f: Vec<bool>,
     /// The services that functions need.
     pub asks: Asks,
 }
@@ -93,8 +95,9 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     let (live, indirect) = calls.live(&module);
     let outlined = calls.break_circles(&module, &live);
     let outlined_tables = calls.break_table_circles(&module, &live);
+    let through_f = calls.through_f(&module, &live);
     let asks = Asks::find(&module, &calls, &live);
-    let plan = Plan { module: &module, options, allocator, family, live, indirect, outlined, outlined_tables, asks };
+    let plan = Plan { module: &module, options, allocator, family, live, indirect, outlined, outlined_tables, through_f, asks };
 
     let mut bytes = 0;
     let mut write = |name: &str, text: &str| {

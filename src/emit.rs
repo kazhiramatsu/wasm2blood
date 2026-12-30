@@ -1,10 +1,11 @@
 //! IR -> Blood source text.
 //!
-//! Generated names: `f{n}` functions, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
+//! Generated names: `x{n}` functions, `f{n}` the same for callers that cannot hand on the memory by value, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
 //! `m` is linear memory and `g` holds the globals and allocator state; both are passed to every function,
 //! which measured faster than reaching them through one struct.
 
 use crate::{
+    calls::MAX_DIRECT,
     ir::{Arena, Id, Label, List, MIN_BYTE_CASES, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
@@ -53,6 +54,7 @@ pub struct Buffers {
 
 struct Emit<'e, 'f, 'm> {
     ir: &'e Arena<'f>,
+    plan: &'e Plan<'m>,
     module: &'e Module<'m>,
     func: u32,
     /// Do not let Blood inline the function.
@@ -98,6 +100,7 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
         out.truncate(start);
         let mut e = Emit {
             ir,
+            plan,
             module: plan.module,
             func,
             outlined: plan.outlined[func as usize],
@@ -161,13 +164,12 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
     out.push_str(" {");
 }
 
-/// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
-/// quadratic in the number of calls. In all others it would only be in the way: Blood inlines into another compilation unit
-/// what that calls itself, but not everything that lies one step behind.
-const MAX_DIRECT: u32 = 200;
-
-/// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
-pub fn wrapper(out: &mut String, func: u32, ty: &FuncType, asks: Needs) {
+/// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value. Only if anything needs it.
+pub fn wrapper(plan: &Plan, func: u32, out: &mut String) {
+    if !plan.through_f[func as usize] {
+        return;
+    }
+    let (ty, asks) = (plan.module.func_type(func), plan.asks.func(func));
     out.push_str("@inline(always) ");
     signature(out, ("f", Some(func)), "mut m", ("", ""), ty, asks);
     out.push_str(" x");
@@ -204,7 +206,7 @@ impl<'f> Emit<'_, 'f, '_> {
         // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`,
         // it would be the address of a copy on the stack.
         let ty = self.module.func_type(func);
-        wrapper(self.out, func, ty, self.asks);
+        wrapper(self.plan, func, self.out);
         put!(self, if self.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" });
         signature(self.out, ("x", Some(func)), "move w", ("", ""), ty, self.asks);
         self.indent = 1;
@@ -368,8 +370,8 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.cond(a);
                 put!(self, ")");
             }
-            Node::Unary(0x45, a) => self.suffix(a, " == 0i32"),
-            Node::Unary(0x50, a) => self.suffix(a, " == 0i64"),
+            Node::Unary(0x45, a) => self.suffix(a, " == 0"),
+            Node::Unary(0x50, a) => self.suffix(a, " == 0"),
             Node::Binary(op @ (0x46..=0x4f | 0x51..=0x5a), a, b) => {
                 let (index, cast) = if op < 0x50 { (op - 0x46, ".to_u32()") } else { (op - 0x51, ".to_u64()") };
                 let cast = if index >= 2 && index % 2 == 1 { cast } else { "" };
@@ -378,7 +380,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.suffix(b, cast);
             }
             Node::Binary(op @ 0x5b..=0x66, a, b) => self.infix(a, [" == ", " != ", " < ", " > ", " <= ", " >= "][((op - 0x5b) % 6) as usize], b),
-            _ => self.suffix(id, " != 0i32"),
+            _ => self.suffix(id, " != 0"),
         }
     }
 
@@ -495,7 +497,7 @@ impl<'f> Emit<'_, 'f, '_> {
                 self.suffix(yes, " } else { ");
                 self.suffix(no, " })");
             }
-            Node::Call(func, args) if func == self.func || func >= self.module.imported() && self.calls <= MAX_DIRECT => self.call(func, args),
+            Node::Call(func, args) if func == self.func || func >= self.module.imported() && self.calls <= MAX_DIRECT as u32 => self.call(func, args),
             Node::Call(func, args) => {
                 put!(self, "f");
                 number(self.out, func as u64);
@@ -552,9 +554,8 @@ impl<'f> Emit<'_, 'f, '_> {
         }
         self.suffix(address, ", ");
         number(self.out, offset as u64);
-        put!(self, "u64");
         if far {
-            put!(self, "), 0u64");
+            put!(self, "), 0");
         }
     }
 
@@ -728,11 +729,11 @@ impl<'f> Emit<'_, 'f, '_> {
             self.line();
             put!(self, "if br == ");
             number(self.out, label as u64);
-            put!(self, if is_loop { "i32 { br = 0i32; continue }" } else { "i32 { br = 0i32; break }" });
+            put!(self, if is_loop { " { br = 0; continue }" } else { " { br = 0; break }" });
         }
         if outermost < index {
             self.line();
-            put!(self, "if br != 0i32 { break }");
+            put!(self, "if br != 0 { break }");
         }
     }
 
@@ -755,7 +756,7 @@ impl<'f> Emit<'_, 'f, '_> {
         self.uses_flag = true;
         put!(self, "br = ");
         number(self.out, label as u64);
-        put!(self, "i32; break");
+        put!(self, "; break");
     }
 
     // ---- state machines ----

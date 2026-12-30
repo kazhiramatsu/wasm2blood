@@ -82,7 +82,7 @@ fn forward_jumps_become_ifs() {
             (block $out (br_if $out (local.get 0)) (local.set 0 (i32.const 7)))
             (local.get 0)))"#,
     );
-    assert!(code.contains("if v0 == 0i32 {") && !code.contains("while") && !code.contains("br"), "{code}");
+    assert!(code.contains("if v0 == 0 {") && !code.contains("while") && !code.contains("br"), "{code}");
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn pending_reads_are_saved_before_writes() {
             (local.set 0 (i32.const 9))
             (i32.add)))"#,
     );
-    let order = ["s0i32 = ld32(m, v0, 0u64)", "st32(mut m, v0, 0u64, 5i32)", "s1i32 = v0", "v0 = 9i32", "(s0i32 + s1i32)"];
+    let order = ["s0i32 = ld32(m, v0, 0)", "st32(mut m, v0, 0, 5i32)", "s1i32 = v0", "v0 = 9i32", "(s0i32 + s1i32)"];
     let found: Vec<_> = order.iter().map(|line| code.find(line).unwrap_or_else(|| panic!("no {line} in\n{code}"))).collect();
     assert!(found.is_sorted(), "{code}");
 }

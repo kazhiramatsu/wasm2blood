@@ -34,6 +34,8 @@ pub struct Plan {
     outlined: Vec<bool>
     /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
+    /// Functions that need an `f`; see [[find_through_f]].
+    through_f: Vec<bool>
     /// The services that functions need.
     asks: Asks
     strict: bool
@@ -489,7 +491,7 @@ priv fn pack(mut out: std.bytes.Bytes, bytes: [u8]) {
 
 fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32) {
     let t = p.module.func_type(func)
-    write_wrapper(mut out, p.module, func, t, p.asks.func(func))
+    if p.through_f[func] { write_wrapper(mut out, p.module, func, t, p.asks.func(func)) }
     out.push_str("@inline(always) ")
     write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
     if p.allocator == .Fast && name == "free" {
@@ -504,7 +506,7 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
 fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     let t = p.module.func_type(func)
     out.push_str("// Not translated: ${why.text()}\n")
-    write_wrapper(mut out, p.module, func, t, p.asks.func(func))
+    if p.through_f[func] { write_wrapper(mut out, p.module, func, t, p.asks.func(func)) }
     write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
     out.push_str("\n  assert false\n")
     if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }

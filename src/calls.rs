@@ -11,7 +11,14 @@ pub struct Calls {
     /// The same for the canonical types used by `call_indirect`.
     indirect: Vec<Range<u32>>,
     types: Vec<u32>,
+    /// Functions with more than [`MAX_DIRECT`] calls.
+    busy: Vec<u32>,
 }
+
+/// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
+/// quadratic in the number of calls. In all others it would only be in the way: Blood inlines into another compilation unit
+/// what that calls itself, but not everything that lies one step behind.
+pub const MAX_DIRECT: usize = 200;
 
 fn sort_from(list: &mut Vec<u32>, start: usize) -> Range<u32> {
     list[start..].sort_unstable();
@@ -29,11 +36,14 @@ fn sort_from(list: &mut Vec<u32>, start: usize) -> Range<u32> {
 impl Calls {
     pub fn collect(module: &Module) -> Self {
         let count = module.funcs.len();
-        let mut calls = Calls { direct: vec![0..0; count], callees: Vec::with_capacity(count * 4), indirect: vec![0..0; count], types: vec![] };
+        let mut calls = Calls { direct: vec![0..0; count], callees: Vec::with_capacity(count * 4), indirect: vec![0..0; count], ..Calls::default() };
         for func in module.imported()..module.funcs.len() as u32 {
             let (direct, indirect) = (calls.callees.len(), calls.types.len());
             // Lowering reports what cannot be read; the calls seen up to that point are enough here.
             let _ = scan(module, func, &mut calls.callees, &mut calls.types);
+            if calls.callees.len() - direct > MAX_DIRECT {
+                calls.busy.push(func);
+            }
             calls.direct[func as usize] = sort_from(&mut calls.callees, direct);
             calls.indirect[func as usize] = sort_from(&mut calls.types, indirect);
         }
@@ -121,6 +131,18 @@ impl Calls {
         }
         let types = seen.split_off(count);
         (seen, types)
+    }
+}
+
+impl Calls {
+    /// Functions that something calls through `f`: the interface of the package, and functions with very many calls. These
+    /// are counted before translation, which may leave some of them out.
+    pub fn through_f(&self, module: &Module, live: &[bool]) -> Vec<bool> {
+        let mut chosen = vec![false; live.len()];
+        let busy = self.busy.iter().filter(|&&func| live[func as usize]);
+        let called = busy.flat_map(|&func| self.callees(func).iter().copied());
+        module.exports.iter().map(|e| e.1).chain(module.start).chain(called).for_each(|func| chosen[func as usize] = true);
+        chosen
     }
 }
 

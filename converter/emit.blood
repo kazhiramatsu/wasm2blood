@@ -62,6 +62,8 @@ pub struct Emit {
     state_machines: bool
     /// Do not let Blood inline the next function.
     outlined: bool = false
+    /// The next function needs an `f`.
+    through_f: bool = false
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the first one that is no import.
@@ -147,12 +149,7 @@ fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {
     }
 }
 
-/// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
-/// quadratic in the number of calls. In all others it would only be in the way: Blood inlines into another compilation unit
-/// what that calls itself, but not everything that lies one step behind.
-const MAX_DIRECT: u32 = 200
-
-/// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value.
+/// `f`, which takes the view of the memory like all inlined functions and hands it to `x` by value. Only if anything needs it.
 fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, asks: Needs) {
     out.push_str("@inline(always) ")
     write_signature(mut out, m, "f", .Some(func), "mut m", "", "", t, asks)
@@ -183,7 +180,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     let t = m.func_type(func)
     e.func = func
     e.imported = m.imported()
-    write_wrapper(mut e.out, m, func, t, e.asks)
+    if e.through_f { write_wrapper(mut e.out, m, func, t, e.asks) }
     e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
@@ -392,11 +389,11 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(")")
         } else {
             e.value(ir, a)
-            e.put(" == 0i32")
+            e.put(" == 0")
         }
     } else if op == 0x50 {
         e.value(ir, a)
-        e.put(" == 0i64")
+        e.put(" == 0")
     } else if op >= 0x46 && op <= 0x5a {
         let wide = op > 0x50
         let index = if wide { op - 0x51 } else { op - 0x46 }
@@ -412,7 +409,7 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, b)
     } else {
         e.value(ir, id)
-        e.put(" != 0i32")
+        e.put(" != 0")
     }
 }
 
@@ -692,7 +689,7 @@ priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
     e.value(ir, address)
     e.put(", ")
     e.number(offset)
-    e.put(if far { "u64), 0u64" } else { "u64" })
+    if far { e.put("), 0") }
 }
 
 /// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s
@@ -889,11 +886,11 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
         e.line()
         e.put("if br == ")
         e.number(parent.label)
-        e.put(if parent.is_loop { "i32 { br = 0i32; continue }" } else { "i32 { br = 0i32; break }" })
+        e.put(if parent.is_loop { " { br = 0; continue }" } else { " { br = 0; break }" })
     }
     if crosses {
         e.line()
-        e.put("if br != 0i32 { break }")
+        e.put("if br != 0 { break }")
     }
 }
 
@@ -915,7 +912,7 @@ priv fn Emit.jump(mut e: Emit, label: u32) {
     e.uses_flag = true
     e.put("br = ")
     e.number(label)
-    e.put("i32; break")
+    e.put("; break")
 }
 
 /// Labels increase with nesting.

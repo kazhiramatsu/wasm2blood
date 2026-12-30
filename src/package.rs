@@ -472,7 +472,7 @@ fn pack(bytes: &[u8], out: &mut String) {
 
 pub fn write_allocator_call(plan: &Plan, name: &str, func: u32, out: &mut String) {
     let ty = plan.module.func_type(func);
-    wrapper(out, func, ty, plan.asks.func(func));
+    wrapper(plan, func, out);
     out.push_str("@inline(always) ");
     signature(out, ("x", Some(func)), "move w", ("", ""), ty, plan.asks.func(func));
     if plan.allocator == Allocator::Fast && name == "free" {
@@ -487,7 +487,7 @@ pub fn write_trap(plan: &Plan, func: u32, why: &str, out: &mut String) {
     out.push_str("// Not translated: ");
     out.push_str(why);
     out.push('\n');
-    wrapper(out, func, ty, plan.asks.func(func));
+    wrapper(plan, func, out);
     signature(out, ("x", Some(func)), "move w", ("", ""), ty, plan.asks.func(func));
     out.push_str("\n  assert false\n");
     if let Some(ty) = ty.result {

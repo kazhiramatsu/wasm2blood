@@ -89,6 +89,8 @@ pub struct Validator {
     /// Functions that the last body calls, each once, and the canonical types of its indirect calls.
     callees: Vec<u32> = []
     indirect: Vec<u32> = []
+    /// How many direct calls the last body has.
+    calls: u32 = 0
     /// For each function, the last body in which a call of it was seen, plus one.
     priv seen: Vec<u32> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
@@ -108,6 +110,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.locals.clear()
     v.callees.clear()
     v.indirect.clear()
+    v.calls = 0
     v.scanning = true
     if v.seen.len() != m.funcs.len() { v.seen = Vec.filled(m.funcs.len(), 0u32) }
     for ty in m.params(t) { v.locals.push(ty) }
@@ -303,9 +306,12 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0x10 => {
             let callee = r.u32()?
             if callee >= m.funcs.len() { fail Fault.Index }
-            if v.scanning && v.seen[callee] != func + 1 {
-                v.seen[callee] = func + 1
-                v.callees.push(callee)
+            if v.scanning {
+                v.calls += 1
+                if v.seen[callee] != func + 1 {
+                    v.seen[callee] = func + 1
+                    v.callees.push(callee)
+                }
             }
             let t = m.func_type(callee)
             v.pop_all(m, t.params_span())?
