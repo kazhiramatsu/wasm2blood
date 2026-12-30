@@ -18,7 +18,8 @@ const DATA: usize = 4200;
 /// Function indices.
 const CANON32: u32 = 0;
 const CANON64: u32 = 1;
-const FIRST: u32 = 2;
+const TOUCH: u32 = 2;
+const FIRST: u32 = 3;
 
 #[derive(Clone, PartialEq)]
 struct Signature {
@@ -28,8 +29,9 @@ struct Signature {
 
 pub fn generate(random: &mut Random) -> Vec<u8> {
     let count = 1 + random.below(6);
-    let mut signatures = vec![Signature { params: vec![F32], result: F32 }, Signature { params: vec![F64], result: F64 }];
-    let mut bodies = vec![canonical(F32), canonical(F64)];
+    let helpers = [(F32, F32), (F64, F64), (I32, I32)];
+    let mut signatures: Vec<Signature> = helpers.into_iter().map(|(param, result)| Signature { params: vec![param], result }).collect();
+    let mut bodies = vec![canonical(F32), canonical(F64), touch()];
     for _ in 0..count {
         let params = (0..random.below(5)).map(|_| pick(random, &TYPES)).collect();
         signatures.push(Signature { params, result: pick(random, &TYPES) });
@@ -142,6 +144,20 @@ fn canonical(ty: u8) -> Vec<u8> {
         out.extend(f64::NAN.to_bits().to_le_bytes());
     }
     out.extend([0x20, 0, 0x20, 0, if ty == F32 { 0x5b } else { 0x61 }, 0x1b, 0x0b]);
+    out
+}
+
+/// Changes every global but the fuel, and the eight bytes at the address that it is given.
+fn touch() -> Vec<u8> {
+    let mut out = vec![0];
+    out.extend([0x23, 1, 0x41, 1, 0x6a, 0x24, 1]); // i32 + 1
+    out.extend([0x23, 2, 0x42, 3, 0x7c, 0x24, 2]); // i64 + 3
+    out.extend([0x23, 1, 0xb2, 0x24, 3, 0x23, 2, 0xb9, 0x24, 4]); // The others, made from those.
+    let address = [0x20, 0, 0x41, 0xff, 0x1f, 0x71];
+    out.extend(address);
+    out.extend(address);
+    out.extend([0x29, 0, 0, 0x42, 0x7f, 0x85, 0x37, 0, 0]); // All bits the other way round.
+    out.extend([0x23, 1, 0x0b]);
     out
 }
 
@@ -614,14 +630,28 @@ impl Body<'_> {
             body.out.push(0x41);
             signed(&mut body.out, value);
         };
-        match self.random.below(4) {
-            0 => {
-                let global = 1 + TYPES.iter().position(|t| *t == ty).unwrap() as u8;
+        let global = 1 + TYPES.iter().position(|t| *t == ty).unwrap() as u8;
+        match self.random.below(6) {
+            kind @ (0 | 1) => {
+                // By a function.
+                let read = |body: &mut Self| {
+                    if kind == 0 {
+                        return body.out.extend([0x23, global]);
+                    }
+                    constant(body, at);
+                    body.out.extend([load, 0, 0]);
+                };
+                read(self);
+                constant(self, at);
+                self.out.extend([0x10, TOUCH as u8, 0x1a]);
+                read(self);
+            }
+            2 => {
                 self.out.extend([0x23, global]);
                 self.value(ty, depth);
                 self.out.extend([0x24, global, 0x23, global]);
             }
-            1 => {
+            3 => {
                 constant(self, at);
                 self.out.extend([load, 0, 0]);
                 constant(self, at);
