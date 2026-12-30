@@ -21,7 +21,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
     // What the converter does not do.
     for off in [
-        "exceptions", "gc", "memory64", "multi-value", "reference-types", "relaxed-simd", "simd", "tail-call", "threads"
+        "exceptions", "gc", "memory64", "multi-value", "reference-types", "relaxed-simd", "tail-call", "threads"
         "wide-arithmetic", "extended-const", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
@@ -29,6 +29,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     }
     // Half of the modules avoid traps, to get further. Which NaN an operation gives is up to the engine.
     let numbers = [
+        ("--simd-enabled", "${r.below(3) > 0}")
         ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${r.below(3) == 0}"), ("--canonicalize-nans", "true")
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
         ("--max-imports", "0"), ("--min-funcs", "1"), ("--max-funcs", "${1 + r.below(12)}"), ("--max-instructions", "${20 + r.below(400)}")
@@ -47,6 +48,7 @@ priv fn random_value(mut r: Random, ty: u8) -> Constant {
     let edge = r.below(2) == 0
     let bits = if edge { EDGES[r.below(10)] } else { r.bits() }
     let odd = ODD[r.below(12)]
+    if ty == V128 { return constant("v128", "$bits,${if edge { odd } else { r.bits() }}") }
     let (kind, value) = match ty {
         I32 => ("i32", bits & 0xffff_ffff)
         I64 => ("i64", bits)
@@ -56,7 +58,13 @@ priv fn random_value(mut r: Random, ty: u8) -> Constant {
     constant(kind, "$value")
 }
 
+/// The value of a vector is two numbers with a comma in between, the lower one first.
 priv fn constant(kind: str, value: str) -> Constant {
+    if cut(value, ",") is .Some((low, high)) {
+        let items = std.buf.new<std.json.Value>()
+        for half in [low, high] { items.push(std.json.Value.Str { value: half.clone() }) }
+        return Constant { kind: kind.clone(), value: .Some(std.json.Value.List { items }), lane_type: .Some("i64") }
+    }
     Constant { kind: kind.clone(), value: .Some(std.json.Value.Str { value: value.clone() }), lane_type: .None }
 }
 
@@ -205,5 +213,6 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
 /// The number of a constant as text.
 fn Constant.text(c: Constant) -> str {
     let .Some(value) = c.value else { return "" }
+    if value is .List { items } { return "${items.get(0).as_str() ?? ""},${items.get(1).as_str() ?? ""}" }
     value.as_str() ?? ""
 }

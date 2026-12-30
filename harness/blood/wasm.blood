@@ -22,6 +22,7 @@ const I32: u8 = 0x7f
 const I64: u8 = 0x7e
 const F32: u8 = 0x7d
 const F64: u8 = 0x7c
+const V128: u8 = 0x7b
 
 struct Bytes { bytes: Vec<u8>, at: u64 }
 

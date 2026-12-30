@@ -631,6 +631,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         GLOBAL => {
             e.put("g.g")
             e.number(n.a)
+            // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
+            if n.b == 1 { e.put(".clone()") }
         }
         MEM_SIZE => e.put("g.pages")
         MEM_GROW => {

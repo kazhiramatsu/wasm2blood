@@ -70,7 +70,14 @@ int main(int argc, char **argv) {
       if (!strncmp(word, "i32", 3)) v->kind = WASMTIME_I32, v->of.i32 = (int32_t)bits;
       else if (!strncmp(word, "i64", 3)) v->kind = WASMTIME_I64, v->of.i64 = (int64_t)bits;
       else if (!strncmp(word, "f32", 3)) v->kind = WASMTIME_F32, memcpy(&v->of.f32, &(uint32_t){bits}, 4);
-      else v->kind = WASMTIME_F64, memcpy(&v->of.f64, &bits, 8);
+      else if (!strncmp(word, "f64", 3)) v->kind = WASMTIME_F64, memcpy(&v->of.f64, &bits, 8);
+      else {
+        // Two numbers with a comma in between, the lower half first.
+        char *next;
+        uint64_t halves[2] = {strtoull(word + 5, &next, 10)};
+        halves[1] = strtoull(next + 1, NULL, 10);
+        v->kind = WASMTIME_V128, memcpy(&v->of.v128, halves, 16);
+      }
     }
     wasm_functype_t *type = wasmtime_func_type(context, &item.of.func);
     size_t given = wasm_functype_results(type)->size;
@@ -84,13 +91,14 @@ int main(int argc, char **argv) {
       return 0;
     }
     uint32_t half;
-    uint64_t whole;
+    uint64_t whole, halves[2];
     if (!given) puts("nothing");
     else switch (results[0].kind) {
       case WASMTIME_I32: printf("i32:%" PRIu32 "\n", (uint32_t)results[0].of.i32); break;
       case WASMTIME_I64: printf("i64:%" PRIu64 "\n", (uint64_t)results[0].of.i64); break;
       case WASMTIME_F32: memcpy(&half, &results[0].of.f32, 4); printf("f32:%" PRIu32 "\n", half); break;
       case WASMTIME_F64: memcpy(&whole, &results[0].of.f64, 8); printf("f64:%" PRIu64 "\n", whole); break;
+      case WASMTIME_V128: memcpy(halves, &results[0].of.v128, 16); printf("v128:%" PRIu64 ",%" PRIu64 "\n", halves[0], halves[1]); break;
       default: fail("a result of another type");
     }
     if (memory.kind == WASMTIME_EXTERN_MEMORY) {

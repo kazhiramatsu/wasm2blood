@@ -38,6 +38,58 @@ pub struct Step {
 @derive(std.Json)
 pub struct Script { commands: Vec<Step> }
 
+/// The bits of a number or, with `high`, of a vector.
+@derive(Copy, Eq)
+pub struct Bits { low: u64, high: u64 = 0 }
+
+/// A constant that a test expects: the bits that count, and what they have to be.
+@derive(Copy)
+pub struct Pattern { mask: Bits, want: Bits }
+
+/// The size of a number or of a lane in bits.
+priv fn size_of(kind: str) -> Option<u32> {
+    match kind { "i8" => .Some(8), "i16" => .Some(16), "i32" | "f32" => .Some(32), "i64" | "f64" => .Some(64), _ => .None }
+}
+
+/// The bits of a number, which may be negative.
+priv fn number_bits(text: str) -> Option<u64> {
+    if text.starts_with("-") { .Some((std.num.parse_i64(text) catch { _ => return .None }).to_u64()) } else { .Some(std.num.parse_u64(text) catch { _ => return .None }) }
+}
+
+/// The mask and the bits of a number or a lane.
+priv fn expected(kind: str, text: str) -> Option<(u64, u64)> {
+    if text == "nan:canonical" { return .Some(if kind == "f32" { (0x7fff_ffff, 0x7fc0_0000) } else { (std.u64.MAX >> 1, 0x7ff8u64 << 48) }) }
+    if text == "nan:arithmetic" { return .Some(if kind == "f32" { (0x7fc0_0000, 0x7fc0_0000) } else { (0x7ff8u64 << 48, 0x7ff8u64 << 48) }) }
+    let mask = std.u64.MAX >> (64 - size_of(kind)?)
+    .Some((mask, number_bits(text)? & mask))
+}
+
+/// Nothing if it is no number and no vector.
+fn Constant.pattern(c: Constant) -> Option<Pattern> {
+    let .Some(value) = c.value else { return .None }
+    if c.kind != "v128" {
+        let (mask, want) = expected(c.kind, value.as_str()?)?
+        return .Some(Pattern { mask: Bits { low: mask }, want: Bits { low: want } })
+    }
+    let lane = c.lane_type?
+    let size = size_of(lane)?
+    let .List { items } = value else { return .None }
+    let all = Pattern { mask: Bits { low: 0 }, want: Bits { low: 0 } }
+    let at = 0u32
+    for n in 0..items.len() {
+        let (mask, want) = expected(lane, items.get(n).as_str()?)?
+        if at < 64 {
+            all.mask.low = all.mask.low | mask << at
+            all.want.low = all.want.low | want << at
+        } else {
+            all.mask.high = all.mask.high | mask << (at - 64)
+            all.want.high = all.want.high | want << (at - 64)
+        }
+        at += size
+    }
+    if at == 128 { .Some(all) } else { .None }
+}
+
 /// A test file by name, with its modules in `dir`.
 pub struct Test { name: str, dir: str, steps: Vec<Step> }
 
@@ -69,13 +121,15 @@ fn Tools.official_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine }
     remove(to)?
     make_dir(to)?
     let commands: Vec<Program> = []
-    for file in names(from) {
-        if !file.ends_with(".wast") { continue }
-        let name = file[0..file.len() - 5].clone()
-        if !only.is_empty() && !only.contains(name) { continue }
-        commands.push(t.wasm_tools([
-            "json-from-wast", "--allow-confusing-unicode", "true", "$from/$file", "-o", "$to/$name.json", "--wasm-dir", "$to"
-        ])?)
+    for part in [from, "$from/simd"] {
+        for file in names(part) {
+            if !file.ends_with(".wast") { continue }
+            let name = file[0..file.len() - 5].clone()
+            if !only.is_empty() && !only.contains(name) { continue }
+            commands.push(t.wasm_tools([
+                "json-from-wast", "--allow-confusing-unicode", "true", "$part/$file", "-o", "$to/$name.json", "--wasm-dir", "$to"
+            ])?)
+        }
     }
     for done in t.batch(commands, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
     read_tests(to, only)?
