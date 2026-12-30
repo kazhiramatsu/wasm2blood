@@ -1,0 +1,44 @@
+name: Clang
+
+# Temporary: the same measurements with two versions of Clang, on one host.
+on:
+  push:
+    branches: ['try/clang20']
+
+permissions:
+  contents: read
+
+jobs:
+  both:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/tools
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: git fetch --depth 1 origin kpi && git worktree add --detach "$RUNNER_TEMP/a" FETCH_HEAD && cp -r "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+      - name: Clang 18
+        run: |
+          clang --version | head -1
+          ./harness.sh measure --out "$RUNNER_TEMP/a" || true
+          cp target/harness/results.tsv 18.tsv
+      - name: Clang 20
+        run: |
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 > /dev/null
+          for n in clang clang++; do sudo ln -sf "$(command -v $n-20)" /usr/local/bin/$n; done
+          sudo ln -sf "$(command -v ld.lld-20)" /usr/local/bin/ld.lld
+          hash -r; clang --version | head -1; clang++ --version | head -1
+          rm -rf target
+          ./harness.sh measure --out "$RUNNER_TEMP/b" || true
+          cp target/harness/results.tsv 20.tsv
+      - name: Compare
+        if: always()
+        run: |
+          join -a1 -a2 -e- -o 0,1.2,2.2 -t "$(printf '\t')" <(sort 18.tsv) <(sort 20.tsv) | awk -F'\t' 'BEGIN{print "name 18 20 ratio"} {r=($2+0)?$3/$2:0; printf "@@ %-44s %12s %12s %.3f\n",$1,substr($2,1,10),substr($3,1,10),r}'
