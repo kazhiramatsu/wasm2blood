@@ -1,0 +1,787 @@
+
+// Files, for modules that open some. They go through `std.sys.Fs`, and a module only comes to what is in the directories that it was
+// given: every name on the way is looked at first, and neither `..` nor a symbolic link leads out of the directory that it starts from.
+
+/// A directory that a module may use.
+pub struct Directory {
+  /// What the module calls it, like `/` or `/data`.
+  name: str
+  /// Where it is.
+  path: str
+  /// Whether the module may change it, and what is in it.
+  writable: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum WasiKind {
+  Closed
+  /// The standard input or one of the outputs. `raw` says which.
+  Standard
+  Directory
+  File
+  /// Something without places in it, such as a pipe.
+  Stream
+}
+
+/// What a descriptor of the module stands for.
+pub struct WasiFile {
+  priv kind: WasiKind = .Closed
+  /// The descriptor of the host, if it is a file.
+  priv raw: i32 = -1i32
+  /// Of a directory: where it is, its name if it is open from the start, whether it may be changed, and what is in it.
+  priv path: str = ""
+  priv name: Option<str> = .None
+  priv writable: bool = false
+  priv entries: Vec<std.sys.DirEntry> = []
+  /// Where the next bytes are read or written.
+  priv at: u64 = 0u64
+  priv flags: u64 = 0u64
+  priv rights: u64 = 0u64
+  priv inherited: u64 = 0u64
+}
+
+priv const WASI_ACCES: i32 = 2i32
+priv const WASI_EXIST: i32 = 20i32
+priv const WASI_ILSEQ: i32 = 25i32
+priv const WASI_ISDIR: i32 = 31i32
+priv const WASI_LOOP: i32 = 32i32
+priv const WASI_NAMETOOLONG: i32 = 37i32
+priv const WASI_NOENT: i32 = 44i32
+priv const WASI_NOTDIR: i32 = 54i32
+priv const WASI_NOTSUP: i32 = 58i32
+priv const WASI_PERM: i32 = 63i32
+priv const WASI_ROFS: i32 = 69i32
+priv const WASI_NOTCAPABLE: i32 = 76i32
+
+// Rights that matter here, and all that a directory or a file may have. A directory has none to cut a file by its name: the right to
+// write does that.
+priv const WASI_READ: u64 = 2u64
+priv const WASI_WRITE: u64 = 64u64
+priv const WASI_ALLOCATE: u64 = 256u64
+priv const WASI_SET_SIZE: u64 = 0x40_0000u64
+priv const WASI_OF_DIRECTORIES: u64 = 0x0fb7_fe18u64
+priv const WASI_OF_FILES: u64 = 0x08e0_01ffu64
+
+priv const WASI_APPEND: u64 = 1u64
+
+priv fn wasi_files(directories: Vec<Directory>) -> Vec<WasiFile> {
+  let all: Vec<WasiFile> = []
+  for raw in 0i32..3i32 { all.push(WasiFile { kind: .Standard, raw: raw }) }
+  for d in directories {
+    all.push(WasiFile {
+      kind: .Directory, path: d.path.clone(), name: .Some(d.name.clone()), writable: d.writable, rights: WASI_OF_DIRECTORIES
+      inherited: WASI_OF_DIRECTORIES | WASI_OF_FILES
+    })
+  }
+  all
+}
+
+priv fn wasi_failure(error: std.sys.IoError) -> i32 {
+  match error.kind {
+    .NotFound => WASI_NOENT
+    .Denied => WASI_ACCES
+    .Exists => WASI_EXIST
+    .NotDir => WASI_NOTDIR
+    .IsDir => WASI_ISDIR
+    .Invalid => WASI_INVAL
+    .NotEmpty => 55i32
+    .TimedOut => 73i32
+    .BrokenPipe => 64i32
+    .UnexpectedEof => WASI_IO
+    .WouldBlock => 6i32
+    .NotPermitted => WASI_PERM
+    .Other(code) => if code == std.os.ELOOP { WASI_LOOP } else if code == std.os.ENAMETOOLONG { WASI_NAMETOOLONG } else if code == std.os.ENOSPC { 51i32 }
+      else if code == std.os.EROFS { WASI_ROFS } else if code == std.os.EXDEV { 75i32 } else if code == std.os.EMFILE { 33i32 } else if code == std.os.EBADF { WASI_BADF }
+      else if code == std.os.ESPIPE { WASI_SPIPE } else if code == std.os.EFBIG { 22i32 } else if code == std.os.EBUSY { 10i32 } else if code == std.os.ENOSYS { WASI_NOSYS }
+      else if code == std.os.ENOTSUP { WASI_NOTSUP } else { WASI_IO }
+  }
+}
+
+/// The kind of what `fd` stands for.
+priv fn wasi_kind(g: G, fd: i32) -> WasiKind { if fd.to_u32().to_u64() < g.files.len() { g.files[fd.to_u32().to_u64()].kind } else { .Closed } }
+
+priv fn wasi_type(kind: std.sys.FileKind) -> u8 {
+  match kind {
+    .Dir => 3u8
+    .File => 4u8
+    .Symlink => 7u8
+    .Other => 0u8
+  }
+}
+
+// What the service does with an open file, by its number.
+
+priv fn wasi_read_at(raw: i32, at: u64, most: u64, mut into: std.bytes.Bytes) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { let _ = std.sys.Fs.read_at(fd, at, most, mut into)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv fn wasi_read_some(raw: i32, most: u64, mut into: std.bytes.Bytes) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { let _ = std.sys.Fs.read_some_max(fd, mut into, most)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv fn wasi_write_at(raw: i32, at: u64, bytes: [u8]) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { let _ = std.sys.Fs.write_at(fd, at, bytes)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv fn wasi_write_all(raw: i32, bytes: [u8]) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { std.sys.Fs.write_all(fd, bytes)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv fn wasi_cut(raw: i32, len: u64) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { std.sys.Fs.truncate(fd, len)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv fn wasi_flush(raw: i32, how: std.os.SyncMode) -> i32 needs { std.sys.Fs } {
+  let fd = std.os.from_raw(raw)
+  let failure: i32 = 0i32
+  try { std.sys.Fs.sync(fd, how)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  failure
+}
+
+priv enum WasiStat { Is { stat: std.sys.Stat }, Fails { number: i32 } }
+
+/// Of an open file or a directory.
+priv fn wasi_stat(file: WasiFile) -> WasiStat needs { std.sys.Fs } {
+  if file.kind == .Directory { return try { WasiStat.Is { stat: std.sys.Fs.lstat("${file.path}/.")? } } catch { e => WasiStat.Fails { number: wasi_failure(e) } } }
+  let fd = std.os.from_raw(file.raw)
+  let found = try { WasiStat.Is { stat: std.sys.Fs.stat_fd(fd)? } } catch { e => WasiStat.Fails { number: wasi_failure(e) } }
+  let _ = std.os.into_raw(move fd)
+  found
+}
+
+priv fn wasi_close(file: WasiFile) -> i32 needs { std.sys.Fs } {
+  if file.kind != .File && file.kind != .Stream { return 0i32 }
+  try {
+    std.sys.Fs.close(std.os.from_raw(file.raw))?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+/// Puts an open file where the first free descriptor is, behind the standard ones.
+priv fn wasi_place(mut g: G, move file: WasiFile) -> u64 {
+  let fd: u64 = 3
+  while fd < g.files.len() && g.files[fd].kind != .Closed { fd += 1 }
+  while g.files.len() <= fd { g.files.push(WasiFile { }) }
+  g.files[fd] = move file
+  fd
+}
+
+// Names.
+
+/// Where a name leads.
+priv struct WasiPath {
+  /// Not 0 if it leads nowhere.
+  failure: i32
+  path: str = ""
+  /// None if there is nothing yet, but its directory exists.
+  stat: Option<std.sys.Stat> = .None
+  /// Whether the name only fits a directory, like `a/`.
+  is_directory: bool = false
+}
+
+priv fn wasi_text(m: [u8], pages: i32, at: i32, len: i32) -> Option<str> {
+  let (from, size) = (at.to_u32().to_u64(), len.to_u32().to_u64())
+  if !wasi_has(pages, at, size) { return .None }
+  try { .Some(std.text.from_utf8_slice(m[from..from + size])?) } catch { _ => .None }
+}
+
+/// Follows a name from the directory `fd`, and with `follows` also a symbolic link at its end.
+priv fn wasi_follow(m: [u8], g: G, fd: i32, at: i32, len: i32, follows: bool) -> WasiPath needs { std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WasiPath { failure: WASI_BADF } }
+  if kind != .Directory { return WasiPath { failure: WASI_NOTDIR } }
+  if !wasi_has(g.pages, at, len.to_u32().to_u64()) { return WasiPath { failure: WASI_FAULT } }
+  let .Some(name) = wasi_text(m, g.pages, at, len) else { return WasiPath { failure: WASI_ILSEQ } }
+  if name.is_empty() { return WasiPath { failure: WASI_NOENT } }
+  if name.contains("\0") { return WasiPath { failure: WASI_INVAL } }
+  if name.starts_with("/") { return WasiPath { failure: WASI_PERM } }
+  // The names that are still to come, the last one first, and the directories that led here.
+  let left: Vec<str> = wasi_names(name)
+  let is_directory = wasi_wants_directory(name)
+  let way: Vec<str> = [g.files[fd.to_u32().to_u64()].path.clone()]
+  let links: i32 = 0i32
+  while left.len() > 0 {
+    let next = left[left.len() - 1].clone()
+    left.truncate(left.len() - 1)
+    if next == ".." {
+      if way.len() == 1 { return WasiPath { failure: WASI_PERM } }
+      way.truncate(way.len() - 1)
+      continue
+    }
+    // There, these lead elsewhere as well.
+    if std.os.target() is .Windows && (next.contains("\\") || next.contains(":")) { return WasiPath { failure: WASI_INVAL } }
+    let path = "${way[way.len() - 1]}/$next"
+    let stat = std.sys.Fs.lstat(path) catch {
+      e => {
+        if e.kind != .NotFound || left.len() > 0 { return WasiPath { failure: wasi_failure(e) } }
+        return WasiPath { failure: 0i32, path: path, is_directory: is_directory }
+      }
+    }
+    if stat.kind == .Symlink && (follows || is_directory || left.len() > 0) {
+      links += 1i32
+      if links > 40i32 { return WasiPath { failure: WASI_LOOP } }
+      let target = std.sys.Fs.read_link(path) catch { e => return WasiPath { failure: wasi_failure(e) } }
+      if target.starts_with("/") { return WasiPath { failure: WASI_PERM } }
+      if target.is_empty() { return WasiPath { failure: WASI_NOENT } }
+      if left.is_empty() && wasi_wants_directory(target) { is_directory = true }
+      for part in wasi_names(target) { left.push(part.clone()) }
+      continue
+    }
+    if left.is_empty() && stat.kind != .Dir { return WasiPath { failure: if is_directory { WASI_NOTDIR } else { 0i32 }, path: path, stat: .Some(stat), is_directory: is_directory } }
+    if stat.kind != .Dir { return WasiPath { failure: WASI_NOTDIR } }
+    way.push(path)
+  }
+  let path = way[way.len() - 1].clone()
+  let stat = std.sys.Fs.lstat("$path/.") catch { e => return WasiPath { failure: wasi_failure(e) } }
+  WasiPath { failure: 0i32, path: path, stat: .Some(stat), is_directory: true }
+}
+
+/// The parts of a name, the last one first.
+priv fn wasi_names(name: str) -> Vec<str> {
+  let all: Vec<str> = []
+  for part in name.split("/") { if !part.is_empty() && part != "." { all.push(part.clone()) } }
+  all.reverse()
+  all
+}
+
+priv fn wasi_wants_directory(name: str) -> bool { name.ends_with("/") || name.ends_with("/.") || name.ends_with("/..") || name == "." || name == ".." }
+
+/// The same, for something that is about to be changed: its directory has to be writable.
+priv fn wasi_change(m: [u8], g: G, fd: i32, at: i32, len: i32) -> WasiPath needs { std.sys.Fs } {
+  let place = wasi_follow(m, g, fd, at, len, false)
+  if place.failure == 0i32 && !g.files[fd.to_u32().to_u64()].writable { return WasiPath { failure: WASI_ROFS } }
+  place
+}
+
+priv fn files_path_open(
+  mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, len: i32, how: i32, rights: i64, inherited: i64, flags: i32, out: i32
+) -> i32 needs { Wasi, std.sys.Fs } {
+  let (creates, wants_directory, only_new, cuts) = (how & 1i32 != 0i32, how & 2i32 != 0i32, how & 4i32 != 0i32, how & 8i32 != 0i32)
+  if !wasi_has(g.pages, out, 4) { return WASI_FAULT }
+  if creates && wants_directory { return WASI_INVAL }
+  let place = wasi_follow(m, g, fd, at, len, lookup & 1i32 != 0i32 && !(creates && only_new))
+  if place.failure != 0i32 { return place.failure }
+  let writable = g.files[fd.to_u32().to_u64()].writable
+  let allowed = g.files[fd.to_u32().to_u64()].inherited
+  let (base, more) = (rights.to_u64() & allowed, inherited.to_u64() & allowed)
+  let (reads, writes) = (base & WASI_READ != 0, base & (WASI_WRITE | WASI_ALLOCATE | WASI_SET_SIZE) != 0)
+  let opened: std.sys.OpenHow = .ReadNonBlockNoFollow
+  let kind: WasiKind = .File
+  match place.stat {
+    .None => {
+      if !creates { return WASI_NOENT }
+      if place.is_directory { return WASI_ISDIR }
+      if !writable { return WASI_ROFS }
+      opened = .ReadWriteCreateNew
+    }
+    .Some(stat) => {
+      if creates && only_new { return WASI_EXIST }
+      match stat.kind {
+        .Symlink => return if wants_directory { WASI_NOTDIR } else { WASI_LOOP }
+        .Dir => {
+          if creates || cuts || writes { return WASI_ISDIR }
+          let file = WasiFile { kind: .Directory, path: place.path.clone(), writable: writable, rights: base & WASI_OF_DIRECTORIES, inherited: more }
+          wasi_set(mut m, out, wasi_place(mut g, move file))
+          return 0i32
+        }
+        .File => ()
+        .Other => { kind = .Stream }
+      }
+      if wants_directory { return WASI_NOTDIR }
+      if (writes || cuts) && !writable { return WASI_ROFS }
+      if writes || cuts { opened = if reads || cuts && !writes { .ReadWriteNoFollow } else { .WriteOnlyNoFollow } } else if kind == .Stream { opened = .Read }
+    }
+  }
+  let raw: i32 = 0i32
+  try { raw = std.os.into_raw(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(place.path), opened, 0o666u32)?) } catch { e => return wasi_failure(e) }
+  let file = WasiFile { kind: kind, raw: raw, flags: flags.to_u32().to_u64() & 31u64, rights: base & WASI_OF_FILES, inherited: more }
+  if cuts && kind == .File {
+    let failure = wasi_cut(raw, 0)
+    if failure != 0i32 {
+      let _ = wasi_close(file)
+      return failure
+    }
+  }
+  wasi_set(mut m, out, wasi_place(mut g, move file))
+  0i32
+}
+
+priv fn files_path_create_directory(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let place = wasi_change(m, g, fd, at, len)
+  if place.failure != 0i32 { return if place.failure == WASI_NOTDIR && place.stat is .Some(_) { WASI_EXIST } else { place.failure } }
+  if place.stat is .Some(_) { return WASI_EXIST }
+  try {
+    std.sys.Fs.create_dir_mode(place.path, 0o777u32)?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_path_remove_directory(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let place = wasi_change(m, g, fd, at, len)
+  if place.failure != 0i32 { return place.failure }
+  let .Some(stat) = place.stat else { return WASI_NOENT }
+  if stat.kind != .Dir { return WASI_NOTDIR }
+  if place.path == g.files[fd.to_u32().to_u64()].path { return WASI_INVAL }
+  wasi_remove(place.path)
+}
+
+priv fn files_path_unlink_file(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let place = wasi_change(m, g, fd, at, len)
+  if place.failure != 0i32 { return place.failure }
+  let .Some(stat) = place.stat else { return WASI_NOENT }
+  if stat.kind == .Dir { return WASI_ISDIR }
+  wasi_remove(place.path)
+}
+
+priv fn wasi_remove(path: str) -> i32 needs { std.sys.Fs } {
+  try {
+    std.sys.Fs.remove(path)?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_path_rename(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32, to_fd: i32, to: i32, to_len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let (old, new) = (wasi_change(m, g, fd, at, len), wasi_change(m, g, to_fd, to, to_len))
+  if old.failure != 0i32 { return old.failure }
+  if new.failure != 0i32 { return new.failure }
+  let .Some(stat) = old.stat else { return WASI_NOENT }
+  // The directory itself is part of one that the module may know nothing about.
+  if old.path == g.files[fd.to_u32().to_u64()].path || new.path == g.files[to_fd.to_u32().to_u64()].path { return WASI_INVAL }
+  if new.is_directory && stat.kind != .Dir { return if new.stat is .Some(_) { WASI_ISDIR } else { WASI_NOTDIR } }
+  try {
+    std.sys.Fs.rename(old.path, new.path)?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_path_link(mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, len: i32, to_fd: i32, to: i32, to_len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  // Following a link here is not worth it: nobody does.
+  if lookup & 1i32 != 0i32 { return WASI_INVAL }
+  let (old, new) = (wasi_change(m, g, fd, at, len), wasi_change(m, g, to_fd, to, to_len))
+  if old.failure != 0i32 { return old.failure }
+  if new.failure != 0i32 { return if new.stat is .Some(_) { WASI_EXIST } else { new.failure } }
+  let .Some(stat) = old.stat else { return WASI_NOENT }
+  if new.stat is .Some(_) { return WASI_EXIST }
+  if stat.kind == .Dir { return WASI_PERM }
+  if new.is_directory { return WASI_NOENT }
+  try {
+    std.sys.Fs.link_os(std.path.OsPath.from_str(old.path), std.path.OsPath.from_str(new.path))?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_path_symlink(mut m: [u8], mut g: G, target: i32, target_len: i32, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if !wasi_has(g.pages, target, target_len.to_u32().to_u64()) { return WASI_FAULT }
+  let .Some(old) = wasi_text(m, g.pages, target, target_len) else { return WASI_ILSEQ }
+  if old.is_empty() { return WASI_NOENT }
+  if old.contains("\0") { return WASI_INVAL }
+  // Nobody could follow it from here, but others would.
+  if old.starts_with("/") { return WASI_PERM }
+  let place = wasi_change(m, g, fd, at, len)
+  if place.failure != 0i32 { return if place.stat is .Some(_) { WASI_EXIST } else { place.failure } }
+  if place.stat is .Some(_) { return WASI_EXIST }
+  if place.is_directory { return WASI_NOENT }
+  try {
+    std.sys.Fs.symlink(old, place.path)?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_path_readlink(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32, buffer: i32, room: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let (to, most) = (buffer.to_u32().to_u64(), room.to_u32().to_u64())
+  if !wasi_has(g.pages, buffer, most) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
+  let place = wasi_follow(m, g, fd, at, len, false)
+  if place.failure != 0i32 { return place.failure }
+  let .Some(stat) = place.stat else { return WASI_NOENT }
+  if stat.kind != .Symlink { return WASI_INVAL }
+  let target = std.sys.Fs.read_link(place.path) catch { e => return wasi_failure(e) }
+  let size = if target.len() < most { target.len() } else { most }
+  let bytes: [u8] = target
+  let _n: u64 = std.slice.copy_from(mut m[to..to + size], bytes[0..size])
+  wasi_set(mut m, out, size)
+  0i32
+}
+
+/// 64 bytes about a file.
+priv fn wasi_set_stat(mut m: [u8], out: i32, stat: std.sys.Stat) {
+  let at = out.to_u32().to_u64()
+  std.bytes.store_u64_le_slice(mut m, at, stat.dev)
+  std.bytes.store_u64_le_slice(mut m, at + 8, stat.inode)
+  std.bytes.store_u64_le_slice(mut m, at + 16, wasi_type(stat.kind).to_u64())
+  std.bytes.store_u64_le_slice(mut m, at + 24, stat.nlink)
+  std.bytes.store_u64_le_slice(mut m, at + 32, stat.len)
+  // When it was read last is not known.
+  std.bytes.store_u64_le_slice(mut m, at + 40, 0)
+  std.bytes.store_u64_le_slice(mut m, at + 48, stat.modified.ns.to_u64())
+  std.bytes.store_u64_le_slice(mut m, at + 56, stat.changed.ns.to_u64())
+}
+
+priv fn files_path_filestat_get(mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, len: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if !wasi_has(g.pages, out, 64) { return WASI_FAULT }
+  let place = wasi_follow(m, g, fd, at, len, lookup & 1i32 != 0i32)
+  if place.failure != 0i32 { return place.failure }
+  let .Some(stat) = place.stat else { return WASI_NOENT }
+  wasi_set_stat(mut m, out, stat)
+  0i32
+}
+
+priv fn files_fd_filestat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if !wasi_has(g.pages, out, 64) { return WASI_FAULT }
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  if kind == .Standard {
+    for i in 0i32..8i32 { wasi_set64(mut m, out + i * 8i32, 0) }
+    wasi_set64(mut m, out + 16i32, if Wasi.is_terminal(g.files[fd.to_u32().to_u64()].raw) { 2u64 } else { 0u64 })
+    return 0i32
+  }
+  match wasi_stat(g.files[fd.to_u32().to_u64()]) {
+    .Is(stat) => {
+      wasi_set_stat(mut m, out, stat)
+      0i32
+    }
+    .Fails(number) => number
+  }
+}
+
+/// A time that is to be set. None if `flags` ask for two at once.
+priv fn wasi_time(value: i64, flags: i32) -> Option<std.sys.FileTime> {
+  match flags & 3i32 {
+    0i32 => .Some(.Omit)
+    1i32 => .Some(.At { value: std.time.Timestamp { ns: value } })
+    2i32 => .Some(.Now)
+    _ => .None
+  }
+}
+
+priv fn files_fd_filestat_set_times(mut m: [u8], mut g: G, fd: i32, read: i64, written: i64, flags: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  let .Some(first) = wasi_time(read, flags) else { return WASI_INVAL }
+  let .Some(second) = wasi_time(written, flags >> 2i32) else { return WASI_INVAL }
+  let n = fd.to_u32().to_u64()
+  if kind == .Directory {
+    if !g.files[n].writable { return WASI_ROFS }
+    return try {
+      std.sys.Fs.set_times("${g.files[n].path}/.", first, second)?
+      0i32
+    } catch { e => wasi_failure(e) }
+  }
+  if kind != .File { return WASI_INVAL }
+  let file = std.os.from_raw(g.files[n].raw)
+  let failure: i32 = 0i32
+  try { std.sys.Fs.set_times_fd(file, first, second)? } catch { e => { failure = wasi_failure(e) } }
+  let _ = std.os.into_raw(move file)
+  failure
+}
+
+priv fn files_path_filestat_set_times(
+  mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, len: i32, read: i64, written: i64, flags: i32
+) -> i32 needs { Wasi, std.sys.Fs } {
+  let .Some(first) = wasi_time(read, flags) else { return WASI_INVAL }
+  let .Some(second) = wasi_time(written, flags >> 2i32) else { return WASI_INVAL }
+  let place = wasi_follow(m, g, fd, at, len, lookup & 1i32 != 0i32)
+  if place.failure != 0i32 { return place.failure }
+  if place.stat is .None { return WASI_NOENT }
+  if !g.files[fd.to_u32().to_u64()].writable { return WASI_ROFS }
+  try {
+    std.sys.Fs.set_times_nofollow(place.path, first, second)?
+    0i32
+  } catch { e => wasi_failure(e) }
+}
+
+priv fn files_fd_filestat_set_size(mut m: [u8], mut g: G, fd: i32, size: i64) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  if kind != .File || size < 0i64 { return WASI_INVAL }
+  let n = fd.to_u32().to_u64()
+  if g.files[n].rights & (WASI_WRITE | WASI_SET_SIZE) == 0 { return WASI_BADF }
+  wasi_cut(g.files[n].raw, size.to_u64())
+}
+
+/// Makes a file long enough. It does not reserve anything.
+priv fn files_fd_allocate(mut m: [u8], mut g: G, fd: i32, from: i64, len: i64) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  if kind == .Directory { return WASI_ISDIR }
+  if kind != .File || from < 0i64 || len <= 0i64 { return WASI_INVAL }
+  let n = fd.to_u32().to_u64()
+  if g.files[n].rights & (WASI_WRITE | WASI_ALLOCATE) == 0 { return WASI_BADF }
+  match wasi_stat(g.files[n]) {
+    .Is(stat) => if from.to_u64() + len.to_u64() > stat.len { wasi_cut(g.files[n].raw, from.to_u64() + len.to_u64()) } else { 0i32 }
+    .Fails(number) => number
+  }
+}
+
+priv fn files_fd_advise(mut m: [u8], mut g: G, fd: i32, from: i64, len: i64, advice: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed || kind == .Directory { return WASI_BADF }
+  if kind != .File { return WASI_SPIPE }
+  if advice.to_u32() > 5 || from < 0i64 || len < 0i64 { WASI_INVAL } else { 0i32 }
+}
+
+priv fn files_fd_sync(mut m: [u8], mut g: G, fd: i32) -> i32 needs { Wasi, std.sys.Fs } { wasi_sync(g, fd, .Stable) }
+priv fn files_fd_datasync(mut m: [u8], mut g: G, fd: i32) -> i32 needs { Wasi, std.sys.Fs } { wasi_sync(g, fd, .Ordered) }
+
+priv fn wasi_sync(g: G, fd: i32, how: std.os.SyncMode) -> i32 needs { std.sys.Fs } {
+  match wasi_kind(g, fd) {
+    .Closed => WASI_BADF
+    .Directory => 0i32
+    .File => wasi_flush(g.files[fd.to_u32().to_u64()].raw, how)
+    _ => WASI_INVAL
+  }
+}
+
+priv fn files_fd_close(mut m: [u8], mut g: G, fd: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if wasi_kind(g, fd) == .Closed { return WASI_BADF }
+  let file = std.mem.replace(mut g.files[fd.to_u32().to_u64()], WasiFile { })
+  wasi_close(file)
+}
+
+/// There are no sockets.
+priv fn files_sock_shutdown(mut m: [u8], mut g: G, fd: i32, how: i32) -> i32 needs { Wasi, std.sys.Fs } { if wasi_kind(g, fd) == .Closed { WASI_BADF } else { WASI_NOTSOCK } }
+
+/// `to` stands for the file of `fd` from now on, and `fd` for none.
+priv fn files_fd_renumber(mut m: [u8], mut g: G, fd: i32, to: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if wasi_kind(g, fd) == .Closed || wasi_kind(g, to) == .Closed { return WASI_BADF }
+  if fd == to { return 0i32 }
+  let file = std.mem.replace(mut g.files[fd.to_u32().to_u64()], WasiFile { })
+  let old = std.mem.replace(mut g.files[to.to_u32().to_u64()], move file)
+  let _ = wasi_close(old)
+  0i32
+}
+
+priv fn files_fd_prestat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if wasi_kind(g, fd) != .Directory { return WASI_BADF }
+  let .Some(name) = g.files[fd.to_u32().to_u64()].name else { return WASI_BADF }
+  if !wasi_has(g.pages, out, 8) { return WASI_FAULT }
+  wasi_set(mut m, out, 0)
+  wasi_set(mut m, out + 4i32, name.len())
+  0i32
+}
+
+priv fn files_fd_prestat_dir_name(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  if wasi_kind(g, fd) != .Directory { return WASI_BADF }
+  let .Some(name) = g.files[fd.to_u32().to_u64()].name else { return WASI_BADF }
+  if len.to_u32().to_u64() < name.len() { return WASI_NAMETOOLONG }
+  if !wasi_has(g.pages, at, name.len()) { return WASI_FAULT }
+  let to = at.to_u32().to_u64()
+  let _n: u64 = std.slice.copy_from(mut m[to..to + name.len()], name)
+  0i32
+}
+
+priv fn files_fd_fdstat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  let n = fd.to_u32().to_u64()
+  if kind == .Standard { return wasi_fd_fdstat_get(mut m, g.pages, g.files[n].raw, out) }
+  if !wasi_has(g.pages, out, 24) { return WASI_FAULT }
+  let ty: u64 = if kind == .Directory { 3 } else if kind == .File { 4 } else { 0 }
+  wasi_set64(mut m, out, ty | g.files[n].flags << 16)
+  wasi_set64(mut m, out + 8i32, g.files[n].rights)
+  wasi_set64(mut m, out + 16i32, g.files[n].inherited)
+  0i32
+}
+
+priv fn files_fd_fdstat_set_flags(mut m: [u8], mut g: G, fd: i32, flags: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed || kind == .Directory { return WASI_BADF }
+  if flags.to_u32() > 31 { return WASI_INVAL }
+  g.files[fd.to_u32().to_u64()].flags = flags.to_u32().to_u64()
+  0i32
+}
+
+/// Rights can only be given up.
+priv fn files_fd_fdstat_set_rights(mut m: [u8], mut g: G, fd: i32, rights: i64, inherited: i64) -> i32 needs { Wasi, std.sys.Fs } {
+  if wasi_kind(g, fd) == .Closed { return WASI_BADF }
+  let n = fd.to_u32().to_u64()
+  if rights.to_u64() & ~g.files[n].rights != 0 || inherited.to_u64() & ~g.files[n].inherited != 0 { return WASI_NOTCAPABLE }
+  g.files[n].rights = rights.to_u64()
+  g.files[n].inherited = inherited.to_u64()
+  0i32
+}
+
+// Reading and writing.
+
+/// Reads from `at` on, or where the last one ended.
+priv fn wasi_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
+  let n = fd.to_u32().to_u64()
+  if g.files[n].rights & WASI_READ == 0 { return WASI_BADF }
+  if !wasi_buffers(m, g.pages, list, count) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let room: u64 = 0
+  for i in 0..many { room += wasi_get(m, first + i * 8 + 4) }
+  let got = std.bytes.Bytes.new()
+  let failure: i32 = 0i32
+  if room > 0 { failure = if g.files[n].kind == .Stream { wasi_read_some(g.files[n].raw, room, mut got) } else { wasi_read_at(g.files[n].raw, at ?? g.files[n].at, room, mut got) } }
+  if failure != 0i32 { return failure }
+  wasi_set(mut m, out, wasi_scatter(mut m, first, many, got))
+  if at is .None { g.files[n].at += got.len() }
+  0i32
+}
+
+/// Spreads bytes over the buffers of a list. Returns how many there were.
+priv fn wasi_scatter(mut m: [u8], first: u64, many: u64, bytes: [u8]) -> u64 {
+  let done: u64 = 0
+  for i in 0..many {
+    let (from, len, left) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4), bytes.len() - done)
+    let size = if len < left { len } else { left }
+    let _n: u64 = std.slice.copy_from(mut m[from..from + size], bytes[done..done + size])
+    done += size
+  }
+  done
+}
+
+priv fn wasi_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
+  let n = fd.to_u32().to_u64()
+  if g.files[n].rights & WASI_WRITE == 0 { return WASI_BADF }
+  if !wasi_buffers(m, g.pages, list, count) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
+  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let (raw, is_stream) = (g.files[n].raw, g.files[n].kind == .Stream)
+  let to = at ?? g.files[n].at
+  if g.files[n].flags & WASI_APPEND != 0 && !is_stream {
+    match wasi_stat(g.files[n]) {
+      .Is(stat) => { to = stat.len }
+      .Fails(number) => return number
+    }
+  }
+  let sum: u64 = 0
+  for i in 0..many {
+    let (from, len) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4))
+    if len == 0 { continue }
+    // The number has 32 bits.
+    if sum + len > 0xffff_ffffu64 { break }
+    let failure = if is_stream { wasi_write_all(raw, m[from..from + len]) } else { wasi_write_at(raw, to + sum, m[from..from + len]) }
+    if failure != 0i32 {
+      if sum == 0 { return failure }
+      break
+    }
+    sum += len
+  }
+  if at is .None { g.files[n].at = to + sum }
+  wasi_set(mut m, out, sum)
+  0i32
+}
+
+priv fn files_fd_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  match wasi_kind(g, fd) {
+    .Closed => WASI_BADF
+    .Standard => wasi_fd_read(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+    .Directory => WASI_ISDIR
+    _ => wasi_read(mut m, mut g, fd, list, count, .None, out)
+  }
+}
+
+priv fn files_fd_pread(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: i64, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  match wasi_kind(g, fd) {
+    .Closed => WASI_BADF
+    .Directory => WASI_ISDIR
+    .File => if at < 0i64 { WASI_INVAL } else { wasi_read(mut m, mut g, fd, list, count, .Some(at.to_u64()), out) }
+    _ => WASI_SPIPE
+  }
+}
+
+priv fn files_fd_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  match wasi_kind(g, fd) {
+    .Closed => WASI_BADF
+    .Standard => wasi_fd_write(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+    .Directory => WASI_ISDIR
+    _ => wasi_write(mut m, mut g, fd, list, count, .None, out)
+  }
+}
+
+priv fn files_fd_pwrite(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: i64, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  match wasi_kind(g, fd) {
+    .Closed => WASI_BADF
+    .Directory => WASI_ISDIR
+    .File => if at < 0i64 { WASI_INVAL } else { wasi_write(mut m, mut g, fd, list, count, .Some(at.to_u64()), out) }
+    _ => WASI_SPIPE
+  }
+}
+
+priv fn files_fd_seek(mut m: [u8], mut g: G, fd: i32, offset: i64, whence: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed || kind == .Directory { return WASI_BADF }
+  if kind != .File { return WASI_SPIPE }
+  if !wasi_has(g.pages, out, 8) { return WASI_FAULT }
+  let n = fd.to_u32().to_u64()
+  let base: i64 = 0i64
+  match whence {
+    0i32 => ()
+    1i32 => { base = g.files[n].at.to_i64() }
+    2i32 => match wasi_stat(g.files[n]) {
+      .Is(stat) => { base = stat.len.to_i64() }
+      .Fails(number) => return number
+    }
+    _ => return WASI_INVAL
+  }
+  let to = base.checked_add(offset) catch { _ => return WASI_INVAL }
+  if to < 0i64 { return WASI_INVAL }
+  g.files[n].at = to.to_u64()
+  wasi_set64(mut m, out, to.to_u64())
+  0i32
+}
+
+priv fn files_fd_tell(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } { files_fd_seek(mut m, mut g, fd, 0i64, 1i32, out) }
+
+/// Fills `room` bytes with entries, from number `cookie` on: 24 bytes for each and its name. The last one may be cut.
+priv fn files_fd_readdir(mut m: [u8], mut g: G, fd: i32, buffer: i32, room: i32, cookie: i64, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
+  let kind = wasi_kind(g, fd)
+  if kind == .Closed { return WASI_BADF }
+  if kind != .Directory { return WASI_NOTDIR }
+  let (to, most) = (buffer.to_u32().to_u64(), room.to_u32().to_u64())
+  if !wasi_has(g.pages, buffer, most) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
+  let n = fd.to_u32().to_u64()
+  // Everything is listed at the beginning, so that nothing comes twice if the directory changes.
+  if cookie == 0i64 || g.files[n].entries.is_empty() {
+    let all: Vec<std.sys.DirEntry> = [std.sys.DirEntry { name: ".", kind: .Dir }, std.sys.DirEntry { name: "..", kind: .Dir }]
+    try { for entry in std.sys.Fs.list(g.files[n].path)? { if entry.name != "." && entry.name != ".." { all.push(entry.clone()) } } } catch { e => return wasi_failure(e) }
+    g.files[n].entries = move all
+  }
+  let done: u64 = 0
+  let next = cookie.to_u64()
+  while next < g.files[n].entries.len() && done < most {
+    let name = g.files[n].entries[next].name.clone()
+    // What is above the directory is none of the module's business.
+    let path = "${g.files[n].path}/${if name == ".." { "." } else { name.clone() }}"
+    let inode: u64 = try { std.sys.Fs.lstat(path)?.inode } catch { _ => 0u64 }
+    let entry: Vec<u8> = Vec.filled(24, 0u8)
+    std.bytes.store_u64_le_slice(mut entry, 0, next + 1)
+    std.bytes.store_u64_le_slice(mut entry, 8, inode)
+    std.bytes.store_u32_le_slice(mut entry, 16, name.len().to_u32())
+    entry[20] = wasi_type(g.files[n].entries[next].kind)
+    entry.push_bytes(name)
+    let size = if entry.len() < most - done { entry.len() } else { most - done }
+    let _n: u64 = std.slice.copy_from(mut m[to + done..to + done + size], entry[0..size])
+    done += size
+    next += 1
+  }
+  wasi_set(mut m, out, done)
+  0i32
+}
+
+/// Closes all files of an instance that the module has left open. It needs none any more.
+pub fn close_files(mut i: Instance) needs { std.sys.Fs } {
+  for file in i.g.files { let _ = wasi_close(file) }
+  i.g.files.clear()
+}

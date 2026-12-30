@@ -14,7 +14,7 @@
 | `tails.wasm` | `src/tails.c` | this repository |
 | `simplelib.wasm` | wasmify, `testdata/simplelib_proto`, commit 7578e43 | `LICENSE.wasmify` |
 | `simplelib.request` | what protoc 29.3 sends to a plugin for `simplelib.proto` from there | `LICENSE.wasmify` |
-| `wasi.wat`, `callbacks.wat` | written by hand | this repository |
+| `wasi.wat`, `files.wat`, `callbacks.wat` | written by hand | this repository |
 | `words.zst`, `records.json` | generated from random numbers | this repository |
 
 Our own modules were built with wasi-sdk 35.

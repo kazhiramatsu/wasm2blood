@@ -98,6 +98,12 @@ fn Tools.build_app(t: Tools, dir: str, l: Library, definitions: str, body: str, 
 
 /// Builds `main` in a workspace with these packages. Returns the program.
 fn Tools.build_workspace(t: Tools, dir: str, packages: Vec<str>, main: str) -> str needs { Machine } fails { Failure } {
+    run(t.prepare_workspace(dir, packages, main)?)?
+    "$dir/app/app"
+}
+
+/// Writes such a package, and returns the command that builds it.
+fn Tools.prepare_workspace(t: Tools, dir: str, packages: Vec<str>, main: str) -> Program needs { Machine } fails { Failure } {
     let (members, deps) = ("", "")
     for name in packages {
         members.push("\"$name\", ")
@@ -107,8 +113,7 @@ fn Tools.build_workspace(t: Tools, dir: str, packages: Vec<str>, main: str) -> s
     write_text("$dir/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
     write_text("$dir/app/package.blood", "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [$deps]\n}\n")?
     write_text("$dir/app/main.blood", main)?
-    run(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))?
-    "$dir/app/app"
+    t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app")
 }
 
 /// Builds such a program and returns what it prints.

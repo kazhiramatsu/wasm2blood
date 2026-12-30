@@ -58,7 +58,10 @@ test "a package for a C++ library" {
         let dir = t.scratch("wasmify")?
         let plugin = "$dir/protoc-gen-wasmify-blood"
         run(t.blood(["build", "-o", plugin.clone()]).in_dir(t.at("wasmify")))?
-        assert generate(t, plugin, "names=calc", dir)? == "unknown option \"names=calc\"; there are name=PACKAGE, wasm=PACKAGE and wasi=false"
+        assert generate(t, plugin, "names=calc", dir)? == "unknown option \"names=calc\"; there are name=PACKAGE, wasm=PACKAGE, wasi=false and files=true"
+        assert generate(t, plugin, "name=calc,wasm=simplelib,files=true", dir)? == ""
+        let with_files = read_text("$dir/calc/lib.blood")?
+        assert with_files.contains("pub fn Library.new(directories: Vec<simplelib.Directory> = []) -> Library needs { simplelib.Callbacks, simplelib.Wasi, std.sys.Fs } {")
         assert generate(t, plugin, "name=calc,wasm=simplelib", dir)? == ""
         // Methods of a second base class would write to wrong places.
         let library = read_text("$dir/calc/lib.blood")?

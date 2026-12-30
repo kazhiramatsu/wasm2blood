@@ -114,6 +114,8 @@ pub struct Module {
     passive_size: u64 = 0
     data_count: Option<u32> = .None
     exports: Vec<Export> = []
+    /// Whether it opens files; see wasi.blood.
+    has_files: bool = false
     global_exports: Vec<GlobalExport> = []
     start: Option<u32> = .None
     /// From the name section, if the module has one. Some have one without names of functions.
@@ -208,6 +210,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
     if m.memories > 1 { fail Error { message: "several memories are not supported" } }
+    m.has_files = m.opens_files(wasm)
     m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
     if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
     m

@@ -32,12 +32,14 @@ pub struct Options {
     wasm: str
     /// Whether that module uses WASI, as all do that contain a C++ library. `wasi=false` if it does not.
     wasi: bool
+    /// Whether it can open files: `files=true`.
+    files: bool
 }
 
 priv fn Options.of(parameter: str, file: File) -> Options fails { Error } {
     let name = snake(last_part(file.package))
     let wasm: Option<str> = .None
-    let wasi = true
+    let (wasi, files) = (true, false)
     for part in parameter.split(",") {
         if part.is_empty() { continue }
         let at = part.find("=") ?? part.len()
@@ -46,11 +48,12 @@ priv fn Options.of(parameter: str, file: File) -> Options fails { Error } {
             "name" => name = value
             "wasm" => wasm = .Some(value)
             "wasi" => wasi = value != "false"
-            _ => fail Error { message: "unknown option \"$part\"; there are name=PACKAGE, wasm=PACKAGE and wasi=false" }
+            "files" => files = value == "true"
+            _ => fail Error { message: "unknown option \"$part\"; there are name=PACKAGE, wasm=PACKAGE, wasi=false and files=true" }
         }
     }
     if name.is_empty() { fail Error { message: "${file.path} has no package, so that it needs the option name=PACKAGE" } }
-    Options { name: name.clone(), wasm: wasm ?? "${name}_wasm", wasi }
+    Options { name: name.clone(), wasm: wasm ?? "${name}_wasm", wasi, files }
 }
 
 priv fn put_file(mut out: std.bytes.Bytes, path: str, content: std.bytes.Bytes) {

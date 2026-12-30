@@ -1,0 +1,83 @@
+namespace harness
+
+// The official tests for WASI preview 1: https://github.com/WebAssembly/wasi-testsuite. Each is a module that checks something itself,
+// with a file next to it that says how to start it and what comes out.
+
+const WASI_LANGUAGES: [str; 3] = ["assemblyscript", "c", "rust"]
+
+@derive(std.Json)
+pub struct WasiCase {
+    args: Vec<str> = []
+    env: Option<std.json.Value> = .None
+    /// A folder that is `/` for the module.
+    root: Option<str> = .None
+    stdout: Option<str> = .None
+    exit_code: i64 = 0
+}
+
+priv struct WasiTest { name: str, wasm: str, from: str, dir: str, start: WasiCase }
+
+/// Runs them all, or those whose name contains one of `only`. True if all pass.
+fn Tools.wasi_tests(t: Tools, only: Vec<str>) -> bool needs { Machine } fails { Failure } {
+    let to = t.programs("wasi")
+    remove(to)?
+    let tests: Vec<WasiTest> = []
+    for language in WASI_LANGUAGES {
+        let from = t.at(".tools/spec/$WASI_TESTS/tests/$language/testsuite/wasm32-wasip1")
+        for file in names(from) {
+            if !file.ends_with(".wasm") { continue }
+            let name = "$language-${file[0..file.len() - 5]}"
+            if !only.is_empty() && !std.slice.any<str>(only, { part => name.contains(part) }) { continue }
+            let how = "$from/${file[0..file.len() - 5]}.json"
+            let start = WasiCase { }
+            if exists(how) {
+                let text = read_text(how)?
+                start = std.json.decode<WasiCase>(text) catch { e => fail Failure { message: "$how: expected ${e.expected}, found ${e.found}" } }
+            }
+            tests.push(WasiTest { name, wasm: "$from/$file", from: from.clone(), dir: "$to/$name", start })
+        }
+    }
+    if tests.is_empty() { fail Failure { message: "no such tests. Run `./harness.sh setup` first" } }
+
+    let steps: Vec<Program> = []
+    for one in tests {
+        make_dir("${one.dir}/app")?
+        steps.push(program(t.converter(), [one.wasm.clone(), "-o", "${one.dir}/m", "--name", "m"]))
+    }
+    for done in t.batch(steps, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
+
+    steps.clear()
+    for one in tests {
+        let has_files = read_text("${one.dir}/m/lib.blood")?.contains("directories: Vec<Directory>")
+        let (instance, files) = if has_files { ("m.new([m.Directory { name: \"/\", path: \"root\", writable: true }])", ", std.sys.Fs") } else { ("m.new()", "") }
+        let main = "namespace app\n\npub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio$files } {
+  provide { m.Wasi.Process } {\n    let i: m.Instance = $instance\n    m._start(mut i)\n  }\n}\n"
+        steps.push(t.prepare_workspace(one.dir, ["m"], main)?)
+    }
+    let built = t.batch(steps, 0)?
+    for n in 0..tests.len() { if !built[n].ok { fail Failure { message: "${tests[n].name}: ${built[n].out}${built[n].err}" } } }
+
+    // They change files, and count the variables.
+    steps.clear()
+    for one in tests { if one.start.root is .Some(root) { steps.push(program("cp", ["-R", "${one.from}/$root", "${one.dir}/root"])) } }
+    for done in t.batch(steps, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
+    steps.clear()
+    for one in tests {
+        let words: Vec<str> = ["-i"]
+        if one.start.env is .Some(.Object { keys, values }) {
+            for n in 0..keys.len() { if values[n] is .Str(value) { words.push("${keys[n]}=$value") } }
+        }
+        words.push("${one.dir}/app/app")
+        for word in one.start.args { words.push(word.clone()) }
+        steps.push(program("env", words).in_dir(one.dir))
+    }
+    let passed = 0u64
+    let results = t.batch(steps, 60_000_000_000)?
+    for n in 0..tests.len() {
+        let expected = tests[n].start.clone()
+        let right = results[n].code == .Some(expected.exit_code.to_u8()) && (expected.stdout is .None || expected.stdout == .Some(results[n].out.clone()))
+        if right { passed += 1 } else { say("FAILED ${tests[n].name}: ${if results[n].late { "does not end" } else { "" }}${results[n].out}${results[n].err}") }
+    }
+    say("wasi: $passed passed, ${tests.len() - passed} failed")
+    passed == tests.len()
+}
