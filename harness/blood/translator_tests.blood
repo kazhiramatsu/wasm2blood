@@ -158,6 +158,37 @@ test "unsupported functions are named" {
     }
 }
 
+test "only what an exception may leave fails" {
+    provide { Machine } {
+        let t = tools()
+        let made = t.translate(t.assemble("${t.scratch("throws")?}/m", r#"(module
+            (tag $e (param i32))
+            (func $no (result i32) (i32.const 1)) (table funcref (elem $yes))
+            (func $yes (export "yes") (throw $e (i32.const 1)))
+            (func (export "through") (call $yes)) (func (export "indirect") (call_indirect (param) (i32.const 0)))
+            (func (export "other") (result i32) (call $no))
+            (func (export "all") (block $h (try_table (catch_all $h) (call $yes))))
+            (func (export "only_tag") (drop (block $h (result i32) (try_table (catch $e $h) (call $yes)) (i32.const 1))))
+            (func (export "older") try call $yes catch $e drop end)
+            (func (export "within") (block $h (try_table (catch_all $h) (throw $e (i32.const 1))))))"#)?, [])?
+        let library = made.file("lib.blood")
+        for name in ["yes", "through", "indirect"] { assert library.contains("pub fn $name(mut i: Instance) fails { Exception }") }
+        assert made.ok && count(library, " fails { Exception }") == 3
+    }
+}
+
+test "only modules with exceptions let the host throw" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("strangers")?
+        let text = r#"(module (import "a" "b" (func $b)) (func (export "f") (call $b)) TAG)"#
+        let without = t.translate(t.assemble("$dir/m", text.replace("TAG", ""))?, [])?
+        let with = t.translate(t.assemble("$dir/n", text.replace("TAG", "(tag)"))?, [])?
+        assert !without.file("imports.blood").contains("Thrown") && !without.file("lib.blood").contains("Exception")
+        assert with.file("imports.blood").contains(" fails { Thrown }") && with.file("lib.blood").contains("pub fn f(mut i: Instance) fails { Exception }")
+    }
+}
+
 test "different imports never share a host function" {
     provide { Machine } {
         let t = tools()

@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -1407,7 +1407,7 @@
+             e.put("g.thrown = ")
+             e.value(ir, node_id(n.a))
+             e.line()
+-            e.put("assert g.thrown.tag != 0i32")
++            e.put("")
+         }
+         FAIL => e.put("fail Thrown.Thrown")
+         // A value in statement position.

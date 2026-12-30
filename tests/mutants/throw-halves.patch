@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -141,7 +141,7 @@
+         if ty == .V128 {
+             for lane in 0u32..2 {
+                 let half = w.ir.node(Node { kind: VECTOR | I64X2_EXTRACT_LANE | lane << 16, a: id.raw })
+-                w.ir.set_item(words, word + lane, half)
++                w.ir.set_item(words, word + 1 - lane, half)
+             }
+         } else {
+             if ty == .F32 { id = w.ir.node(Node { kind: 0xbc, a: id.raw }) }

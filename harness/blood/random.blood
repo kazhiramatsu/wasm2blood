@@ -26,7 +26,9 @@ const LEAVES: u8 = 6
 const SHOW: u8 = 10
 /// Makes a number of what an exception has in it, or 0 of none.
 const WHAT: u8 = 11
-const FIRST: u64 = 12
+/// Throws for one number in four, with each tag. Without exceptions, it gives the number back.
+const THROWS: u8 = 12
+const FIRST: u64 = 13
 /// Where that goes after each call from outside: behind what other instructions reach, but it counts as a part of the memory.
 const SHOWN: i64 = 65000
 
@@ -98,6 +100,8 @@ struct Body {
     old: bool
     /// The types of the values that exceptions with each tag have.
     tags: Vec<Vec<u8>>
+    /// The handlers around this place that keep the exception: how many labels there were before that of the `try`, and the variable.
+    handlers: Vec<(u64, u64)>
     /// How many bytes do not count for the budget, as they differ between the older and the newer instructions.
     apart: u64
 }
@@ -113,6 +117,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         Shape { params: [V128], result: V128 }, Shape { params: [V128], result: V128 }, Shape { params: [V128], result: I64 }
         Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }
         Shape { params: [I64], result: I64 }, Shape { params: [], result: I32 }, Shape { params: [], result: I64 }
+        Shape { params: [I32], result: I32 }
     ]
     let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(), same_lanes(F32), same_lanes(F64), fold()]
     for leaf in leaves() { bodies.push(leaf.clone()) }
@@ -134,6 +139,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     } else {
         bodies.push([0, 0x42, 0, 0x0b])
     }
+    bodies.push(if exceptions > 0 { throws(random, tags) } else { [0, 0x20, 0, 0x0b] })
     for _ in 0..count {
         let params: Vec<u8> = []
         for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
@@ -156,7 +162,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         let callable = kinds.view_of()[0..FIRST + index].to_vec()
         let b = Body {
             out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, exceptions, old, tags: tags.clone(), apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -211,7 +217,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     for v in SPECIAL_32 { for n in 0u32..4 { data.push((v >> 8 * n & 255).to_u8()) } }
     for _ in data.len() - before..DATA { data.push(random.bits().to_u8()) }
 
-    let (all_tables, all_elements, all_data): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([[0x70, 0, 20]], [elements], [data])
+    let (all_tables, all_elements, all_data): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([[0x70, 0, 24]], [elements], [data])
     if tables > 0 {
         all_tables.push([0x70, 1, 12, 20])
         all_tables.push([0x6f, 1, 6, 9])
@@ -309,11 +315,30 @@ priv fn leaves() -> Vec<Vec<u8>> {
     ]
 }
 
+/// x, or an exception whose values are constants but for one.
+priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = Body {
+        out: [], random: random.clone(), kinds: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
+        budget: 0, branchy: false, tables: 0, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
+    }
+    b.out.push(0)
+    for n in 0..tags.len() {
+        // (x * 0x9e3779b1 >> 28) == n
+        b.put([0x20, 0, 0x41])
+        signed(mut b.out, -1640531535)
+        b.put([0x6c, 0x41, 28, 0x76, 0x41, n.to_u8(), 0x46, 0x04, 0x40])
+        for ty in tags[n] { if ty == I32 { b.put([0x20, 0]) } else { b.constant(ty) } }
+        b.put([0x08, n.to_u8(), 0x0b])
+    }
+    b.put([0x20, 0, 0x0b])
+    b.out.clone()
+}
+
 /// Throws the exception again to see what is in it.
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
-        budget: 0, branchy: false, tables: 0, exceptions: 2, old: false, tags: tags.clone(), apart: 0
+        budget: 0, branchy: false, tables: 0, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
     let last = tags.len() - 1
@@ -545,6 +570,16 @@ priv fn Body.throw(mut b: Body) {
 
 /// Throws, now and then: a new exception or one that was caught before.
 priv fn Body.may_throw(mut b: Body) {
+    if !b.handlers.is_empty() && b.below(2) == 0 {
+        // What one of the handlers around it has caught.
+        let (label, local) = b.handlers[b.below(b.handlers.len())]
+        b.value(I32, 1)
+        b.masked(7)
+        b.put([0x45, 0x04, 0x40])
+        b.again(b.labels.len() - label, local)
+        b.out.push(0x0b)
+        return
+    }
     let before = if b.exceptions == 2 && b.below(3) == 0 { b.any_local(EXNREF) } else { Option<u64>.None }
     b.value(I32, 2)
     b.masked(15)
@@ -564,6 +599,18 @@ priv fn Body.may_throw(mut b: Body) {
     b.end()
 }
 
+/// Throws the exception of the handler at a depth, which the newer instructions have in a variable.
+priv fn Body.again(mut b: Body, depth: u64, local: u64) {
+    let start = b.out.len()
+    if b.old {
+        b.local(0x09, depth)
+    } else {
+        b.local(0x20, local)
+        b.out.push(0x0a)
+    }
+    b.apart += b.out.len() - start
+}
+
 /// What a `try` does with exceptions that have a tag, or with all others. If it keeps them, it may throw them `again`.
 priv struct Clause { tag: Option<u64>, again: Option<u64> }
 
@@ -579,6 +626,7 @@ priv fn Body.attempt(mut b: Body, depth: u64) {
         clauses.push(Clause { tag: if n < tagged { .Some(b.below(b.tags.len())) } else { .None }, again })
     }
     let count = clauses.len()
+    let label = b.labels.len()
     b.out.push(if b.old { 0x06 } else { 0x02 })
     b.block_type([], results)
     b.labels.push(!results.is_empty())
@@ -604,6 +652,11 @@ priv fn Body.attempt(mut b: Body, depth: u64) {
         }
     }
     b.apart = b.out.len() - spent
+    if b.below(3) > 0 {
+        b.value(I32, 2)
+        if b.below(3) == 0 { b.put([0x41, THROWS, 0x11, THROWS, 0]) } else { b.put([0x10, THROWS]) }
+        b.consume([I32])
+    }
     b.nested(depth)
     if b.below(3) == 0 {
         b.values(results, 2)
@@ -629,21 +682,20 @@ priv fn Body.attempt(mut b: Body, depth: u64) {
             b.out.push(0x19)
         }
         b.apart += b.out.len() - start
-        if c.tag is .Some(tag) { b.consume(b.tags[tag].clone()) }
+        let values: Vec<u8> = if c.tag is .Some(tag) { b.tags[tag].clone() } else { [] }
+        // They wait on the stack or go at once.
+        let waits = b.below(2) == 0
+        if !waits { b.consume(values) }
+        if c.again is .Some(local) { b.handlers.push((label, local)) }
         b.nested(depth)
+        if waits { b.consume(values) }
         if c.again is .Some(local) {
             b.value(I32, 1)
             b.masked(3)
             b.put([0x45, 0x04, 0x40])
-            let start = b.out.len()
-            if b.old {
-                b.put([0x09, 1])
-            } else {
-                b.local(0x20, local)
-                b.out.push(0x0a)
-            }
-            b.apart += b.out.len() - start
+            b.again(1, local)
             b.out.push(0x0b)
+            b.handlers.truncate(b.handlers.len() - 1)
         }
         if b.below(6) == 0 { b.throw() } else { b.values(results, 2) }
         if !b.old {
@@ -788,7 +840,7 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         return
     }
     if b.exceptions > 0 {
-        if depth > 0 && b.below(5) == 0 {
+        if depth > 0 && b.below(4) == 0 {
             b.attempt(depth)
             return
         }
@@ -1272,7 +1324,7 @@ priv fn Body.table_statement(mut b: Body) {
         10 => {
             if b.tables < 2 { return }
             b.small(3)
-            b.put([0x41, 16, 0x6a])
+            b.put([0x41, 20, 0x6a])
             b.leaf()
             b.put([0x26, 0])
         }
@@ -1288,7 +1340,7 @@ priv fn Body.table_statement(mut b: Body) {
 /// An i32 that shows what a table has.
 priv fn Body.table_value(mut b: Body, depth: u64) {
     // The first table changes behind the entries that other calls use.
-    let (table, at): (u8, u8) = if b.tables == 2 && b.below(3) == 0 { (0, 16 + b.below(4).to_u8()) } else { (1, b.below(12).to_u8()) }
+    let (table, at): (u8, u8) = if b.tables == 2 && b.below(3) == 0 { (0, 20 + b.below(4).to_u8()) } else { (1, b.below(12).to_u8()) }
     let leaf = LEAVES + b.below(3).to_u8()
     match b.below(6) {
         0 | 1 | 2 => {
