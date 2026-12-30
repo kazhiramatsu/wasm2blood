@@ -163,3 +163,27 @@ test "the shared 32-bit modules in both atomic instruction suites" {
         }
     }
 }
+
+test "the shared option rejects incompatible memories and allocators explicitly" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_options")?
+        for (name, wat) in [
+            ("private", "(module (memory 1 2))")
+            ("wide", "(module (memory i64 1 2 shared))")
+            ("several", "(module (memory 1 2 shared) (memory 1))")
+            ("none", "(module)")
+        ] {
+            let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
+            assert !made.ok && made.err.contains("--shared needs exactly one memory")
+        }
+        let fast = t.translate(t.assemble("$dir/fast", "(module (memory 1 2 shared))")?, ["--shared", "--fast"])?
+        assert !fast.ok && fast.err.contains("--shared keeps the module's own malloc")
+        let wasi = t.assemble("$dir/wasi", r#"(module
+            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+            (memory (export "memory") 1 2 shared)
+            (func (export "finish") (call $exit (i32.const 1))))"#)?
+        let made = t.translate(wasi, ["--shared"])?
+        assert !made.ok && made.err.contains("--shared does not support WASI")
+    }
+}
