@@ -27,7 +27,7 @@ pub struct Arguments {
     collect_often: bool
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
     strict: bool
-    @cli.Command(help: "Let instances on different threads use one shared 32-bit memory. Implies --strict and keeps the module's malloc")
+    @cli.Command(help: "Let instances on different threads use one shared memory. Implies --strict and keeps the module's malloc")
     shared: bool
     @cli.Command(help: "Prefer SIMD that is fast on x64 to SIMD that is fast on ARM; the package still runs on both")
     x64: bool

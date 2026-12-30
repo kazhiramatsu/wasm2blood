@@ -3379,7 +3379,7 @@ pub linear struct SharedMemory { priv state: std.sync.Shared<std.sync.Mutex<Shar
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
-  assert pages >= 0 && pages <= limit && limit <= 65536
+  assert pages >= 0 && pages <= limit && limit <= SHARED_LIMIT
   SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(LEN), pages, limit, waiters: [] }) }
 }
 
@@ -3431,19 +3431,20 @@ pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
 
 priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
   let from = at.to_u32().to_u64()
-  let to = from + len.to_u32().to_u64()
+  let size = len.to_u32().to_u64()
   m.state.with_mutex { mut ram =>
-    assert to <= shared_len(ram)
-    ram.bytes[from..to].to_vec()
+    let end = shared_len(ram)
+    assert from <= end && size <= end - from
+    ram.bytes[from..from + size].to_vec()
   }
 }
 
 pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
   let from = at.to_u32().to_u64()
-  let to = from + bytes.len()
   i.g.shared.state.with_mutex { mut ram =>
-    assert to <= shared_len(ram)
-    let _n = std.slice.copy_from(mut ram.bytes[from..to], bytes)
+    let end = shared_len(ram)
+    assert from <= end && bytes.len() <= end - from
+    let _n = std.slice.copy_from(mut ram.bytes[from..from + bytes.len()], bytes)
   }
 }
 
@@ -3451,11 +3452,12 @@ pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
 // removal to the waiter, and never count an already signalled latch twice.
 priv fn shared_notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
-    let at = within(address, offset, 4u64, ram.pages).to_u32().to_u64()
+    let at = within(address, offset, 4u64, ram.pages)
+    let key = at.to_u32().to_u64()
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
-      if ram.waiters[i].at == at {
+      if ram.waiters[i].at == key {
         if ram.waiters[i].gate.with({ gate =>
           if gate.try_wait() { false } else { gate.count_down(); true }
         }) { n += 1 }
