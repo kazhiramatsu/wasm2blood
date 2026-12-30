@@ -617,6 +617,76 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "hundreds of imports and initializers fit in new" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_globals")?
+        let wat = r#"(module
+            (type $box (struct (field i32)))
+            (import "host" "first" (global $first i32))
+"#
+        for _ in 0..600 { wat.push("  (import \"host\" \"text\" (global externref))\n") }
+        wat.push(r#"
+            (import "host" "last" (global $last externref))
+            (table $strings 2 externref (global.get $last))
+            (global $next i32 (i32.add (global.get $first) (i32.const 1)))
+"#)
+        for _ in 0..600 { wat.push(r#"  (global (ref $box) (struct.new $box (global.get $next)))
+"#) }
+        wat.push(r#"
+            (global $end (ref $box) (struct.new $box (global.get $next)))
+            (func (export "value") (result i32) (struct.get $box 0 (global.get $end)))
+            (func (export "middle") (result externref) (global.get 300))
+            (func (export "last") (result externref) (table.get $strings (i32.const 1))))"#)
+        let _ = t.assemble("$dir/many", wat)?
+        make_dir("$dir/many")?
+        write_text("$dir/many/imports.blood", r#"namespace many
+priv fn import_host_first() -> i32 { 41i32 }
+priv fn import_host_text() -> i64 { 55i64 }
+priv fn import_host_last() -> i64 { 77i64 }
+"#)?
+        let body = r#"
+  let i = many.new()
+  std.sys.Stdio.write_out("${many.value(mut i)} ${many.middle(mut i)} ${many.last(mut i)}\n")?
+"#
+        assert output(program(t.build_app(dir, library("many"), "", body, "")?, []))? == "42 55 77\n"
+    }
+}
+
+test "a single initializer and a table can each make hundreds of objects" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_objects")?
+        let wat = r#"(module
+            (type $box (struct (field i32)))
+            (type $refs (array anyref))
+            (global $all (ref $refs) (array.new_fixed $refs 600
+"#
+        // Each binding followed by field assignments adds to Blood's nesting depth.
+        for n in 0..300 { wat.push("  (struct.new 0 (i32.const $n))\n") }
+        // Both the object's address and its 64-bit host representation have to survive.
+        for n in 300..600 { wat.push("  (any.convert_extern (extern.convert_any (struct.new 0 (i32.const $n))))\n") }
+        wat.push(r#"))
+            (table $t 600 (ref null $box))
+            (elem (table $t) (i32.const 0) (ref $box)
+"#)
+        for n in 0..600 { wat.push("  (item (struct.new 0 (i32.const ${1000 + n})))\n") }
+        wat.push(r#")
+            (func (export "get") (param i32) (result i32)
+                (i32.add (struct.get $box 0 (table.get $t (local.get 0)))
+                    (struct.get $box 0 (ref.cast (ref $box)
+                        (array.get $refs (global.get $all) (local.get 0)))))))"#)
+        let _ = t.assemble("$dir/large", wat)?
+        let body = r#"
+  let i = large.new()
+  for n in [0i32, 127i32, 128i32, 299i32, 300i32, 599i32] {
+    assert large.get(mut i, n) == 1000i32 + n * 2i32
+  }
+"#
+        run(program(t.build_app(dir, library("large"), "", body, "")?, []))?
+    }
+}
+
 test "exceptions go through the host in both directions" {
     provide { Machine } {
         let t = tools()

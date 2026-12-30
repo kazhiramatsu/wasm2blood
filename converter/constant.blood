@@ -147,29 +147,23 @@ fn literal(ty: Ty, bits: Bits) -> str {
     }
 }
 
-/// The value of a global variable in `new`. Those that depend on imports have variables of their own. If there are objects, that is only
-/// for the first values of `G`, as all other expressions come after it.
-fn Module.global_text(m: Module, index: u32) -> str {
+/// Constant expressions can use the globals already initialized in `G`.
+priv fn Module.global_text(m: Module, index: u32) -> str {
     let global = m.globals[index]
-    let name = if m.heap { "g.g$index" } else { "g$index" }
     match global.init {
         .Known(bits) => literal(global.ty, bits)
-        _ => if global.ty == .V128 { "$name.clone()" } else { name }
+        _ => if global.ty == .V128 { "g.g$index.clone()" } else { "g.g$index" }
     }
 }
 
-/// What it has in the first `G`.
-fn Module.first_text(m: Module, index: u32) -> str {
-    let global = m.globals[index]
-    if !m.heap || global.init is .Known(_) { return m.global_text(index) }
-    if global.init == .Import { "g$index" } else { global.ty.zero() }
-}
+/// The initial value in `G`. Imports and expressions are filled in just afterwards.
+fn Init.first_text(init: Init, ty: Ty) -> str { if init is .Known(bits) { literal(ty, bits) } else { ty.zero() } }
 
-/// The expression in Blood. It is valid, as [[Module.constant]] has read it. For each object that is made, there are statements first, which
-/// go to `out`, and a variable that has the number `made`.
-fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes, mut made: u32) -> str {
+/// The expression in Blood. Statements for objects go to `out` first, in the scope of this initializer.
+fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes) -> str {
     let r = Reader.over(wasm, code)
     let stack: Vec<str> = []
+    let made = 0u64
     try {
         while true {
             let op = r.byte()?
@@ -202,36 +196,47 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes,
     stack[0].clone()
 }
 
+/// A binding followed by field assignments costs twice the depth of a plain binding.
+/// Blood 0.0.28 rejects the 253rd such structure in an array initializer.
+priv const INIT_LETS: u64 = MAX_LETS / 2
+
+/// A single array initializer can make thousands of objects. Keep the rest in a local vector.
+priv fn temporary(mut out: std.bytes.Bytes, n: u64, host: bool) -> (str, str, str) {
+    if n < INIT_LETS { return ("  let c$n: ${if host { "i64" } else { "i32" }} = ", "\n", "c$n") }
+    if n == INIT_LETS { out.push_str("  let saved: Vec<i64> = []\n") }
+    let slot = "saved[${n - INIT_LETS}u64]"
+    if host { ("  saved.push(", ")\n", slot) } else { ("  saved.push(", ".to_i64())\n", "$slot.to_i32()") }
+}
+
 /// The same for an instruction about objects.
-priv fn Module.object_text(m: Module, mut r: Reader, mut stack: Vec<str>, mut out: std.bytes.Bytes, mut made: u32) fails { Fault } {
+priv fn Module.object_text(m: Module, mut r: Reader, mut stack: Vec<str>, mut out: std.bytes.Bytes, mut made: u64) fails { Fault } {
     let op = r.u32()?
-    let name = "c$made"
+    if op == 28 {
+        let value = take_text(mut stack)
+        stack.push("($value << 1i32 | 1i32)")
+        return
+    }
+    let (start, end, name) = temporary(mut out, made, op == 27)
+    made += 1
     if op >= 26 {
         let value = take_text(mut stack)
-        if op == 28 {
-            stack.push("($value << 1i32 | 1i32)")
-            return
-        }
-        made += 1
-        out.push_str(if op == 26 { "  let $name: i32 = to_any(mut mem, mut g, 0i32, $value)\n" } else { "  let $name: i64 = to_extern(mem, $value)\n" })
+        out.push_str(if op == 26 { "${start}to_any(mut mem, mut g, 0i32, $value)$end" } else { "${start}to_extern(mem, $value)$end" })
         stack.push(name)
         return
     }
     let ty = m.canonical[r.u32()?]
     let (t, number) = (m.types[ty], m.layouts[ty].number)
-    made += 1
-    let start = "  let $name: i32 = "
     if op <= 1 {
         let values: Vec<str> = []
         for i in 0..t.params { values.push(if op == 1 { literal(m.fields[t.at + i].ty, Bits { low: 0 }) } else { stack[stack.len() - (t.params - i).to_u64()].clone() }) }
         if op == 0 { stack.truncate(stack.len() - t.params.to_u64()) }
-        out.push_str("${start}make(mut mem, mut g, 0i32, ${number}i32, ${m.layouts[ty].size}i32)\n")
+        out.push_str("${start}make(mut mem, mut g, 0i32, ${number}i32, ${m.layouts[ty].size}i32)$end")
         for i in 0..t.params { out.push_str("  ${SET_FIELDS[m.fields[t.at + i].width(false)]}mut mem, $name, ${m.places[t.at + i]}u64, ${values[i]})\n") }
     } else {
         let width = m.fields[t.at].width(false)
         let count = if op == 8 { r.u32()? } else { 0u32 }
         let length = if op == 8 { "${count}i32" } else { take_text(mut stack) }
-        out.push_str("${start}make_array(mut mem, mut g, 0i32, ${number}i32, $length, ${SHIFTS[width]}u64)\n")
+        out.push_str("${start}make_array(mut mem, mut g, 0i32, ${number}i32, $length, ${SHIFTS[width]}u64)$end")
         if op == 7 { out.push_str("  clear(mut mem, g, $name, $length, ${SHIFTS[width]}u64)\n") }
         if op == 6 {
             let value = take_text(mut stack)
@@ -252,8 +257,8 @@ priv fn take_text(mut stack: Vec<str>) -> str {
 }
 
 /// The expression as an index of 32 bits; see [[Lower.narrow]].
-fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool, mut out: std.bytes.Bytes, mut made: u32) -> str {
-    let text = m.code_text(wasm, code, mut out, mut made)
+fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool, mut out: std.bytes.Bytes) -> str {
+    let text = m.code_text(wasm, code, mut out)
     if wide { "std.num.min($text.to_u64(), 4294967295u64).to_u32().to_i32()" } else { text }
 }
 
@@ -268,10 +273,9 @@ priv fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
 /// The number of something in names. The first memory has none.
 fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 
-/// The start of `new`: everything that the values in `G` depend on.
-fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
+/// Sizes needed to allocate the memories and tables of `G`.
+fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
     if m.hosts.is_empty() { return }
-    let made: u32 = 0
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
         if !memory.host { continue }
@@ -287,14 +291,28 @@ fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>
         for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
         if end > table.size { out.push_str("  assert n$i.to_u64() >= ${end}u64\n") }
     }
+}
+
+/// Browser modules import a global for every string. A `let` for each would nest too deeply
+/// for Blood. Write straight into `G`, in import order, then evaluate the initializers once.
+fn write_initializers(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
     for h in 0..m.hosts.len() {
-        if m.hosts[h].item is .Global(index) { out.push_str("  let g$index: ${m.globals[index].ty.name()} = ${names[m.imports.len() + h]}()\n") }
+        if m.hosts[h].item is .Global(index) { out.push_str("  g.g$index = ${names[m.imports.len() + h]}()\n") }
     }
-    if m.heap { return }
     for i in 0..m.globals.len() {
         if m.globals[i].init is .Code(code) {
-            let text = m.code_text(wasm, code, mut out, mut made)
-            out.push_str("  let g$i: ${m.globals[i].ty.name()} = $text\n")
+            // Temporaries for objects are only needed by this expression.
+            out.push_str("  {\n")
+            let text = m.code_text(wasm, code, mut out)
+            out.push_str("  g.g$i = $text\n  }\n")
+        }
+    }
+    for i in 0..m.tables.len() {
+        if !m.kept[i] { continue }
+        if m.tables[i].init is .Code(code) {
+            out.push_str("  {\n")
+            let text = m.code_text(wasm, code, mut out)
+            out.push_str("  let x$i: ${m.tables[i].ty.name()} = $text\n  std.slice.fill(mut g.t$i, x$i)\n  }\n")
         }
     }
 }

@@ -887,23 +887,6 @@ fn write_objects(mut out: std.bytes.Bytes, p: Plan) {
     if p.vectors { out.push_str(OBJECTS_SIMD) }
 }
 
-/// In `new`: what depends on objects, or on imports, once there is a `G`.
-fn write_first_objects(mut out: std.bytes.Bytes, m: Module, wasm: [u8], mut made: u32) {
-    for i in 0..m.globals.len() {
-        if m.globals[i].init is .Code(code) {
-            let text = m.code_text(wasm, code, mut out, mut made)
-            out.push_str("  g.g$i = $text\n")
-        }
-    }
-    for i in 0..m.tables.len() {
-        if !m.kept[i] { continue }
-        if m.tables[i].init is .Code(code) {
-            let text = m.code_text(wasm, code, mut out, mut made)
-            out.push_str("  let x$i: ${m.tables[i].ty.name()} = $text\n  std.slice.fill(mut g.t$i, x$i)\n")
-        }
-    }
-}
-
 /// For the collector: the types by their numbers, where they have references, and what refers to objects outside of them and of functions.
 /// For tests: which functions are of a type.
 fn write_object_types(mut out: std.bytes.Bytes, p: Plan) {
