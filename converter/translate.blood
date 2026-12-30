@@ -201,7 +201,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     shuffles.sort_unstable()
     shuffles.dedup()
     let data: Vec<Piece> = []
-    let data_files = split_data(m, wasm, mut data)
+    let data_files = split_data(m, wasm, options.shared, mut data)
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64

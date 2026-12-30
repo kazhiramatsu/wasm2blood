@@ -420,6 +420,36 @@ test "WASI file descriptors and directory permissions stay local while their I/O
     }
 }
 
+test "joining a memory clears explicit zeros in active segments and preserves gaps" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_segments")?
+        let _ = t.assemble("$dir/overlay", r#"(module
+            (memory 1 1 shared)
+            (data (i32.const 1) "\00\00")
+            (data (i32.const 4) "\00x"
+                "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00"
+                "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00"
+                "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00"
+                "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00"
+                "y\00"))"#)?
+        let body = r#"
+  let a = overlay.new()
+  let memory = overlay.memory_handle(a)
+  overlay.write_bytes(mut a, 0, [9u8; 73])
+  let b = overlay.new_in(memory)
+  memory.release()
+  assert overlay.read_bytes(a, 0, 6) == [9u8, 0u8, 0u8, 9u8, 0u8, 120u8]
+  assert overlay.read_bytes(b, 6, 64) == [0u8; 64]
+  assert overlay.read_bytes(a, 70, 3) == [121u8, 0u8, 9u8]
+  overlay.close_instance(move a)
+  overlay.close_instance(move b)
+"#
+        let lib = Library { module: "overlay", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "only the selected memory and file helpers take names away from exports" {
     provide { Machine } {
         let t = tools()
