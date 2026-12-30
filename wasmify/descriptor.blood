@@ -1,0 +1,268 @@
+namespace protoc_gen_wasmify_blood
+
+// What protoc tells its plugins: the files with their messages, enumerations and services, and the options of wasmify in
+// them. Only what the generator needs is kept.
+
+pub struct Request { wanted: Vec<str> = [], parameter: str = "", files: Vec<File> = [] }
+
+pub struct File {
+    path: str = "", package: str = "", cpp_namespace: str = ""
+    messages: Vec<Message> = [], enums: Vec<Enum> = [], services: Vec<Service> = []
+}
+
+/// Names of messages and enumerations are complete, as in `.package.Outer.Inner`.
+pub struct Message {
+    name: str = "", comment: str = "", fields: Vec<Field> = []
+    /// Stands for an object of the library, of which the message has only the address.
+    is_object: bool = false
+    /// Its objects belong to derived classes, and know which.
+    is_abstract: bool = false
+    /// The names of the classes that it is derived from, without the package.
+    parents: Vec<str> = []
+}
+
+pub struct Field {
+    name: str = "", comment: str = "", number: u32 = 0
+    /// The number of its type in `FieldDescriptorProto.Type`, and the name if that is a message or an enumeration.
+    kind: u32 = 0, type_name: str = ""
+    is_repeated: bool = false
+    is_optional: bool = false
+    /// The library takes over the object, always or if the field `takes_when` is `takes_equals`.
+    takes: bool = false, takes_when: str = "", takes_equals: str = ""
+    /// The caller has to free the objects.
+    gives: bool = false
+}
+
+pub struct Enum { name: str = "", comment: str = "", values: Vec<Value> = [] }
+pub struct Value { name: str = "", number: i32 = 0, comment: str = "" }
+
+pub struct Service { name: str = "", id: i32 = 0, is_callback: bool = false, methods: Vec<Method> = [] }
+pub struct Method { name: str = "", id: i32 = 0, kind: str = "", comment: str = "", input: str = "", output: str = "" }
+
+const MESSAGE: u32 = 11
+const ENUM: u32 = 14
+
+/// A message in the wire format. A damaged one traps, as protoc does not write such.
+priv struct Reader { at: u64, end: u64, field: u32 = 0, wire: u32 = 0 }
+
+priv fn Reader.next(mut r: Reader, data: [u8]) -> bool {
+    if r.at >= r.end { return false }
+    let tag = r.varint(data)
+    r.field = (tag >> 3).to_u32()
+    r.wire = (tag & 7).to_u32()
+    true
+}
+
+priv fn Reader.varint(mut r: Reader, data: [u8]) -> u64 {
+    let (value, shift) = (0u64, 0u32)
+    while true {
+        let byte = data[r.at]
+        r.at += 1
+        value = value | (byte & 127u8).to_u64() << shift
+        if byte < 128u8 { break }
+        shift += 7
+    }
+    value
+}
+
+priv fn Reader.number(mut r: Reader, data: [u8]) -> i32 { r.varint(data).to_u32().to_i32() }
+
+priv fn Reader.inner(mut r: Reader, data: [u8]) -> Reader {
+    let len = r.varint(data)
+    let at = r.at
+    r.at += len
+    Reader { at, end: at + len }
+}
+
+priv fn Reader.text(mut r: Reader, data: [u8]) -> str {
+    let inner = r.inner(data)
+    std.text.from_utf8_lossy(data[inner.at..inner.end])
+}
+
+priv fn Reader.skip(mut r: Reader, data: [u8]) {
+    match r.wire {
+        0 => { let _ = r.varint(data) }
+        1 => r.at += 8
+        2 => { let _ = r.inner(data) }
+        5 => r.at += 4
+        _ => assert false
+    }
+}
+
+fn read_request(data: [u8]) -> Request {
+    let r = Reader { at: 0, end: data.len() }
+    let request = Request {}
+    while r.next(data) {
+        match r.field {
+            1 => request.wanted.push(r.text(data))
+            2 => request.parameter = r.text(data)
+            15 => request.files.push(read_file(r.inner(data), data))
+            _ => r.skip(data)
+        }
+    }
+    request
+}
+
+priv fn read_file(from: Reader, data: [u8]) -> File {
+    let file = File {}
+    // Names need the package, which may come later.
+    let r = Reader { at: from.at, end: from.end }
+    while r.next(data) { if r.field == 2 { file.package = r.text(data) } else { r.skip(data) } }
+    let scope = if file.package.is_empty() { "" } else { ".${file.package}" }
+    r = Reader { at: from.at, end: from.end }
+    while r.next(data) {
+        match r.field {
+            1 => file.path = r.text(data)
+            4 => read_message(r.inner(data), data, scope, mut file)
+            5 => file.enums.push(read_enum(r.inner(data), data, scope))
+            6 => file.services.push(read_service(r.inner(data), data))
+            8 => {
+                let options = r.inner(data)
+                while options.next(data) { if options.field == 50013 { file.cpp_namespace = options.text(data) } else { options.skip(data) } }
+            }
+            _ => r.skip(data)
+        }
+    }
+    file
+}
+
+priv fn read_message(from: Reader, data: [u8], scope: str, mut file: File) {
+    let message = Message {}
+    let r = Reader { at: from.at, end: from.end }
+    while r.next(data) { if r.field == 1 { message.name = "$scope.${r.text(data)}" } else { r.skip(data) } }
+    let (first, others): (str, Vec<str>) = ("", [])
+    r = Reader { at: from.at, end: from.end }
+    while r.next(data) {
+        match r.field {
+            2 => message.fields.push(read_field(r.inner(data), data))
+            3 => read_message(r.inner(data), data, message.name, mut file)
+            4 => file.enums.push(read_enum(r.inner(data), data, message.name))
+            7 => {
+                let options = r.inner(data)
+                while options.next(data) {
+                    match options.field {
+                        50000 => message.is_object = options.varint(data) != 0
+                        50002 => first = options.text(data)
+                        50009 => message.is_abstract = options.varint(data) != 0
+                        50012 => others.push(options.text(data))
+                        50014 => message.comment = options.text(data)
+                        _ => options.skip(data)
+                    }
+                }
+            }
+            _ => r.skip(data)
+        }
+    }
+    if !first.is_empty() { message.parents.push(first) }
+    for other in others { message.parents.push(other.clone()) }
+    file.messages.push(message)
+}
+
+priv fn read_field(from: Reader, data: [u8]) -> Field {
+    let r = Reader { at: from.at, end: from.end }
+    let field = Field {}
+    while r.next(data) {
+        match r.field {
+            1 => field.name = r.text(data)
+            3 => field.number = r.varint(data).to_u32()
+            4 => field.is_repeated = r.varint(data) == 3
+            5 => field.kind = r.varint(data).to_u32()
+            6 => field.type_name = r.text(data)
+            8 => {
+                let options = r.inner(data)
+                while options.next(data) {
+                    match options.field {
+                        50015 => field.comment = options.text(data)
+                        50019 => field.takes = options.varint(data) != 0
+                        50020 => field.takes_when = options.text(data)
+                        50021 => field.takes_equals = options.text(data)
+                        50022 => field.gives = options.varint(data) != 0
+                        _ => options.skip(data)
+                    }
+                }
+            }
+            17 => field.is_optional = r.varint(data) != 0
+            _ => r.skip(data)
+        }
+    }
+    field
+}
+
+priv fn read_enum(from: Reader, data: [u8], scope: str) -> Enum {
+    let r = Reader { at: from.at, end: from.end }
+    let found = Enum {}
+    while r.next(data) {
+        match r.field {
+            1 => found.name = "$scope.${r.text(data)}"
+            2 => {
+                let (v, value) = (r.inner(data), Value {})
+                while v.next(data) {
+                    match v.field {
+                        1 => value.name = v.text(data)
+                        2 => value.number = v.number(data)
+                        3 => {
+                            let options = v.inner(data)
+                            while options.next(data) { if options.field == 50018 { value.comment = options.text(data) } else { options.skip(data) } }
+                        }
+                        _ => v.skip(data)
+                    }
+                }
+                found.values.push(value)
+            }
+            3 => {
+                let options = r.inner(data)
+                while options.next(data) { if options.field == 50017 { found.comment = options.text(data) } else { options.skip(data) } }
+            }
+            _ => r.skip(data)
+        }
+    }
+    found
+}
+
+priv fn read_service(from: Reader, data: [u8]) -> Service {
+    let r = Reader { at: from.at, end: from.end }
+    let service = Service {}
+    while r.next(data) {
+        match r.field {
+            1 => service.name = r.text(data)
+            2 => service.methods.push(read_method(r.inner(data), data))
+            3 => {
+                let options = r.inner(data)
+                while options.next(data) {
+                    match options.field {
+                        50001 => service.is_callback = options.varint(data) != 0
+                        50010 => service.id = options.number(data)
+                        _ => options.skip(data)
+                    }
+                }
+            }
+            _ => r.skip(data)
+        }
+    }
+    service
+}
+
+priv fn read_method(from: Reader, data: [u8]) -> Method {
+    let r = Reader { at: from.at, end: from.end }
+    let method = Method {}
+    while r.next(data) {
+        match r.field {
+            1 => method.name = r.text(data)
+            2 => method.input = r.text(data)
+            3 => method.output = r.text(data)
+            4 => {
+                let options = r.inner(data)
+                while options.next(data) {
+                    match options.field {
+                        50003 => method.kind = options.text(data)
+                        50011 => method.id = options.number(data)
+                        50016 => method.comment = options.text(data)
+                        _ => options.skip(data)
+                    }
+                }
+            }
+            _ => r.skip(data)
+        }
+    }
+    method
+}
