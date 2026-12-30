@@ -360,9 +360,13 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     for i in 0..p.data_files.len() {
         if p.shared && !(p.data_files[i].into is .Passive) {
-            out.push_str("  owner.state.with_mutex { mut locked => locked.access { mut ram, extent => data_$i(mut ram")
+            // split_data places all active files first. Use one block here
+            // even when each computed offset needs a separate data file.
+            if i == 0 { out.push_str("  owner.state.with_mutex { mut locked => locked.access { mut ram, extent =>\n") }
+            out.push_str("    data_$i(mut ram")
             if p.data_files[i].into is .Segment(s) { out.push_str("[b$s..b$s + ${p.module.data[s].bytes.len}u64]") }
-            out.push_str(") } }\n")
+            out.push_str(")\n")
+            if i + 1 == p.data_files.len() || p.data_files[i + 1].into is .Passive { out.push_str("  } }\n") }
             continue
         }
         out.push_str("  data_$i(mut ")
