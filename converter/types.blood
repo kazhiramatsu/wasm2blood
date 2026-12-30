@@ -153,7 +153,7 @@ pub enum Reason {
     Bulk
     Memories
     Exceptions
-    TailCalls
+    CallRef
     References
     GarbageCollection
     Threads
@@ -167,7 +167,7 @@ fn Reason.text(u: Reason) -> str {
         .Bulk => "unknown opcode"
         .Memories => "several memories"
         .Exceptions => "exception with a typed reference or another exception in it"
-        .TailCalls => "tail call or typed function reference"
+        .CallRef => "call of a typed function reference"
         .References => "reference type operation"
         .GarbageCollection => "garbage collection"
         .Threads => "threads"
@@ -177,7 +177,7 @@ fn Reason.text(u: Reason) -> str {
 
 /// The reason for an opcode that lowering does not know.
 fn Reason.from_opcode(op: u8) -> Reason {
-    if op >= 0x12 && op <= 0x15 { return .TailCalls }
+    if op == 0x14 || op == 0x15 { return .CallRef }
     if op >= 0xd3 && op <= 0xd6 { return .References }
     if op == 0xfb { return .GarbageCollection }
     if op == 0xfe { return .Threads }

@@ -21,7 +21,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
     // What the converter does not do. Of relaxed SIMD, several results are right: [[Body.relaxed]] has what gives only one.
     for off in [
-        "gc", "memory64", "relaxed-simd", "tail-call", "threads"
+        "gc", "memory64", "relaxed-simd", "threads"
         "wide-arithmetic", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
@@ -31,7 +31,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let references = r.below(2) == 0
     let numbers = [
         ("--reference-types-enabled", "$references"), ("--max-tables", if references { "3" } else { "1" }), ("--table-max-size-required", "true")
-        ("--extended-const-enabled", "${r.below(2) == 0}"), ("--exceptions-enabled", "${references && r.below(2) == 0}")
+        ("--extended-const-enabled", "${r.below(2) == 0}"), ("--exceptions-enabled", "${references && r.below(2) == 0}"), ("--tail-call-enabled", "${r.below(2) == 0}")
         ("--simd-enabled", "${r.below(3) > 0}")
         ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${references || r.below(3) == 0}"), ("--canonicalize-nans", "true")
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
@@ -182,7 +182,10 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
             paths.push(path)
         }
         tried += PORTION
-        for done in t.batch(smiths, 0)? { if !done.ok { fail Failure { message: "wasm-tools smith: ${done.err}" } } }
+        // It cannot make a module of every seed. The converter then finds no file, and the module is left out below.
+        let (made, why) = (0u64, "")
+        for done in t.batch(smiths, 0)? { if done.ok { made += 1 } else { why = done.err.clone() } }
+        if made * 2 < smiths.len() { fail Failure { message: "wasm-tools smith: $why" } }
         // Generated modules may still use what the converter does not support.
         let checked = t.batch(checks, 0)?
         let (cases, runs): (Vec<Case>, Vec<Program>) = ([], [])

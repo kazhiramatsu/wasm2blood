@@ -3,8 +3,10 @@ namespace harness
 const WORKLOADS: [str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small", "sqlite"]
 /// Programs that use SIMD, in `tests/fixtures/src/simd.c`.
 const SIMD: [str; 7] = ["matmul", "dot8", "mandelbrot", "chacha20", "lines", "blend", "mesh"]
-/// C++ programs that use exceptions, in `tests/fixtures/src/errors.cpp`. WAVM and wasm2go do not know their instructions.
+/// C++ programs that use exceptions, in `tests/fixtures/src/errors.cpp`, and C programs that use tail calls, in `tails.c`. WAVM and
+/// wasm2go do not know their instructions.
 const THROWING: [str; 2] = ["parser", "parser_errors"]
+const TAILS: [str; 2] = ["interpreter", "lexer"]
 /// A loop for each kind of SIMD instruction, in `tests/fixtures/src/simd_ops.c`. Together they have all of them.
 const LOOPS: [str; 40] = [
     "bitwise", "add_int", "mul_small", "mul_i64", "saturate", "abs_neg", "popcnt", "avgr", "minmax_int", "shift"

@@ -152,16 +152,15 @@ fn Tools.own_tests(t: Tools, only: Vec<str>, mode: str) -> Vec<Test> needs { Mac
 priv fn Tools.scripts(t: Tools, from: Vec<str>, to: str, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
     remove(to)?
     make_dir(to)?
+    let files: Vec<str> = []
+    for part in from { if part.ends_with(".wast") { files.push(part.clone()) } else { for file in names(part) { files.push("$part/$file") } } }
     let commands: Vec<Program> = []
-    for part in from {
-        for file in names(part) {
-            if !file.ends_with(".wast") { continue }
-            let name = file[0..file.len() - 5].clone()
-            if !only.is_empty() && !only.contains(name) { continue }
-            commands.push(t.wasm_tools([
-                "json-from-wast", "--allow-confusing-unicode", "true", "$part/$file", "-o", "$to/$name.json", "--wasm-dir", "$to"
-            ])?)
-        }
+    for path in files {
+        if !path.ends_with(".wast") { continue }
+        let file = file_name(path)
+        let name = file[0..file.len() - 5].clone()
+        if !only.is_empty() && !only.contains(name) { continue }
+        commands.push(t.wasm_tools(["json-from-wast", "--allow-confusing-unicode", "true", path.clone(), "-o", "$to/$name.json", "--wasm-dir", "$to"])?)
     }
     for done in t.batch(commands, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
     read_tests(to, only)?

@@ -27,6 +27,8 @@ pub struct Calls {
     /// Functions that throw exceptions which they do not catch, and calls that no exception gets past, in the order of the callers.
     throwing: Vec<u32> = []
     shields: Vec<Shield> = []
+    /// Tail calls, which are among the calls as well.
+    tails: Vec<Tail> = []
     /// Whether any function may hold an exception.
     exceptions: bool = false
 }
@@ -78,6 +80,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     if more.exceptions { c.exceptions = true }
     c.throwing.append_copy(more.throwing)
     c.shields.append_copy(more.shields)
+    c.tails.append_copy(more.tails)
     if c.written.is_empty() {
         c.written.append_copy(more.written)
         c.read.append_copy(more.read)
@@ -224,12 +227,12 @@ priv fn is_shielded(shields: Vec<Shield>, first: u64, call: Shield) -> bool {
 pub struct Reached { funcs: Vec<bool>, ways: Vec<bool> }
 
 @derive(Copy)
-priv struct Caller { to: u32, from: u32 }
+pub struct Caller { to: u32, from: u32 }
 
 /// Longer functions than this, in bytes, are none that Blood copies into another compilation unit.
 const SMALL: u32 = 1024
 
-priv fn size_of(m: Module, func: u32) -> u32 { m.bodies[func - m.imported()].len }
+fn size_of(m: Module, func: u32) -> u32 { m.bodies[func - m.imported()].len }
 
 priv fn is_small(m: Module, live: Vec<bool>, cut: Vec<u32>, func: u32) -> bool {
     func >= m.imported() && live[func] && size_of(m, func) <= SMALL && !cut.contains(func)

@@ -1,0 +1,10 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -556,7 +556,6 @@ priv fn Lower.nested(mut w: Lower, m: Module, wasm: [u8], func: u32) {
+     w.zeros = move zeros
+     w.variables = move outer
+     w.depth = depth
+-    w.unassigned = move before
+     while w.unassigned.len() < w.locals.len() { w.unassigned.push(false) }
+     w.stmt(Node { kind: SEQ, a: body.list.raw }, body.height)
+ }
