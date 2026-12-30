@@ -87,6 +87,149 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-shared-zstd" => {
+            t.build_converter()?
+            let dir = t.scratch("handshake_zstd_${rest[0]}")?
+            let wasm = t.lend("zstd", dir)?
+            let .Some(module) = share_memory(read_bytes(wasm)?, true)? else { fail Failure { message: "expected one memory in zstd" } }
+            write_bytes(wasm, module)?
+            let lib = Library { module: "zstd", options: ["--shared"] }
+            let _ = t.build_app(dir, lib, "", r#"
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i = zstd.new()
+  let a = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b = zstd.malloc(mut i, 400000i32)
+  let start = std.perf.now_ns()
+  let n = 0i32
+  for _ in 0u64..2u64 {
+    n = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    assert n == 394954
+  }
+  let elapsed = std.perf.now_ns() - start
+  let h = fnv(zstd.read_bytes(i, b, n))
+  assert h == 12829312558434908914u64
+  zstd.free(mut i, b)
+  zstd.free(mut i, a)
+  zstd.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${h}\n")?
+"#, "")?
+        }
+        "build-handshake" => {
+            t.build_converter()?
+        let dir = t.scratch("handshake_${rest[0]}")?
+        let _ = t.assemble("$dir/mailbox", r#"(module
+            (memory 1 2 shared)
+            (func $attach (drop (i32.atomic.rmw.add (i32.const 4) (i32.const 1))))
+            (start $attach)
+            (func $await (param $turn i32)
+                (loop $again
+                    (if (i32.ne (i32.atomic.load (i32.const 0)) (local.get $turn))
+                        (then
+                            (if (i32.eq (memory.atomic.wait32 (i32.const 0)
+                                    (i32.xor (local.get $turn) (i32.const 1))
+                                    (i64.const 5000000000)) (i32.const 2))
+                                (then unreachable))
+                            (br $again)))))
+            (func (export "transfer") (param $turn i32) (result i32)
+                (local $k i32) (local $sum i32)
+                (loop $next
+                    (call $await (local.get $turn))
+                    (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                    (if (local.get $turn)
+                        (then
+                            (if (i32.ne (memory.size) (i32.const 2)) (then unreachable))
+                            (local.set $sum (i32.add (local.get $sum) (i32.load (i32.load (i32.const 8))))))
+                        (else
+                            (if (i32.eq (local.get $k) (i32.const 1))
+                                (then
+                                    (if (i32.ne (memory.grow (i32.const 1)) (i32.const 1)) (then unreachable))
+                                    (i32.store (i32.const 8) (i32.const 65536))))
+                            (i32.store (i32.load (i32.const 8)) (local.get $k))))
+                    (atomic.fence)
+                    (i32.atomic.store (i32.const 0) (i32.xor (local.get $turn) (i32.const 1)))
+                    (drop (memory.atomic.notify (i32.const 0) (i32.const 1)))
+                    (br_if $next (i32.lt_u (local.get $k) (i32.const 4096))))
+                (local.get $sum))
+            (func (export "data_loop") (param $n i32) (result i32)
+                (local $pos i32)
+                (loop $again
+                    (local.set $pos (i32.shl (i32.and (local.get $n) (i32.const 1023)) (i32.const 2)))
+                    (i32.store offset=64 (local.get $pos) (i32.load offset=32 (local.get $pos)))
+                    (drop (i32.atomic.rmw.add offset=64 (local.get $pos) (i32.const 1)))
+                    (i32.store offset=32 (local.get $pos) (i32.atomic.load offset=64 (local.get $pos)))
+                    (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+                (i32.load (i32.const 32)))
+            (func (export "probe") (param $n i32) (result i32)
+                (local $sum i32)
+                (loop $again
+                    (local.set $sum (i32.add (local.get $sum)
+                       (memory.atomic.wait32 (i32.const 0) (i32.const 1) (i64.const -1))))
+                    (local.set $sum (i32.add (local.get $sum)
+                       (memory.atomic.wait64 (i32.const 8) (i64.const 0) (i64.const 0))))
+                    (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+                (local.get $sum))
+            (func (export "attached") (result i32) (i32.load (i32.const 4))))"#)?
+        let body = r#"
+  let first = mailbox.new()
+  let memory = mailbox.memory_handle(first)
+  mailbox.close_instance(move first)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let sums = std.tasks.run_workers(2) { worker =>
+      let i = mailbox.new_in(memory)
+      let sum = mailbox.transfer(mut i, worker.to_i32())
+      mailbox.close_instance(move i)
+      sum
+    }
+    assert sums[0] == 0 && sums[1] == 8390656
+  }
+  let last = mailbox.new_in(memory)
+  memory.release()
+  assert mailbox.attached(mut last) == 4
+  assert mailbox.memory_pages(last) == 2
+  assert mailbox.read_bytes(last, 65536, 4) == [0u8, 16u8, 0u8, 0u8]
+  let elapsed = std.perf.now_ns() - start
+  mailbox.close_instance(move last)
+  std.sys.Stdio.write_out("${elapsed} 8390656\n")?
+"#
+        let lib = Library { module: "mailbox", options: ["--shared", "--restructure"] }
+        let quick = r#"
+  let i = mailbox.new()
+  let start = std.perf.now_ns()
+  let total = mailbox.probe(mut i, 400000)
+  let elapsed = std.perf.now_ns() - start
+  assert total == 1200000
+  mailbox.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${total}\n")?
+"#
+        let single = r#"
+  let i = mailbox.new()
+  let start = std.perf.now_ns()
+  let total = mailbox.data_loop(mut i, 200000)
+  let elapsed = std.perf.now_ns() - start
+  let result = fnv(mailbox.read_bytes(i, 0, 8192))
+  mailbox.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${result} ${total}\n")?
+"#
+        let _ = t.build_app(dir, lib, "", if rest[0].contains("probe") { quick } else if rest[0].contains("loop") { single } else { body }, "")?
+        
+        }
+        "compare-waits" => {
+            t.build_usage()?
+            let expected = ""
+            for round in 0u64..18u64 {
+                for index in 0u64..2u64 {
+                    let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                    let u = t.measure(t.bench("tests/handshake_${rest[0]}_$name/app/app"))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
