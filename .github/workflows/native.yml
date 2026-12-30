@@ -1,0 +1,54 @@
+name: Loops
+
+# Temporary: only what uses SIMD.
+on:
+  push:
+    branches: ['try/native*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loops:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -m1 "CPU part" /proc/cpuinfo | tee cpu.txt
+      - uses: ./.github/actions/tools
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Built for any ARM processor, as by default
+        run: |
+          ./harness.sh extensions --rounds 5 > any.txt; cat any.txt
+          cp target/harness/blood/app/bench bench-any
+      - name: Built for this processor
+        env:
+          BLOOD_CPU: native
+        run: |
+          ./harness.sh extensions --rounds 5 > native.txt; cat native.txt
+          cp target/harness/blood/app/bench bench-native
+          cmp bench-any bench-native && echo "the same program" || true
+      - run: grep -m1 "CPU part" /proc/cpuinfo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: both-${{ matrix.part }}
+          path: |
+            cpu.txt
+            any.txt
+            native.txt
+            bench-any
+            bench-native
+          retention-days: 3
