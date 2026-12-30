@@ -70,7 +70,7 @@ priv fn has_halves(ir: Arena, id: NodeId) -> bool {
     if n.kind < VECTOR { return false }
     match n.kind & 255 {
         V128_CONST => true
-        V128_LOAD => n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
+        V128_LOAD => n.c == 0 && n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
         I64X2_SPLAT => is_simple(ir, node_id(n.a))
         V128_NOT => has_halves(ir, node_id(n.a))
         V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a)) && has_halves(ir, node_id(n.b))

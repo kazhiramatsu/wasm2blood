@@ -158,6 +158,13 @@ fn Emit.compare_lanes(mut e: Emit, ir: Arena, n: Node) -> bool {
     let least = if wide { F64X2_PMIN } else { F32X4_PMIN }
     if op == least || op == least + 1 {
         // `pmin(C, x)` is `if x < C { x } else { C }`.
+        if n.c == 1 {
+            e.put(VECTOR_NAMES[op])
+            e.put("_loaded(")
+            e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+            e.put(")")
+            return true
+        }
         let .Some(lanes) = constant_lanes(ir, ir.get(node_id(n.a)), wide) else { return false }
         let .Some(limit) = neighbors(lanes, wide, op != least, true) else { return false }
         e.put(VECTOR_NAMES[op])
