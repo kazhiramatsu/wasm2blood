@@ -1,0 +1,30 @@
+name: Verify that --x64 produces the previous code without changing the ARM comparison
+on: [push]
+permissions:
+  contents: read
+jobs:
+  forms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Compare every file of all fifteen generated packages
+        run: |
+          git restore --source=HEAD~2 -- converter/lower.blood converter/translate.blood
+          ./harness.sh emit-x64 before
+          git restore --source=HEAD -- converter/lower.blood converter/translate.blood
+          ./harness.sh emit-x64 after
+          diff -rq target/harness/tests/x64_before target/harness/tests/x64_after
+      - name: Check the final harness and generated code
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh check
+      - run: ./harness.sh spec --mode x64
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh fuzz --mode x64 --seed 1073
+        if: ${{ !cancelled() }}
+
