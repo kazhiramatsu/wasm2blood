@@ -87,6 +87,78 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "prepare-suite" => {
+            t.build_converter()?
+            if rest[0] == "before" {
+                t.build_usage()?
+                t.build_native()?
+                t.write_data(t.programs("data"), t.programs("native/zstd"))?
+                let root = t.fetched("wasmtime")?
+                let engine = t.programs("wasmtime-bench")
+                make_dir(t.programs("wasmtime"))?
+                run(program("clang++", [
+                    "-std=c++17", "-O2", "-I", "$root/include", t.at("harness/programs/wasmtime.cpp"), "-L", "$root/lib", "-lwasmtime"
+                    "-Wl,-rpath,$root/lib", "-o", engine.clone()
+                ]))?
+                for name in ["simd_ops", "relaxed_ops"] {
+                    run(program(engine, ["compile", t.module(name), t.programs("wasmtime/$name.bin")]))?
+                }
+            }
+            t.build_blood(false)?
+            rename(t.programs("blood/app/bench"), t.programs("count_${rest[0]}"))?
+        }
+        "compare-suite" => {
+            let both: Vec<str> = ["before", "after"]
+            let all: Vec<str> = ["before", "after", "wasmtime"]
+            let groups = [WORKLOADS.to_vec(), SIMD.to_vec(), THROWING.to_vec(), TAILS.to_vec(), WIDE.to_vec(), LOOPS.to_vec(), RELAXED_LOOPS.to_vec()]
+            for group in 0..groups.len() {
+                let loops = group >= 5
+                let variants = if loops { all.clone() } else { both.clone() }
+                for task in groups[group] {
+                    let hash = ""
+                    let pages = ""
+                    for round in 0u64..7u64 {
+                        for i in 0..variants.len() {
+                            let name = variants[(round + i) % variants.len()].clone()
+                            let base = if name == "wasmtime" { "wasmtime-bench" } else { "count_$name" }
+                            let args: Vec<str> = if loops { ["loops", if group == 5 { "simd_ops" } else { "relaxed_ops" }, "5", task.clone()] } else { [task.clone(), "4"] }
+                            let u = t.measure(t.bench(base).with(args))?
+                            let fields = u.out.trim().split(" ")
+                            let ns = if loops { fields[1].clone() } else { fields[0].clone() }
+                            let result = if loops { fields[2].clone() } else { fields[1].clone() }
+                            let size = if loops { "-" } else { fields[2].clone() }
+                            if hash.is_empty() { hash = result.clone(); pages = size.clone() }
+                            say("$task $name $round: $ns ns ${if u.minstr is .Some(v) { fixed(v, 3) } else { "unknown" }} million instructions, hash $result, pages $size")
+                            assert result == hash && size == pages
+                        }
+                    }
+                }
+            }
+        }
+        "count-simd" => {
+            for (module, tasks) in [("simd_ops", LOOPS.to_vec()), ("relaxed_ops", RELAXED_LOOPS.to_vec())] {
+                for task in tasks {
+                    let expected = ""
+                    for version in ["before", "after"] {
+                        let dest = t.programs("instructions")
+                        let out = output(program("valgrind", [
+                            "--tool=callgrind", "--callgrind-out-file=$dest", t.programs("count_$version"), "loops", module.clone(), "1", task.clone()
+                        ]).in_dir(t.programs("")))?
+                        let hash = out.trim().split(" ")[2].clone()
+                        if expected.is_empty() { expected = hash.clone() }
+                        assert expected == hash
+                        let read = false
+                        for line in read_text(dest)?.lines() {
+                            if line.starts_with("summary: ") {
+                                say("instructions $task $version ${line[9..line.len()]}, hash $hash")
+                                read = true
+                            }
+                        }
+                        assert read
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
