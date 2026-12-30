@@ -219,9 +219,9 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes)
     stack[0].clone()
 }
 
-/// A binding followed by field assignments costs twice the depth of a plain binding.
-/// Blood 0.0.28 rejects the 253rd such structure in an array initializer.
-priv const INIT_LETS: u64 = MAX_LETS / 2
+/// A binding followed by field assignments or a bounds check costs twice
+/// the depth of a plain binding. Blood 0.0.28 rejects about 250 of these.
+const INIT_LETS: u64 = MAX_LETS / 2
 
 /// A single array initializer can make thousands of objects. Keep the rest in a local vector.
 priv fn temporary(mut out: std.bytes.Bytes, n: u64, host: bool) -> (str, str, str) {
