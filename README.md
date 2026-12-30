@@ -373,6 +373,7 @@ The collector has to know which objects the functions still use that wait for a 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
 - **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
+- **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
 There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.

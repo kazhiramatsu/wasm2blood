@@ -1,0 +1,10 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -310,7 +310,6 @@ priv fn Roots.go_back(mut r: Roots, ir: Arena, s: Structure, block: u32, note: b
+         if note && point > 0 && r.points[point - 1].block == block && r.points[point - 1].at == at {
+             point -= 1
+             // The operands are read when there is room.
+-            if n.kind == NEW { r.read_list(ir, list_id(n.c)) }
+             r.points[point].set = r.sets.len().to_u32()
+             r.points[point].always = n.kind != NEW
+             r.copy_now(mut r.sets)

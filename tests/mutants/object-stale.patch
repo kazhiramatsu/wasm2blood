@@ -1,0 +1,11 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -553,7 +553,7 @@ priv fn Roots.rewrite(mut r: Roots, mut ir: Arena, s: Structure) {
+                         if r.sets[needed + word] & bit != 0 {
+                             if equal[word] & bit == 0 { r.save(mut ir, home, true) }
+                         } else if valid[word] & bit == 0 {
+-                            r.save(mut ir, home, false)
++                            r.saves.truncate(r.saves.len())
+                         }
+                     }
+                     r.collected(needed, always, mut valid, mut equal)

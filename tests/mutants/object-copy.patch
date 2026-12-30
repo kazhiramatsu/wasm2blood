@@ -1,0 +1,11 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -315,7 +315,7 @@ priv fn array_fill(mut m: [u8], r: i32, i: i32, value: i64, n: i32, shift: u64)
+ priv fn array_copy(mut m: [u8], a: i32, i: i32, b: i32, j: i32, n: i32, shift: u64) {
+   let to: u64 = elements(m, a, i, n, shift)
+   let from: u64 = elements(m, b, j, n, shift)
+-  std.slice.copy_within(mut m, to, from, n.to_u32().to_u64() << shift)
++  for k in 0u64..n.to_u32().to_u64() << shift { m[to + k] = m[from + k] }
+ }
+
+ /// Copies from a data segment, of which `size` bytes are left from `from` on in `all`.

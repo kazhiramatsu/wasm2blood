@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -91,7 +91,7 @@ priv fn Module.lay_out_fields(mut m: Module, i: u64, t: FuncType) {
+         m.places[k] = at
+         at += 1u32 << SHIFTS[f.width(false)]
+     }
+-    m.layouts[i].size = (at + 7) & ~7u32
++    m.layouts[i].size = at & ~7u32
+ }
+
+ /// The numbers that an object of a type may begin with: the first one and how many come after it. None if there is no such type.

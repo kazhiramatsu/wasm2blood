@@ -1,0 +1,11 @@
+--- a/converter/objects.blood
++++ b/converter/objects.blood
+@@ -533,7 +533,7 @@ priv fn Lower.is_of(mut w: Lower, m: Module, value: Operand, to: Ty) -> Node {
+     let known = m.is_below(from, want)
+     // Of two types, one extends the other, or nothing but null is of both.
+     if !known && m.is_below(want, from) && !(want is NO_DATA | NO_FUNC | NO_EXTERN | NO_EXN) {
+-        let flags = (if takes_null && may_be_null { NULL_TOO } else { 0 }) | (if from == ANY || from == EQ { MAYBE_I31 } else { 0 })
++        let flags = (if takes_null && may_be_null && from != ANY { NULL_TOO } else { 0 }) | (if from == ANY || from == EQ { MAYBE_I31 } else { 0 })
+         if want == I31 || want == EQ { return Node { kind: IS, a: value.id.raw, c: flags | (if want == I31 { IS_I31 } else { IS_EQ }) } }
+         if m.root(want) == FUNC { return Node { kind: IS, a: value.id.raw, b: want, c: flags | IS_FUNCTION } }
+         if m.numbers_of(want) is .Some((first, more)) { return Node { kind: IS, a: value.id.raw, b: first, c: flags | more << 4 } }

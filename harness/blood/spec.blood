@@ -868,7 +868,11 @@ fn Tools.test_all(t: Tools, group: str, all: Vec<Test>, only: str) -> bool needs
         if !only.is_empty() && mode.name != only { continue }
         let tests: Vec<Test> = []
         for one in all { if mode.name != X64 || one.vectors || group == "fuzz" { tests.push(one.clone()) } }
-        let outcomes = t.run_tests(mode, tests)?
+        // Restructuring adds an explicit return and can hide missing roots at the end of a function.
+        // Stress both paths in random modules. Keep the default collection schedule in normal mode.
+        let run = mode.clone()
+        if group == "fuzz" && mode.name == "strict" { run.arguments.push("--collect-often") }
+        let outcomes = t.run_tests(run, tests)?
         let (passed, failed, accesses, stopped) = (0u64, 0u64, 0u64, 0u64)
         let skipped: Map<str, u64> = Map.new()
         say("\n${column(mode.name)}  passed  failed skipped")

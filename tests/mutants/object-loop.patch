@@ -1,0 +1,11 @@
+--- a/converter/roots.blood
++++ b/converter/roots.blood
+@@ -574,7 +574,7 @@ priv fn Roots.rewrite(mut r: Roots, mut ir: Arena, s: Structure) {
+     for l in s.loops {
+         r.at_start(s, l.head, mut valid, mut equal, mut before)
+         r.saves.clear()
+-        for home in 0..r.residents.len().to_u32() { if (equal[home / 64] & ~before[home / 64]) >> (home & 63) & 1 != 0 { r.save(mut ir, home, true) } }
++        for home in 0..r.residents.len().to_u32() { if (equal[home / 64] & ~before[home / 64]) >> (home & 63) & 1 == 2 { r.save(mut ir, home, true) } }
+         r.put_before(mut ir, l.id)
+     }
+ }

@@ -1,0 +1,11 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -286,7 +286,7 @@ priv fn elements(m: [u8], r: i32, i: i32, n: i32, shift: u64) -> u64 {
+
+ /// Fills new memory with zeros, which it is not if there was something before.
+ priv fn clear(mut m: [u8], g: G, r: i32, count: i32, shift: u64) {
+-  if r == g.fresh { return }
++  if r >= g.fresh { return }
+   let at: u64 = r.to_u32().to_u64() + 8u64
+   std.slice.fill(mut m[at..at + (count.to_u32().to_u64() << shift)], 0u8)
+ }

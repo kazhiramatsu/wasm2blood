@@ -22,7 +22,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     // What the converter does not do, and threads, whose instructions may wait forever: [[Body.atomic]] has the others. Of relaxed
     // SIMD, several results are right: [[Body.relaxed]] has what gives only one.
     for off in [
-        "gc", "relaxed-simd", "threads"
+        "relaxed-simd", "threads"
         "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
@@ -34,6 +34,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let several = aside.below(3) == 0
     let wide = aside.below(3) == 0
     let doubles = aside.below(3) == 0
+    let objects = references && aside.below(2) == 0
     let numbers = [
         ("--reference-types-enabled", "$references"), ("--max-tables", if references { "3" } else { "1" }), ("--table-max-size-required", "true")
         ("--extended-const-enabled", "${r.below(2) == 0}"), ("--exceptions-enabled", "${references && r.below(2) == 0}"), ("--tail-call-enabled", "${r.below(2) == 0}")
@@ -42,7 +43,7 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
         ("--max-imports", "0"), ("--min-funcs", "1"), ("--max-funcs", "${1 + r.below(12)}"), ("--max-instructions", "${20 + r.below(400)}")
         ("--max-nesting-depth", "${4 + r.below(20)}"), ("--min-memories", "1"), ("--max-memories", if several { "3" } else { "1" })
-        ("--max-memory32-bytes", "393216"), ("--memory64-enabled", "$wide"), ("--wide-arithmetic-enabled", "$doubles"), ("--max-memory64-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
+        ("--max-memory32-bytes", "393216"), ("--memory64-enabled", "$wide"), ("--wide-arithmetic-enabled", "$doubles"), ("--gc-enabled", "$objects"), ("--max-memory64-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
     ]
     for (name, value) in numbers {
         all.push(name.clone())
@@ -59,6 +60,7 @@ priv fn random_value(mut r: Random, ty: u8) -> Constant {
     if ty == V128 { return constant("v128", "$bits,${if edge { odd } else { r.bits() }}") }
     if ty == FUNCREF { return constant("funcref", "null") }
     if ty == EXNREF { return constant("exnref", "null") }
+    if ty == ANYREF { return if bits % 3 == 0 { constant("anyref", "null") } else { constant("i31ref", "${bits & 0x7fff_ffff}") } }
     if ty == EXTERNREF { return constant("externref", if bits % 3 == 0 { "null" } else { "${bits % 1000}" }) }
     let (kind, value) = match ty {
         I32 => ("i32", bits & 0xffff_ffff)
@@ -95,7 +97,7 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
     let o = outline(read_bytes(wasm)?)?
     let (functions, memories, places): (Vec<Export>, str, str) = ([], "", "")
     for e in o.exports {
-        if e.item == .Function { functions.push(e.clone()) }
+        if e.item == .Function && o.signatures[o.functions[e.index]].callable { functions.push(e.clone()) }
         if e.item == .Memory {
             memories.push(hex(e.name))
             places.push(if o.wide[e.index] { " ${e.index}w" } else { " ${e.index}" })
@@ -106,7 +108,8 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
     for _ in 0..CALLS {
         let f = functions[r.below(functions.len())].clone()
         let args: Vec<Constant> = []
-        for ty in o.signatures[o.functions[f.index]].params { args.push(random_value(mut r, ty)) }
+        let signature = o.signatures[o.functions[f.index]].clone()
+        for ty in signature.params { args.push(if signature.takes_numbers || ty != ANYREF && ty != EXTERNREF { random_value(mut r, ty) } else { constant(if ty == ANYREF { "anyref" } else { "externref" }, "null") }) }
         calls.push(Action { kind: "invoke", module: .None, field: f.name, args })
     }
     .Some(Case { wasm: wasm.clone(), asked: asked.clone(), calls, memories: if memories.is_empty() { "-" } else { memories }, places })

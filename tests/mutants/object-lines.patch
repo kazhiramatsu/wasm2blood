@@ -1,0 +1,10 @@
+--- a/runtime/objects.blood
++++ b/runtime/objects.blood
+@@ -205,6 +205,6 @@ priv fn reach(mut m: [u8], mut open: Vec<i32>, r: i32) {
+   if OBJECT_TYPES[type.to_u32().to_u64()].is_array { size = 8u32 + (field32(m, r, 4u64).to_u32() << OBJECT_TYPES[type.to_u32().to_u64()].shift) }
+   let (line, last): (u32, u32) = (r.to_u32() >> 8u32, r.to_u32() + size - 1u32 >> 8u32)
+   set_field8(mut m, (TAKEN + line).to_i32(), 0u64, 1i32)
+-  if last != line { take_lines(mut m, line + 1u32 << 8u32, last + 1u32 << 8u32) }
++  if last != line { take_lines(mut m, line + 1u32 << 8u32, last << 8u32) }
+   if OBJECT_TYPES[type.to_u32().to_u64()].count != 0u32 { open.push(r) }
+ }

@@ -28,8 +28,11 @@ const SHOW: u8 = 10
 const WHAT: u8 = 11
 /// Throws for one number in four, with each tag. Without exceptions, it gives the number back.
 const THROWS: u8 = 12
-const FIRST: u64 = 13
-/// Where that goes after each call from outside: behind what other instructions reach, but it counts as a part of the memory.
+/// Makes a number of an object, see [[sum]].
+const SUM: u8 = 13
+const FIRST: u64 = 14
+/// Where the table checksum and the lengths from [[save_lengths]] go after each call.
+/// Other instructions leave these bytes alone, but they count towards the memory hash.
 const SHOWN: i64 = 65000
 
 // The opcodes of instructions for vectors, by what they take besides a vector and what they give.
@@ -69,7 +72,7 @@ priv fn lanes_of(op: u8) -> Option<u8> {
 /// The type of a function: parameters, one result, and sometimes more of them.
 struct Shape { params: Vec<u8>, result: u8, more: Vec<u8> = [] }
 
-/// The type of a variable for a reference that may be null; to what comes after it.
+/// The type of a variable or a field for a reference that may be null; to what comes after it.
 const POINTER: u8 = 0x63
 
 struct Body {
@@ -113,6 +116,9 @@ struct Body {
     /// Whether it calls references to functions, and variables for those: their place, and the type of the function.
     typed: bool = false
     references: Vec<(u64, u64)> = []
+    /// Types of structures and arrays, if the module has any, and the index of the first of them.
+    shapes: Vec<ObjectShape> = []
+    first_object: u64 = 0
     /// 0 if there are none, and 2 if there also are variables for them, which the older instructions do not know.
     exceptions: u64
     /// Whether to write the older instructions.
@@ -136,7 +142,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         Shape { params: [V128], result: V128 }, Shape { params: [V128], result: V128 }, Shape { params: [V128], result: I64 }
         Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }
         Shape { params: [I64], result: I64 }, Shape { params: [], result: I32 }, Shape { params: [], result: I64 }
-        Shape { params: [I32], result: I32 }
+        Shape { params: [I32], result: I32 }, Shape { params: [], result: I64 }
     ]
     let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(false), same_lanes(F32), same_lanes(F64), fold()]
     for leaf in leaves() { bodies.push(leaf.clone()) }
@@ -151,6 +157,8 @@ fn random_module(mut random: Random, old: bool) -> Module {
     let other = Random { state: random.state ^ 0x2545f491 }
     let (atomics, doubles) = (other.below(3) == 0, other.below(3) == 0)
     let typed = other.below(3) == 0
+    let shapes: Vec<ObjectShape> = if other.below(3) == 0 { object_shapes(mut other, types) } else { [] }
+    let objects = !shapes.is_empty()
     if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
@@ -158,7 +166,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     let tags: Vec<Vec<u8>> = []
     if exceptions > 0 {
         let some: Vec<u8> = []
-        for _ in 0..random.below(4) { some.push(TYPES[random.below(types)]) }
+        for _ in 0..random.below(4) { some.push(one_type(mut random, types, objects)) }
         tags = [[I32], some, [], [I32]]
     }
     if exceptions == 2 {
@@ -168,11 +176,13 @@ fn random_module(mut random: Random, old: bool) -> Module {
         bodies.push([0, 0x42, 0, 0x0b])
     }
     bodies.push(if exceptions > 0 { throws(random, tags) } else { [0, 0x20, 0, 0x0b] })
+    bodies.push([0, 0x42, 0, 0x0b])
+    if objects { kinds[SUM.to_u64()].params = [ANYREF, I32] }
     for _ in 0..count {
         let params: Vec<u8> = []
-        for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
+        for _ in 0..random.below(5) { params.push(one_type(mut random, types, objects)) }
         let more: Vec<u8> = []
-        if random.below(3) == 0 { for _ in 0..1 + random.below(3) { more.push(TYPES[random.below(types)]) } }
+        if random.below(3) == 0 { for _ in 0..1 + random.below(3) { more.push(one_type(mut random, types, objects)) } }
         kinds.push(Shape { params, result: TYPES[random.below(types)], more })
     }
     // In a third of the modules, functions with the same results make tail calls to each other, in circles too: fuel ends those. Most
@@ -191,7 +201,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     if nests {
         for _ in 0..2 + random.below(4) {
             let params: Vec<u8> = []
-            for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
+            for _ in 0..random.below(5) { params.push(one_type(mut random, types, objects)) }
             kinds.push(Shape { params, result: kinds[FIRST].result, more: kinds[FIRST].more.clone() })
             count += 1
         }
@@ -208,10 +218,13 @@ fn random_module(mut random: Random, old: bool) -> Module {
             outer[n] = at
         }
     }
-    // The types of tags come before those of blocks, and `what` has some of those.
+    // The types of tags come before those of objects and blocks, and `what` has some of those.
     let blocks: Vec<Vec<u8>> = []
     for tag in tags { blocks.push(signature(tag, [])) }
     if exceptions == 2 { for n in 0..tags.len() { blocks.push(signature([], tags[tags.len() - 1 - n])) } }
+    let first_object = FIRST + 2 * count + blocks.len()
+    for shape in shapes { blocks.push(shape.bytes(first_object)) }
+    if objects { bodies[SUM.to_u64()] = sum(random, shapes, first_object) }
     for index in 0..count {
         let kind = kinds[FIRST + index].clone()
         let locals = kind.params.clone()
@@ -237,6 +250,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
             blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, doubles, typed, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            shapes: shapes.clone(), first_object
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -259,6 +273,10 @@ fn random_module(mut random: Random, old: bool) -> Module {
             signed(mut out, SHOWN)
             out.push_bytes([0x10, SHOW, 0x36, 0, 0])
         }
+        if objects {
+            out.push(0x10)
+            unsigned(mut out, FIRST + 2 * count)
+        }
         out.push(0x0b)
         kinds.push(kind)
         bodies.push(out)
@@ -272,6 +290,15 @@ fn random_module(mut random: Random, old: bool) -> Module {
         functions.push([n.to_u8()])
     }
     for b in blocks { signatures.push(b.clone()) }
+    // Append the helper after the wrappers and its type after the block types, so
+    // the indices and the random choices for the rest of the module stay the same.
+    if objects {
+        let ty: Vec<u8> = []
+        unsigned(mut ty, signatures.len())
+        functions.push(ty)
+        signatures.push(signature([], []))
+        bodies.push(save_lengths(mut other, shapes, first_object, wide_first))
+    }
     let exports: Vec<Vec<u8>> = []
     for n in 0..count { exports.push([2, 'f', '0' + n.to_u8(), 0, (FIRST + count + n).to_u8()]) }
     exports.push([6, 'm', 'e', 'm', 'o', 'r', 'y', 2, 0])
@@ -293,7 +320,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     for v in SPECIAL_32 { for n in 0u32..4 { data.push((v >> 8 * n & 255).to_u8()) } }
     for _ in data.len() - before..DATA { data.push(random.bits().to_u8()) }
 
-    let (all_tables, all_elements, all_data): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([[0x70, 0, 24]], [elements], [data])
+    let (all_tables, all_elements, all_data): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([[0x70, 0, 25]], [elements], [data])
     if tables > 0 {
         all_tables.push([0x70, 1, 12, 20])
         all_tables.push([0x6f, 1, 6, 9])
@@ -330,11 +357,20 @@ fn random_module(mut random: Random, old: bool) -> Module {
         for n in 0..tags.len() { all.push([0, (FIRST + 2 * count + n).to_u8()]) }
         section(mut out, 13, all)
     }
-    section(mut out, 6, [
+    let globals: Vec<Vec<u8>> = [
         [I32, 1, 0x41, 0, 0x0b], [I32, 1, 0x41, 7, 0x0b], [I64, 1, 0x42, 9, 0x0b], [F32, 1, 0x43, 0, 0, 0x80, 0x3f, 0x0b]
         [F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, 0x0b]
         [V128, 1, 0xfd, 12, 1, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 248, 191, 0x0b]
-    ])
+    ]
+    if objects {
+        // One object that is there from the start, and the number 5 as one of the host's references.
+        let object: Vec<u8> = [ANYREF, 1, 0xfb, 1]
+        signed(mut object, first_object.to_i64())
+        object.push(0x0b)
+        globals.push(object)
+        globals.push([EXTERNREF, 1, 0x41, 5, 0xfb, 28, 0xfb, 27, 0x0b])
+    }
+    section(mut out, 6, globals)
     section(mut out, 7, exports)
     section(mut out, 9, all_elements)
     if tables > 0 { out.push_bytes([12, 1, 2 + memories.to_u8()]) }
@@ -349,6 +385,11 @@ priv fn signature(params: Vec<u8>, results: Vec<u8>) -> Vec<u8> {
     out.push(results.len().to_u8())
     out.push_bytes(results)
     out
+}
+
+/// A type of numbers or, where the module has objects, sometimes of references to them.
+priv fn one_type(mut random: Random, types: u64, objects: bool) -> u8 {
+    if objects && random.below(4) == 0 { ANYREF } else { TYPES[random.below(types)] }
 }
 
 priv fn section(mut out: Vec<u8>, id: u8, items: Vec<Vec<u8>>) {
@@ -484,9 +525,9 @@ fn signed(mut out: Vec<u8>, value: i64) {
     out.push((v & 0x7f).to_u8())
 }
 
-priv fn Body.put(mut b: Body, bytes: [u8]) { b.out.push_bytes(bytes) }
+fn Body.put(mut b: Body, bytes: [u8]) { b.out.push_bytes(bytes) }
 
-priv fn Body.below(mut b: Body, n: u64) -> u64 { b.random.below(n) }
+fn Body.below(mut b: Body, n: u64) -> u64 { b.random.below(n) }
 
 /// Where there are vectors, a third of everything: they have many more instructions than the others.
 priv fn Body.ty(mut b: Body) -> u8 { if b.types == 5 && b.random.below(6) == 0 { V128 } else { TYPES[b.random.below(b.types)] } }
@@ -581,7 +622,11 @@ priv fn Body.mix(mut b: Body) {
     for n in 0..b.locals.len() {
         if b.locals[n] == EXNREF && b.exceptions < 2 { continue }
         b.local(0x20, n)
-        if b.locals[n] == POINTER { b.put([0xd1, 0xad]) } else { b.bits(b.locals[n]) }
+        if b.locals[n] == POINTER {
+            if b.pointers().any({ p => p.0 == n }) { b.put([0x41, 2, 0x10, SUM]) } else { b.put([0xd1, 0xad]) }
+        } else {
+            b.bits(b.locals[n])
+        }
         // h = rotl(h ^ x, 23) * odd
         b.put([0x85, 0x42, 23, 0x89, 0x42])
         signed(mut b.out, 0x9e37_79b9_7f4a_7c15u64.to_i64())
@@ -596,19 +641,19 @@ priv fn Body.mix(mut b: Body) {
     }
 }
 
-priv fn Body.canon(mut b: Body, ty: u8) { if canon(ty) is .Some(c) { b.put([0x10, c]) } }
+fn Body.canon(mut b: Body, ty: u8) { if canon(ty) is .Some(c) { b.put([0x10, c]) } }
 
-priv fn Body.bits(mut b: Body, ty: u8) {
+fn Body.bits(mut b: Body, ty: u8) {
     b.canon(ty)
-    match ty { I32 => b.out.push(0xad), F32 => b.put([0xbc, 0xad]), F64 => b.out.push(0xbd), V128 => b.put([0x10, FOLD]), EXNREF => b.put([0x10, WHAT]), _ => {} }
+    match ty { I32 => b.out.push(0xad), F32 => b.put([0xbc, 0xad]), F64 => b.out.push(0xbd), V128 => b.put([0x10, FOLD]), EXNREF => b.put([0x10, WHAT]), ANYREF => b.put([0x41, 3, 0x10, SUM]), _ => {} }
 }
 
-priv fn Body.local(mut b: Body, op: u8, index: u64) {
+fn Body.local(mut b: Body, op: u8, index: u64) {
     b.out.push(op)
     unsigned(mut b.out, index)
 }
 
-priv fn Body.any_local(mut b: Body, ty: u8) -> Option<u64> {
+fn Body.any_local(mut b: Body, ty: u8) -> Option<u64> {
     let all: Vec<u64> = []
     for n in 0..b.locals.len() { if b.locals[n] == ty && n != b.witness { all.push(n) } }
     if all.is_empty() { .None } else { .Some(all[b.below(all.len())]) }
@@ -644,7 +689,7 @@ priv fn Body.consume(mut b: Body, types: Vec<u8>) {
 
 priv fn Body.some_types(mut b: Body, least: u64, most: u64) -> Vec<u8> {
     let all: Vec<u8> = []
-    for _ in 0..least + b.below(most - least + 1) { all.push(b.ty()) }
+    for _ in 0..least + b.below(most - least + 1) { all.push(if !b.shapes.is_empty() && b.below(4) == 0 { ANYREF } else { b.ty() }) }
     all
 }
 
@@ -658,7 +703,7 @@ priv fn Body.block_type(mut b: Body, params: Vec<u8>, results: Vec<u8>) {
     b.apart += b.out.len() - before
 }
 
-priv fn Body.spent(b: Body) -> u64 { b.out.len() - b.apart }
+fn Body.spent(b: Body) -> u64 { b.out.len() - b.apart }
 
 /// Throws an exception with any of the tags.
 priv fn Body.throw(mut b: Body) {
@@ -939,6 +984,10 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.table_statement()
         return
     }
+    if !b.shapes.is_empty() && b.below(3) == 0 {
+        b.object_statement()
+        return
+    }
     if b.atomics && b.below(5) == 0 {
         // With a result that nobody needs, as most have in real programs.
         b.atomic(2 + b.below(7), if b.below(2) == 0 { I32 } else { I64 })
@@ -1124,7 +1173,7 @@ priv fn Body.switch(mut b: Body, depth: u64) {
     }
 }
 
-priv fn Body.end(mut b: Body) {
+fn Body.end(mut b: Body) {
     b.out.push(0x0b)
     b.labels.truncate(b.labels.len() - 1)
 }
@@ -1183,7 +1232,7 @@ priv fn Body.jump(mut b: Body) {
 
 // ---- values ----
 
-priv fn Body.int(mut b: Body, value: i64) {
+fn Body.int(mut b: Body, value: i64) {
     b.out.push(0x41)
     signed(mut b.out, value)
 }
@@ -1259,6 +1308,10 @@ priv fn Body.little(mut b: Body, bits: u64, bytes: u64) {
 }
 
 priv fn Body.constant(mut b: Body, ty: u8) {
+    if ty == ANYREF {
+        b.nothing()
+        return
+    }
     let bits = 0i64
     if b.below(3) == 0 {
         let all = b.random.bits().to_i64()
@@ -1348,8 +1401,12 @@ priv fn Body.atomic(mut b: Body, kind: u64, ty: u8) {
     unsigned(mut b.out, b.below(16) << size)
 }
 
-priv fn Body.value(mut b: Body, ty: u8, most: u64) {
+fn Body.value(mut b: Body, ty: u8, most: u64) {
     let deep = if b.branchy { std.num.min(most, 1) } else { most }
+    if ty == ANYREF {
+        b.any(deep)
+        return
+    }
     if deep == 0 || b.spent() >= b.budget || b.below(8) == 0 {
         if b.any_local(ty) is .Some(local) && b.below(3) > 0 {
             b.local(0x20, local)
@@ -1372,6 +1429,13 @@ priv fn Body.value(mut b: Body, ty: u8, most: u64) {
     if ty == I32 && b.tables > 0 && b.below(6) == 0 {
         b.table_value(depth)
         return
+    }
+    if !b.shapes.is_empty() {
+        if ty == I32 && b.below(8) == 0 {
+            b.question(depth)
+            return
+        }
+        if b.below(6) == 0 && b.member(ty, depth) { return }
     }
     if b.below(12) == 0 {
         b.disturbed(ty, depth)
@@ -1484,7 +1548,7 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
 }
 
 /// An i32 of which only these bits are left.
-priv fn Body.small(mut b: Body, mask: i64) {
+fn Body.small(mut b: Body, mask: i64) {
     b.value(I32, 1)
     b.masked(mask)
 }
@@ -1592,7 +1656,7 @@ priv fn Body.table_value(mut b: Body, depth: u64) {
 
 priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
     let all: Vec<u64> = []
-    for n in 0..b.kinds.len() { if b.kinds[n].result == ty && n != WHAT.to_u64() && !(n >= FIRST && b.hidden[n - FIRST]) { all.push(n) } }
+    for n in 0..b.kinds.len() { if b.kinds[n].result == ty && n != WHAT.to_u64() && n != SUM.to_u64() && !(n >= FIRST && b.hidden[n - FIRST]) { all.push(n) } }
     if all.is_empty() {
         b.binary(ty, depth)
         return
