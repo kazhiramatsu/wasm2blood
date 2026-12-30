@@ -124,21 +124,15 @@ priv fn first_error(done: Finished) -> Option<(u64, str)> {
     .Some((at, what))
 }
 
-/// Opcodes of proposals that the converter does not support.
-priv fn is_foreign(op: u8) -> bool {
-    op >= 0x06 && op <= 0x0a || op == 0x14 || op == 0x15 || op == 0x18 || op == 0x19 || op == 0x1f || op >= 0xd3 && op <= 0xd6 || op == 0xfb || op == 0xfe
-}
+/// The part of these that the converter supports.
+const SUPPORTED: str = "wasm3,threads,wide-arithmetic,legacy-exceptions"
 
 /// Whether the converter may accept a module with an error: it does not know the instructions of newer proposals and stops
 /// checking a function there, as such a function is never translated.
 priv fn Tools.is_behind_foreign_code(t: Tools, path: str, all: Finished) -> bool needs { Machine } fails { Failure } {
-    let known = finish(t.wasm_tools(["validate", "--features", "wasm2", path.clone()])?)?
+    let known = finish(t.wasm_tools(["validate", "--features", SUPPORTED, path.clone()])?)?
     let (.Some((error, what)), .Some((first, other))) = (first_error(all), first_error(known)) else { return false }
-    if first <= error && what != other { return true }
-    // The instruction itself is one that cannot be read.
-    let wasm = read_bytes(path)?
-    for at in (if error > 6 { error - 6 } else { 0 })..std.num.min(error + 1, wasm.len()) { if is_foreign(wasm[at]) { return true } }
-    false
+    first <= error && what != other
 }
 
 /// What the converter says about valid modules that it does not take: only functions can be imported, and what cannot be in the
