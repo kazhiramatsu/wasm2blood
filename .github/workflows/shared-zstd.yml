@@ -1,0 +1,49 @@
+name: Build zstd for shared memories and verify and time the same decompression
+on: [push]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check build and memory operations for each choice
+        run: |
+          for policy in auto never always; do
+            case $policy in
+              auto) rev=HEAD ;;
+              never) rev=HEAD~2 ;;
+              always) rev=HEAD~3 ;;
+            esac
+            git restore --source="$rev" -- converter/output.blood
+            ./harness.sh build-handshake "loop_$policy"
+            ./harness.sh build-handshake "ping_$policy"
+          done
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits ping
+      - name: Build and run zstd, checking both length and content
+        run: |
+          for policy in auto never always; do
+            case $policy in
+              auto) rev=HEAD ;;
+              never) rev=HEAD~2 ;;
+              always) rev=HEAD~3 ;;
+            esac
+            git restore --source="$rev" -- converter/output.blood
+            ./harness.sh converter
+            echo "build zstd $policy"
+            ./harness.sh time "$PWD/harness.sh" build-shared-zstd "$policy"
+            ./harness.sh time "$PWD/target/harness/tests/handshake_zstd_$policy/app/app"
+          done
+          ./harness.sh compare-waits zstd
