@@ -1,0 +1,14 @@
+name: Check the state-machine discrepancy on ARM
+on: [push]
+permissions:
+  contents: read
+jobs:
+  state:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Isolate the operation
+        run: ./harness.sh inspect-100
+
