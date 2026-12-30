@@ -1,0 +1,11 @@
+--- a/converter/tails.blood
++++ b/converter/tails.blood
+@@ -495,7 +495,7 @@ priv fn Lower.hand_over(mut w: Lower, m: Module, ty: u32, places: Vec<u32>) {
+         let index = t.params - 1 - i
+         let place = places[index]
+         let value = w.ir.get(w.stack[w.stack.len() - 1].id)
+-        if value.kind == LOCAL && value.a == place { let _ = w.pop() } else { w.set_local(place) }
++        if value.kind == LOCAL { let _ = w.pop() } else { w.set_local(place) }
+     }
+ }
+ 

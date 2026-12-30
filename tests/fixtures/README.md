@@ -11,6 +11,7 @@
 | `simd_ops.wasm` | `src/simd_ops.c` | this repository |
 | `relaxed_ops.wasm` | `src/relaxed_ops.c` | this repository |
 | `errors.wasm`, `errors_old.wasm` | `src/errors.cpp`, with the C++ libraries of wasi-sdk 35 and Zig 0.15.2 | this repository; the libraries: Apache-2.0 with the LLVM exception |
+| `tails.wasm` | `src/tails.c` | this repository |
 | `simplelib.wasm` | wasmify, `testdata/simplelib_proto`, commit 7578e43 | `LICENSE.wasmify` |
 | `simplelib.request` | what protoc 29.3 sends to a plugin for `simplelib.proto` from there | `LICENSE.wasmify` |
 | `wasi.wat`, `callbacks.wat` | written by hand | this repository |
@@ -24,8 +25,8 @@ clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o heap_
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o aligned_stress.wasm src/aligned_stress.c
 ```
 
-The modules with SIMD were built with Zig 0.15.2 by `build-simd.sh`, and those with exceptions by `build-errors.sh`: `errors.wasm` has the instructions of WebAssembly 3.0, `errors_old.wasm` the older ones.
+The modules with SIMD were built with Zig 0.15.2 by `build-simd.sh`, those with exceptions by `build-errors.sh`, and the one with tail calls by `build-tails.sh`. `errors.wasm` has the instructions of WebAssembly 3.0, `errors_old.wasm` the older ones.
 
 `src/hash-wasm/` holds the unmodified C sources (4.13.0) behind `hash_*.wasm`. They are used to measure native speed.
 
-The expected results come from other implementations: Python's `hashlib` and `zlib` and Node.js (V8) for the hashes, the `zstd` command for zstd, and native builds of the same source for cJSON and `errors.cpp`.
+The expected results come from other implementations: Python's `hashlib` and `zlib` and Node.js (V8) for the hashes, the `zstd` command for zstd, and native builds of the same source for cJSON, `errors.cpp` and `tails.c`.

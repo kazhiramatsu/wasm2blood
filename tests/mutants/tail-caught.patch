@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -607,7 +607,7 @@ fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<In
+         }
+         w.stmt(Node { kind: SET_SLOTS, a: slots.raw, b: call.raw }, 0)
+     }
+-    if !is_last && !w.tries.is_empty() {
++    if !w.tries.is_empty() {
+         let throws = match indirect { .Some(by) => w.throws.way(by.way), .None => w.throws.func(callee) }
+         if throws { w.catch_call() }
+     }

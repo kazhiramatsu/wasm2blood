@@ -143,6 +143,8 @@ pub struct Validator {
     priv old_tries: Vec<OldTry> = []
     priv risks: Vec<Risk> = []
     shields: Vec<Shield> = []
+    /// Tail calls so far.
+    tails: Vec<Tail> = []
     /// Whether any body so far may hold an exception.
     exceptions: bool = false
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
@@ -513,7 +515,8 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             v.pop_all(m, types)?
             v.kill()
         }
-        0x10 => {
+        // A tail call is a call too, and the end of the function.
+        0x10 | 0x12 => {
             let callee = r.u32()?
             if callee >= m.funcs.len() { fail Fault.Index }
             if v.scanning {
@@ -523,13 +526,12 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
                     v.seen[callee] = func + 1
                     v.callees.push(callee)
                 }
-                if !m.tags.is_empty() { v.risk(.Call(callee), func) }
+                if !m.tags.is_empty() { if op == 0x10 { v.risk(.Call(callee), func) } else { v.expose(.Call(callee), func) } }
+                if op == 0x12 { v.tails.push(Tail { from: func, to: callee, indirect: false }) }
             }
-            let t = m.func_type(callee)
-            v.pop_all(m, t.params_span())?
-            v.push_all(m, t.results_span())
+            v.called(m, m.func_type(callee), op == 0x12)?
         }
-        0x11 => {
+        0x11 | 0x13 => {
             let index = r.u32()?
             if index >= m.types.len() { fail Fault.Index }
             let table = table_index(m, mut r)?
@@ -537,11 +539,10 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             if v.scanning && table > 0 { v.read[table] = true }
             let call = m.canonical[index] * 2 + (if table > 0 { 1u32 } else { 0 })
             if v.scanning && !v.indirect.contains(call) { v.indirect.push(call) }
-            if v.scanning && !m.tags.is_empty() { v.risk(.Indirect(call), func) }
-            let t = m.types[index]
+            if v.scanning && !m.tags.is_empty() { if op == 0x11 { v.risk(.Indirect(call), func) } else { v.expose(.Indirect(call), func) } }
+            if v.scanning && op == 0x13 { v.tails.push(Tail { from: func, to: call, indirect: true }) }
             v.pop(.I32)?
-            v.pop_all(m, t.params_span())?
-            v.push_all(m, t.results_span())
+            v.called(m, m.types[index], op == 0x13)?
         }
         0x1a => { let _ = v.pop_any()? }
         0x1b => {
@@ -641,7 +642,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0xfd => v.vector(m, mut r)?
         0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x18 | 0x19 | 0x1f => v.exception(m, mut r, op, func)?
         // The other proposals. A function that uses one is replaced or refused, never translated.
-        0x12 | 0x13 | 0x14 | 0x15 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfe => return false
+        0x14 | 0x15 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb | 0xfe => return false
         _ => fail Fault.Opcode
     }
     true
@@ -653,7 +654,18 @@ fn same_types(m: Module, a: Span, b: Span) -> bool {
     true
 }
 
-fn Validator.table_jump(mut v: Validator, m: Module, mut r: Reader) fails { Fault } {
+/// What a call takes and gives. The results of a tail call are those of the function.
+fn Validator.called(mut v: Validator, m: Module, t: FuncType, is_tail: bool) fails { Fault } {
+    v.pop_all(m, t.params_span())?
+    if is_tail {
+        if !same_types(m, t.results_span(), v.blocks[0].results) { fail Fault.Mismatch }
+        v.kill()
+    } else {
+        v.push_all(m, t.results_span())
+    }
+}
+
+priv fn Validator.table_jump(mut v: Validator, m: Module, mut r: Reader) fails { Fault } {
     v.pop(.I32)?
     let count = r.u32()?
     let arity: Option<u32> = .None

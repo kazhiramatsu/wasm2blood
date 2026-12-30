@@ -133,7 +133,7 @@ priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 // END
 
-// PROGRAMS in simd.c and errors.cpp
+// PROGRAMS in simd.c, errors.cpp and tails.c
 priv fn run_NAME(name: str, reps: u64) needs { std.sys.StdioNEEDS } fails { std.sys.IoError } {
   let i: NAME.Instance = NAME.new()
   NAME.prepare(mut i)
