@@ -4,7 +4,7 @@
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
 pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
-pub linear struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
+pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
