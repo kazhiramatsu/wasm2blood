@@ -1,0 +1,16 @@
+name: Collections while building lists
+on: [push]
+permissions:
+  contents: read
+jobs:
+  collections:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh chains --strict
+      - run: ./harness.sh chains --strict --restructure --collect-often

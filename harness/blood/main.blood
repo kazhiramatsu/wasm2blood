@@ -65,6 +65,44 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "chains" => {
+            t.build_converter()?
+            t.build_usage()?
+            let dir = t.scratch("chains")?
+            let .Some((wat, _)) = cut(read_text(t.at("tests/scripts/objects.wast"))?, "\n(assert_") else { fail Failure { message: "no module" } }
+            let wasm = t.assemble("$dir/chains", wat)?
+            let package = "$dir/chains"
+            run(program(t.converter(), [wasm.clone(), "-o", package.clone()]).with(rest))?
+            let library = read_text("$package/lib.blood")?
+            write_text("$package/lib.blood", library.replace("priv high: i32", "priv checks: u32, priv high: i32").replace(", high: 65536i32", ", checks: 0u32, high: 65536i32"))?
+            let runtime = read_text("$package/runtime.blood")?
+            write_text("$package/runtime.blood", runtime.replace("  let used: u64 = g.high", "  g.checks = g.checks + 1u32\n  let used: u64 = g.high") + r#"
+pub fn stats(i: Instance) -> str { "collections=${i.g.checks} heap=${i.g.high.to_u32()} top=${i.g.top.to_u32()}" }
+"#)?
+            let body = r#"namespace app
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let i = chains.new()
+    let _p = chains.point(mut i, 4i32, 6i32)
+    let _m = chains.mixed(mut i, 200i32, 11i64, 2.5f32)
+    let _s = chains.list(mut i, 10i32)
+    let t = std.perf.now_ns()
+    let one = chains.list(mut i, 50000i32)
+    let dt = std.perf.now_ns() - t
+    std.sys.Stdio.write_out("list: ${one} ${dt} ns ${chains.stats(i)}\n")?
+    assert one == 1250025000i64
+    let start = std.perf.now_ns()
+    let two = chains.two_lists(mut i, 20000i32)
+    let elapsed = std.perf.now_ns() - start
+    std.sys.Stdio.write_out("two_lists: ${two} ${elapsed} ns ${chains.stats(i)}\n")?
+    assert two == 600010000i64
+}
+"#
+            let path = t.build_workspace(dir, ["chains"], body)?
+            let result = t.measure(program(path, []))?
+            say(result.out)
+            let instructions = if result.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+            say("Overall ${result.peak_mb} MB, ${result.ms} ms, $instructions million instructions")
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
