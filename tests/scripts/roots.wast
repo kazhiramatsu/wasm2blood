@@ -311,3 +311,18 @@
     (drop (call $array))
     (i32.add (local.get $n) (array.len (local.get $second)))))
 (assert_return (invoke "gap") (i32.const 8192))
+
+;; The first element is the only reference to a row. Each row takes whole
+;; lines of its own, so marking the outer array alone cannot protect it.
+(module
+  (type $row (array i32))
+  (type $rows (array (ref $row)))
+  (func $filled (param i32) (result (ref $row))
+    (array.new $row (local.get 0) (i32.const 4096)))
+  (func (export "first row") (result i32)
+    (local $a (ref $rows))
+    (local.set $a (array.new_fixed $rows 1 (call $filled (i32.const 421))))
+    (drop (call $filled (i32.const 7)))
+    (array.get $row (array.get $rows (local.get $a) (i32.const 0)) (i32.const 300))))
+
+(assert_return (invoke "first row") (i32.const 421))
