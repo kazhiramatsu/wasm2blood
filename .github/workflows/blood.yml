@@ -1,7 +1,7 @@
 name: New Blood
 
 # Blood is released almost daily. If there is a newer version than the pinned one, this tests and measures wasm2blood with it.
-# To move on to it: cargo harness blood --update
+# To move on to it: ./harness.sh blood --update
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -9,9 +9,6 @@ on:
 
 permissions:
   contents: read
-
-env:
-  CARGO_TERM_COLOR: always
 
 jobs:
   try:
@@ -23,19 +20,19 @@ jobs:
       - name: Is there a newer one?
         id: release
         run: |
-          cargo harness blood --update
+          ./harness.sh blood --update
           git diff --quiet || echo "new=1" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/tools
         if: steps.release.outputs.new
-      - run: cargo harness check
+      - run: ./harness.sh check
         if: steps.release.outputs.new
-      - run: cargo harness spec
+      - run: ./harness.sh spec
         if: steps.release.outputs.new && !cancelled()
       - name: Measure
         if: steps.release.outputs.new && !cancelled()
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=2
-          cargo harness measure --out "$RUNNER_TEMP/kpi"
+          ./harness.sh measure --out "$RUNNER_TEMP/kpi"
       - name: Show the result
         if: steps.release.outputs.new && !cancelled()
         run: cat "$RUNNER_TEMP/kpi/KPI.md" >> "$GITHUB_STEP_SUMMARY"

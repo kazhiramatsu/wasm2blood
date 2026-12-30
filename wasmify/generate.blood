@@ -182,7 +182,7 @@ priv fn Generator.write(mut g: Generator, indent: str, f: Field, value: str, is_
     } else {
         ("", value.clone(), "")
     }
-    let item = g.item(f)?
+    let _ = g.item(f)?
     let text = match f.kind {
         1 => "put64(mut out, $n, $v.to_bits())"
         2 => "put32(mut out, $n, $v.to_bits())"

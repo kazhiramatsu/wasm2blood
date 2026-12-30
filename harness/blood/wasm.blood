@@ -1,0 +1,117 @@
+namespace harness
+
+// The outline of a WebAssembly module: what it imports and exports, and the types of its functions.
+
+pub struct Signature { params: Vec<u8>, results: Vec<u8> }
+
+@derive(Copy, Eq)
+pub enum Item { Function, Table, Memory, Global, Tag }
+
+pub struct Export { name: str, item: Item, index: u64 }
+
+pub struct Outline {
+    /// The modules that something is imported from, with repetitions.
+    imports: Vec<str>
+    signatures: Vec<Signature>
+    /// The type of each function, those imported first.
+    functions: Vec<u64>
+    exports: Vec<Export>
+}
+
+const I32: u8 = 0x7f
+const I64: u8 = 0x7e
+const F32: u8 = 0x7d
+const F64: u8 = 0x7c
+
+struct Bytes { bytes: Vec<u8>, at: u64 }
+
+priv fn Bytes.byte(mut b: Bytes) -> u8 fails { Failure } {
+    if b.at >= b.bytes.len() { fail Failure { message: "the module ends early" } }
+    b.at += 1
+    b.bytes[b.at - 1]
+}
+
+/// An unsigned number in LEB128.
+priv fn Bytes.count(mut b: Bytes) -> u64 fails { Failure } {
+    let (value, shift) = (0u64, 0u32)
+    while true {
+        let byte = b.byte()?
+        if shift < 63 { value = value | ((byte & 0x7f).to_u64() << shift) }
+        shift += 7
+        if byte < 0x80 { break }
+    }
+    value
+}
+
+priv fn Bytes.name(mut b: Bytes) -> str fails { Failure } {
+    let n = b.count()?
+    if n > b.bytes.len() - b.at { fail Failure { message: "a name ends late" } }
+    b.at += n
+    std.text.from_utf8_slice(b.bytes.view_of()[b.at - n..b.at]) catch { _ => fail Failure { message: "a name is not UTF-8" } }
+}
+
+priv fn Bytes.types(mut b: Bytes) -> Vec<u8> fails { Failure } {
+    let all: Vec<u8> = []
+    for _ in 0..b.count()? {
+        let one = b.byte()?
+        // A reference to a type of the module.
+        if one == 0x63 || one == 0x64 { let _ = b.count()? }
+        all.push(one)
+    }
+    all
+}
+
+priv fn Bytes.limits(mut b: Bytes) fails { Failure } {
+    let flags = b.byte()?
+    let _ = b.count()?
+    if flags & 1 == 1 { let _ = b.count()? }
+}
+
+priv fn item(kind: u8) -> Item fails { Failure } {
+    match kind { 0 => .Function, 1 => .Table, 2 => .Memory, 3 => .Global, 4 => .Tag, _ => fail Failure { message: "unknown kind of import or export" } }
+}
+
+fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
+    let o = Outline { imports: [], signatures: [], functions: [], exports: [] }
+    let b = Bytes { bytes: wasm.clone(), at: 8 }
+    while b.at < b.bytes.len() {
+        let id = b.byte()?
+        let size = b.count()?
+        let end = b.at + size
+        if id == 1 {
+            for _ in 0..b.count()? {
+                // Later proposals have other types, which end this list.
+                if b.byte()? != 0x60 { break }
+                let params = b.types()?
+                o.signatures.push(Signature { params, results: b.types()? })
+            }
+        } else if id == 2 {
+            for _ in 0..b.count()? {
+                o.imports.push(b.name()?)
+                let _ = b.name()?
+                match item(b.byte()?)? {
+                    .Function => o.functions.push(b.count()?)
+                    .Table => {
+                        let _ = b.byte()?
+                        b.limits()?
+                    }
+                    .Memory => b.limits()?
+                    .Global | .Tag => {
+                        let _ = b.byte()?
+                        let _ = b.count()?
+                    }
+                }
+            }
+        } else if id == 3 {
+            for _ in 0..b.count()? { o.functions.push(b.count()?) }
+        } else if id == 7 {
+            for _ in 0..b.count()? {
+                let name = b.name()?
+                let kind = item(b.byte()?)?
+                o.exports.push(Export { name, item: kind, index: b.count()? })
+            }
+        }
+        b.at = end
+    }
+    o
+}

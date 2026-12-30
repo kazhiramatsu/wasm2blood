@@ -1,0 +1,117 @@
+namespace harness
+
+// What the tests share. They run the converter as a program, like its users do.
+
+/// What the converter did with a module, and the files it wrote.
+struct Made { ok: bool, out: str, err: str, files: Map<str, str> }
+
+fn tools() -> Tools needs { std.sys.Env } { Tools { root: std.sys.Env.var("HARNESS_ROOT") ?? "..", width: 4 } }
+
+/// A new directory for a test.
+fn Tools.scratch(t: Tools, name: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let dir = t.at("target/harness/tests/$name")
+    remove(dir)?
+    make_dir(dir)?
+    dir
+}
+
+/// Translates a module as the package `x`, or by the name among the options.
+fn Tools.translate(t: Tools, wasm: str, options: Vec<str>) -> Made needs { Machine } fails { Failure } {
+    let dir = "$wasm.out"
+    remove(dir)?
+    let p = program(t.converter(), [wasm.clone(), "-o", dir.clone()]).with(options)
+    let done = finish(if options.contains("--name") { p } else { p.with(["--name", "x"]) })?
+    let files: Map<str, str> = Map.new()
+    for name in names(dir) { if name.ends_with(".blood") { files.insert(name.clone(), read_text("$dir/$name")?) } }
+    Made { ok: done.ok, out: done.out, err: done.err, files }
+}
+
+fn Made.file(m: Made, name: str) -> str { m.files.lookup(name) ?? "" }
+
+/// Turns the text form into a module. The path is without its extension.
+fn Tools.assemble(t: Tools, path: str, wat: str) -> str needs { Machine } fails { Failure } {
+    write_text("$path.wat", wat)?
+    run(t.wasm_tools(["parse", "$path.wat", "-o", "$path.wasm"])?)?
+    "$path.wasm"
+}
+
+/// Copies a module of the fixtures, as its output goes next to it.
+fn Tools.lend(t: Tools, fixture: str, dir: str) -> str needs { Machine } fails { Failure } {
+    let bytes = read_bytes(t.fixture("$fixture.wasm"))?
+    write_bytes("$dir/$fixture.wasm", bytes)?
+    "$dir/$fixture.wasm"
+}
+
+/// The functions that the converter makes of a module in text form.
+fn Tools.code(t: Tools, name: str, wat: str, options: Vec<str>) -> str needs { Machine } fails { Failure } {
+    let made = t.translate(t.assemble("${t.scratch(name)?}/m", wat)?, options)?
+    if !made.ok { fail Failure { message: made.err } }
+    made.file("code_0.blood")
+}
+
+fn count(text: str, what: str) -> u64 { text.split(what).len() - 1 }
+
+/// The names of the exported functions in the lines with `clause`.
+fn exported(library: str, clause: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for line in library.lines() {
+        if line.contains(clause) && cut(line, "pub fn ") is .Some((_, rest)) { all.push(rest.split("(")[0].clone()) }
+    }
+    all
+}
+
+// ---- programs that use translated libraries ----
+
+/// A library by its module, and the converter's options for it.
+struct Library { module: str, options: Vec<str> }
+
+fn library(module: str) -> Library { Library { module: module.clone(), options: [] } }
+
+const HELPERS: str = r#"
+priv fn hex(bytes: [u8]) -> u64 {
+  let h: u64 = 0u64
+  for i in 0u64..8u64 { if i < bytes.len() { h = h << 8u64 | bytes[i].to_u64() } }
+  h
+}
+@overflow(wrap)
+priv fn fnv(bytes: [u8]) -> u64 {
+  let h: u64 = 14695981039346656037u64
+  for i in 0u64..bytes.len() { h = (h ^ bytes[i].to_u64()) * 1099511628211u64 }
+  h
+}
+priv fn pattern() -> Vec<u8> {
+  let v: Vec<u8> = std.Vec.zeroed_u8(16384u64)
+  for i in 0u64..16384u64 { v[i] = ((i * 7u64 + 3u64) & 255u64).to_u8() }
+  v
+}
+"#
+
+/// Builds a program with `body` as its main function that depends on a library, named like its module. That comes from the
+/// fixtures, unless the test has put one into its directory. Returns the program.
+fn Tools.build_app(t: Tools, dir: str, l: Library, definitions: str, body: str, needs: str) -> str needs { Machine } fails { Failure } {
+    let own = "$dir/${l.module}.wasm"
+    let wasm = if exists(own) { own } else { t.fixture("${l.module}.wasm") }
+    run(program(t.converter(), [wasm, "-o", "$dir/${l.module}"]).with(l.options))?
+    let main = "namespace app\n$HELPERS$definitions\npub fn main() needs { std.sys.Stdio, std.sys.Fs$needs } fails { std.sys.IoError } {\n$body}\n"
+    t.build_workspace(dir, [l.module.clone()], main.replace("FIXTURES", t.fixture("")))?
+}
+
+/// Builds `main` in a workspace with these packages. Returns the program.
+fn Tools.build_workspace(t: Tools, dir: str, packages: Vec<str>, main: str) -> str needs { Machine } fails { Failure } {
+    let (members, deps) = ("", "")
+    for name in packages {
+        members.push("\"$name\", ")
+        deps.push("Dep { name: \"$name\", source: .Path { path: \"../$name\" }, caps: [] }, ")
+    }
+    make_dir("$dir/app")?
+    write_text("$dir/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
+    write_text("$dir/app/package.blood", "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [$deps]\n}\n")?
+    write_text("$dir/app/main.blood", main)?
+    run(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))?
+    "$dir/app/app"
+}
+
+/// Builds such a program and returns what it prints.
+fn Tools.run_app(t: Tools, name: str, l: Library, body: str) -> str needs { Machine } fails { Failure } {
+    output(program(t.build_app(t.scratch(name)?, l, "", body, "")?, []))?
+}

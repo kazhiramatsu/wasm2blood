@@ -4,3 +4,7 @@ wasmtime 52.0.1 macos-aarch64 225fea0c00601820a3e6a61a6cc1ad7556c48c4aaab1805890
 wasmer 7.6.0 linux-aarch64 e9371a45b30661c78810119b2a130f76762b52562f5a50881d1096e6eb3f0f10 https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-aarch64.tar.gz
 wasmer 7.6.0 linux-x86_64 82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417 https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
 wasmer 7.6.0 macos-aarch64 d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-darwin-arm64.tar.gz
+wasm-tools 1.264.0 linux-aarch64 1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-linux.tar.gz
+wasm-tools 1.264.0 linux-x86_64 cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1 https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz
+wasm-tools 1.264.0 macos-aarch64 d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1 https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-macos.tar.gz
+zstd 1.6.0 any 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8 https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz

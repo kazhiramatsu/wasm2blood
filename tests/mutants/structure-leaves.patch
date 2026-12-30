@@ -1,0 +1,11 @@
+--- a/converter/structure.blood
++++ b/converter/structure.blood
+@@ -567,7 +567,7 @@ priv fn Lower.take_written(mut w: Lower, start: u32) -> Finished {
+     let end = w.structure.written.len().to_u32()
+     let list = w.ir.list(end - start)
+     for i in start..end { w.ir.set_item(list, i - start, w.structure.written[i].id) }
+-    let leaves = end > start && w.structure.written[end - 1].leaves
++    let leaves = end > start
+     w.structure.written.truncate(start.to_u64())
+     Finished { list, leaves }
+ }

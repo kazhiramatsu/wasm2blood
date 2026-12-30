@@ -1,0 +1,11 @@
+--- a/converter/structure.blood
++++ b/converter/structure.blood
+@@ -497,7 +497,7 @@ priv fn Lower.write(mut w: Lower, task: Write) {
+             // Without a jump, the code just goes on.
+             if !w.structure.used[label] { return }
+             let body = w.take_written(start)
+-            w.push_written(Node { kind, a: label, b: body.list.raw }, kind == LOOP && body.leaves)
++            w.push_written(Node { kind, a: label, b: body.list.raw }, kind == LOOP && (body.leaves || label > 0))
+         }
+         .Then { cond, start, from, other, follow } => {
+             let yes = w.take_written(start)

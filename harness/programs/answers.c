@@ -1,0 +1,104 @@
+// What Wasmtime answers, for `./harness.sh fuzz`: answers MODULE CALLS MEMORY
+//
+// CALLS is a file with one call per line: the export's name as `=` and hexadecimal digits, then an argument such as `i32:5`
+// for each parameter, as the bits of the number. For each call, this prints the results in the same form, and then a hash of
+// the memory that is exported as MEMORY (a name in the same form, or `-` for none). The first trap ends it. Prints `refused` if there
+// is no instance.
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wasmtime.h>
+
+static void fail(const char *why) {
+  fprintf(stderr, "%s\n", why);
+  exit(1);
+}
+
+static char *load(const char *path, size_t *size) {
+  FILE *f = fopen(path, "rb");
+  if (!f) fail(path);
+  fseek(f, 0, SEEK_END);
+  *size = ftell(f);
+  rewind(f);
+  char *text = malloc(*size + 1);
+  if (fread(text, 1, *size, f) != *size) fail(path);
+  fclose(f);
+  text[*size] = 0;
+  return text;
+}
+
+// Decodes a name in place and returns its length.
+static size_t name(char *text) {
+  size_t n = strlen(text) / 2;
+  for (size_t i = 0; i < n; i++) {
+    unsigned byte;
+    sscanf(text + 1 + 2 * i, "%2x", &byte);
+    text[i] = byte;
+  }
+  return n;
+}
+
+int main(int argc, char **argv) {
+  if (argc != 4) fail("usage: answers MODULE CALLS MEMORY");
+  size_t size;
+  char *wasm = load(argv[1], &size), *calls = load(argv[2], &(size_t){0});
+  wasm_engine_t *engine = wasm_engine_new();
+  wasmtime_context_t *context = wasmtime_store_context(wasmtime_store_new(engine, NULL, NULL));
+  wasmtime_module_t *module;
+  if (wasmtime_module_new(engine, (uint8_t *)wasm, size, &module)) fail("Wasmtime refuses the module");
+  wasmtime_instance_t instance;
+  wasm_trap_t *trap = NULL;
+  if (wasmtime_instance_new(context, module, NULL, 0, &instance, &trap) || trap) {
+    puts("refused");
+    return 0;
+  }
+  wasmtime_extern_t memory = {.kind = WASMTIME_EXTERN_FUNC};
+  if (strcmp(argv[3], "-")) {
+    size_t n = name(argv[3]);
+    if (!wasmtime_instance_export_get(context, &instance, argv[3], n, &memory)) fail("no memory");
+  }
+  for (char *rest, *line = strtok_r(calls, "\n", &rest); line; line = strtok_r(NULL, "\n", &rest)) {
+    char *more, *function = strtok_r(line, " ", &more);
+    wasmtime_extern_t item;
+    size_t n = name(function), count = 0;
+    if (!wasmtime_instance_export_get(context, &instance, function, n, &item) || item.kind != WASMTIME_EXTERN_FUNC) fail("no such function");
+    wasmtime_val_t values[64], results[1];
+    for (char *word; (word = strtok_r(NULL, " ", &more)); count++) {
+      uint64_t bits = strtoull(word + 4, NULL, 10);
+      wasmtime_val_t *v = &values[count];
+      if (!strncmp(word, "i32", 3)) v->kind = WASMTIME_I32, v->of.i32 = (int32_t)bits;
+      else if (!strncmp(word, "i64", 3)) v->kind = WASMTIME_I64, v->of.i64 = (int64_t)bits;
+      else if (!strncmp(word, "f32", 3)) v->kind = WASMTIME_F32, memcpy(&v->of.f32, &(uint32_t){bits}, 4);
+      else v->kind = WASMTIME_F64, memcpy(&v->of.f64, &bits, 8);
+    }
+    wasm_functype_t *type = wasmtime_func_type(context, &item.of.func);
+    size_t given = wasm_functype_results(type)->size;
+    if (given > 1) fail("more than one result");
+    if (wasmtime_func_call(context, &item.of.func, values, count, results, given, &trap)) fail("the call is refused");
+    if (trap) {
+      wasmtime_trap_code_t code;
+      if (!wasmtime_trap_code(trap, &code)) fail("not a trap");
+      // Where the stack ends depends on the engine.
+      puts(code == WASMTIME_TRAP_CODE_STACK_OVERFLOW ? "deep" : code == WASMTIME_TRAP_CODE_MEMORY_OUT_OF_BOUNDS ? "beyond" : "trap");
+      return 0;
+    }
+    uint32_t half;
+    uint64_t whole;
+    if (!given) puts("nothing");
+    else switch (results[0].kind) {
+      case WASMTIME_I32: printf("i32:%" PRIu32 "\n", (uint32_t)results[0].of.i32); break;
+      case WASMTIME_I64: printf("i64:%" PRIu64 "\n", (uint64_t)results[0].of.i64); break;
+      case WASMTIME_F32: memcpy(&half, &results[0].of.f32, 4); printf("f32:%" PRIu32 "\n", half); break;
+      case WASMTIME_F64: memcpy(&whole, &results[0].of.f64, 8); printf("f64:%" PRIu64 "\n", whole); break;
+      default: fail("a result of another type");
+    }
+    if (memory.kind == WASMTIME_EXTERN_MEMORY) {
+      const uint8_t *data = wasmtime_memory_data(context, &memory.of.memory);
+      uint64_t hash = 14695981039346656037u;
+      for (size_t i = 0, end = wasmtime_memory_data_size(context, &memory.of.memory); i < end; i++) hash = (hash ^ data[i]) * 1099511628211u;
+      printf("%" PRIu64 "\n", hash);
+    }
+  }
+  return 0;
+}

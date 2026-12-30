@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -747,7 +747,7 @@ priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
+     } else if index >= 13 {
+         e.value(ir, a)
+         e.unsigned(wide)
+-        e.put(if index == 13 { ".rotate_left((" } else { ".rotate_right((" })
++        e.put(if index == 13 || wide { ".rotate_left((" } else { ".rotate_right((" })
+         e.value(ir, b)
+         e.put(if wide { " & 63i64)" } else { " & 31i32)" })
+         e.unsigned(wide)

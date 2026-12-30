@@ -1,0 +1,20 @@
+namespace harness
+
+const WORKLOADS: [str; 8] = ["sha256", "md5", "crc32", "blake3", "zstd", "json", "json_small", "sqlite"]
+/// The modules that both this converter and wasm2go translate.
+const CONVERTED: [str; 3] = ["zstd", "cjson", "sqlite"]
+/// The converter is timed with these modules and numbers of threads.
+const TIMED: [str; 2] = ["sqlite", "esbuild"]
+const THREADS: [str; 3] = ["1", "2", "4"]
+
+/// A way of translating that has to pass all tests.
+pub struct Mode { name: str, arguments: Vec<str> }
+
+fn modes() -> Vec<Mode> {
+    [
+        Mode { name: "strict", arguments: ["--strict"] }
+        Mode { name: "normal", arguments: [] }
+        Mode { name: "restructured", arguments: ["--strict", "--restructure"] }
+        Mode { name: "state_machines", arguments: ["--strict", "--restructure", "--state-machines"] }
+    ]
+}

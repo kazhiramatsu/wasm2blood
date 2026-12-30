@@ -1,0 +1,10 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -453,7 +453,6 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
+     let t = m.types[ty]
+     if t.unsupported { fail Unsupported { why: .Signature } }
+     let first = w.stack.len() - t.params.to_u64()
+-    w.spill_memory(first)
+     let args = w.ir.list(t.params)
+     for i in 0..t.params { w.ir.set_item(args, i, w.stack[first + i.to_u64()].id) }
+     w.stack.truncate(first)

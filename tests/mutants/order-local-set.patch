@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -472,8 +472,6 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
+ 
+ priv fn Lower.set_local(mut w: Lower, local: u32) {
+     let value = w.pop().id
+-    let mask = bit(local)
+-    for i in 0..w.stack.len() { if w.stack[i].deps.locals & mask != 0 { w.spill(i) } }
+     // `s0 = f(); l1 = s0` -> `l1 = f()`: the slot was popped, so nothing else reads it.
+     let node = w.ir.get(value)
+     if node.kind == SLOT && w.stmts.len() > w.frames[w.frames.len() - 1].first_stmt {

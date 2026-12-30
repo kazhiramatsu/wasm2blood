@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -475,7 +475,7 @@ priv fn Emit.context(mut e: Emit) { e.put(if e.uses_memory { "(mut m, mut g" } e
+ 
+ priv fn bits_of(n: Node) -> u64 { n.a.to_u64() | n.b.to_u64() << 32 }
+ 
+-const LOADS: [str; 14] = ["ld32", "ld64", "ldf32", "ldf64", "ld8s", "ld8u", "ld16s", "ld16u", "ld8s64", "ld8u64", "ld16s64", "ld16u64", "ld32s64", "ld32u64"]
++const LOADS: [str; 14] = ["ld32", "ld64", "ldf32", "ldf64", "ld8s", "ld8u", "ld16s", "ld16u", "ld8s64", "ld8u64", "ld16u64", "ld16u64", "ld32s64", "ld32u64"]
+ const STORES: [str; 9] = ["st32", "st64", "stf32", "stf64", "st8", "st16", "st8w", "st16w", "st32w"]
+ 
+ /// What stands before and after the operand of a unary instruction.

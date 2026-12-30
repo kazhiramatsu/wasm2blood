@@ -1,0 +1,55 @@
+namespace harness
+
+// `history.tsv`: one row per commit, one column per KPI. The progress chart is drawn from this file alone.
+
+pub struct Row { commit: str, date: str, values: Map<str, f64> }
+
+fn Row.new(commit: str, date: str, r: Results) -> Row {
+    let row = Row { commit: commit.clone(), date: date.clone(), values: Map.new() }
+    for k in kpis() {
+        if k.of(r) is .Some(v) { row.values.insert(k.id.clone(), v) }
+    }
+    row
+}
+
+fn Row.number(r: Row, id: str) -> Option<f64> { r.values.lookup(id) }
+
+/// Columns are found by name, so KPIs can come and go between commits.
+fn read_history(path: str) -> Vec<Row> needs { std.sys.Fs } fails { Failure } {
+    if !exists(path) { return [] }
+    let rows: Vec<Row> = []
+    let columns: Vec<str> = []
+    for line in read_text(path)?.lines() {
+        let cells = line.split("\t")
+        if columns.is_empty() {
+            columns = move cells
+            continue
+        }
+        let row = Row { commit: cells[0].clone(), date: cells[1].clone(), values: Map.new() }
+        for i in 2..std.num.min(cells.len(), columns.len()) {
+            if !cells[i].is_empty() { row.values.insert(columns[i].clone(), number(cells[i])?) }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+fn write_history(path: str, rows: Vec<Row>) needs { std.sys.Fs } fails { Failure } {
+    let columns: Vec<str> = []
+    for k in kpis() { columns.push(k.id.clone()) }
+    for row in rows {
+        for id in row.values.keys_view() { if !columns.contains(id) { columns.push(id.clone()) } }
+    }
+    let out = "commit\tdate"
+    for id in columns { out.push("\t$id") }
+    out.push("\n")
+    for row in rows {
+        out.push("${row.commit}\t${row.date}")
+        for id in columns {
+            out.push("\t")
+            if row.number(id) is .Some(v) { out.push(fixed(v, 4)) }
+        }
+        out.push("\n")
+    }
+    write_text(path, out)?
+}

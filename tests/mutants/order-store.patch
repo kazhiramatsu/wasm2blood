@@ -1,0 +1,10 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -544,7 +544,6 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails
+         let offset = r.offset()?
+         let value = w.pop().id
+         let address = w.pop().id
+-        w.spill_memory(w.stack.len())
+         w.stmt(Node { kind, a: offset, b: address.raw, c: value.raw }, 0)
+     } else {
+         match op {

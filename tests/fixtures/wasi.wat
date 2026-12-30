@@ -1,4 +1,4 @@
-;; One function for each thing that a module can ask of WASI. `wasi_goes_through_the_service` in `libraries.rs` calls them.
+;; One function for each thing that a module can ask of WASI. "WASI goes through the service" in `library_tests.blood` calls them.
 (module
   (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes (param i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "args_get" (func $args (param i32 i32) (result i32)))

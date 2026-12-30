@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -1149,7 +1149,7 @@ priv fn Emit.table(mut e: Emit, ir: Arena, index: NodeId, arms: ListId, states:
+         let id = ir.item(arms, i)
+         let n = ir.get(id)
+         if n.kind == I32 {
+-            let case = n.a + less
++            let case = n.a - less
+             // The others never come up.
+             if of_byte && case > 255 { continue }
+             if of_byte { seen[case] = true }

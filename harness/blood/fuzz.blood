@@ -1,0 +1,209 @@
+namespace harness
+
+// Random modules with what Wasmtime answers, as test files.
+
+const CALLS: u64 = 24
+/// Modules in one test file, and modules to try at once.
+const FILE: u64 = 24
+const PORTION: u64 = 96
+/// Loop iterations and calls before a module of `wasm-tools smith` stops itself, counted over all its calls.
+const LAPS: str = "20000"
+
+const EDGES: [u64; 10] = [0, 1, std.u64.MAX, 1u64 << 31, 1u64 << 63, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff, 65535, 65536, 0xffff_ffff_0000_0000]
+/// The bits of 0, -0, 1, -1.5, 2^31, -2^31 - 1, 9.3e18, 1.9e19, 1e-310, both infinities and a NaN.
+const ODD: [u64; 12] = [
+    0, 0x8000000000000000, 0x3ff0000000000000, 0xbff8000000000000, 0x41e0000000000000, 0xc1e0000000200000, 0x43e02207973f6440
+    0x43f07ad8f556c6c0, 0x000012688b70e62b, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000
+]
+
+/// The arguments for a module that `wasm-tools smith` makes from the bytes in the file `seed`.
+priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
+    let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
+    // What the converter does not do.
+    for off in [
+        "exceptions", "gc", "memory64", "multi-value", "reference-types", "relaxed-simd", "simd", "tail-call", "threads"
+        "wide-arithmetic", "extended-const", "custom-page-sizes", "shared-everything-threads"
+    ] {
+        all.push("--$off-enabled")
+        all.push("false")
+    }
+    // Half of the modules avoid traps, to get further. Which NaN an operation gives is up to the engine.
+    let numbers = [
+        ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${r.below(3) == 0}"), ("--canonicalize-nans", "true")
+        ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
+        ("--max-imports", "0"), ("--min-funcs", "1"), ("--max-funcs", "${1 + r.below(12)}"), ("--max-instructions", "${20 + r.below(400)}")
+        ("--max-nesting-depth", "${4 + r.below(20)}"), ("--min-memories", "1"), ("--max-memories", "1"), ("--max-tables", "1")
+        ("--max-memory32-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
+    ]
+    for (name, value) in numbers {
+        all.push(name.clone())
+        all.push(value.clone())
+    }
+    all
+}
+
+/// An argument as `answers` reads it.
+priv fn random_value(mut r: Random, ty: u8) -> Constant {
+    let edge = r.below(2) == 0
+    let bits = if edge { EDGES[r.below(10)] } else { r.bits() }
+    let odd = ODD[r.below(12)]
+    let (kind, value) = match ty {
+        I32 => ("i32", bits & 0xffff_ffff)
+        I64 => ("i64", bits)
+        F32 => ("f32", if edge { std.f64.to_f32(std.f64.from_bits(odd)).to_bits().to_u64() } else { bits & 0xffff_ffff })
+        _ => ("f64", if edge { odd } else { bits })
+    }
+    constant(kind, "$value")
+}
+
+priv fn constant(kind: str, value: str) -> Constant {
+    Constant { kind: kind.clone(), value: .Some(std.json.Value.Str { value: value.clone() }), lane_type: .None }
+}
+
+priv fn step(kind: str, action: Option<Action>) -> Step {
+    Step { kind: kind.clone(), line: 0, name: .None, known_as: .None, filename: .None, module_type: .None, action: action.clone() }
+}
+
+/// A module to try, and the calls to make.
+struct Case { wasm: str, calls: Vec<Action>, memory: str }
+
+/// A name as `answers` reads it. It may be empty, and it may contain anything.
+priv fn hex(text: str) -> str { "=${std.enc.hex_str(std.bytes.of_str(text))}" }
+
+/// Chooses the calls, or none if the module has no function.
+priv fn choose(mut r: Random, wasm: str) -> Option<Case> needs { std.sys.Fs } fails { Failure } {
+    let o = outline(read_bytes(wasm)?)?
+    let (functions, memory): (Vec<Export>, str) = ([], "-")
+    for e in o.exports {
+        if e.item == .Function { functions.push(e.clone()) }
+        if e.item == .Memory && memory == "-" { memory = hex(e.name) }
+    }
+    if functions.is_empty() { return .None }
+    let calls: Vec<Action> = []
+    for _ in 0..CALLS {
+        let f = functions[r.below(functions.len())].clone()
+        let args: Vec<Constant> = []
+        for ty in o.signatures[o.functions[f.index]].params { args.push(random_value(mut r, ty)) }
+        calls.push(Action { kind: "invoke", module: .None, field: f.name, args })
+    }
+    .Some(Case { wasm: wasm.clone(), calls, memory })
+}
+
+/// The steps of a module with its answers, or nothing if there is no instance.
+priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
+    let lines = answers.lines()
+    let all: Vec<Step> = []
+    let module = step("module", .None)
+    module.filename = .Some(file_name(c.wasm))
+    all.push(module)
+    let at = 0u64
+    for call in c.calls {
+        if at >= lines.len() || lines[at] == "refused" { return [] }
+        let answer = lines[at].clone()
+        at += 1
+        if !answer.contains(":") && answer != "nothing" {
+            if answer != "deep" {
+                let trap = step("assert_trap", .Some(call.clone()))
+                trap.text = if answer == "beyond" { "out of bounds memory access" } else { answer }
+                all.push(trap)
+            }
+            // A command that traps is left out when the others run, so nothing may depend on what it did.
+            break
+        }
+        let back = step("assert_return", .Some(call.clone()))
+        if cut(answer, ":") is .Some((kind, value)) { back.expected = [constant(kind, value)] }
+        all.push(back)
+        if c.memory != "-" {
+            let hash = step("assert_return", .Some(Action { kind: "invoke", module: .None, field: MEMORY_HASH }))
+            hash.expected = [constant("i64", lines[at])]
+            at += 1
+            all.push(hash)
+        }
+    }
+    all
+}
+
+/// Makes `count` modules with answers in `target/harness/fuzz`.
+fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { Failure } {
+    let .Some(wasmtime) = t.runtime("wasmtime")? else { fail Failure { message: "Wasmtime is missing. Run `./harness.sh runtimes wasmtime` first." } }
+    let (dir, work) = (t.programs("fuzz"), t.programs("fuzz-work"))
+    for d in [dir.clone(), work.clone()] {
+        remove(d)?
+        make_dir(d)?
+    }
+    let answers = "$work/answers"
+    run(program("clang", [
+        "-O2", "-I", "$wasmtime/include", t.at("harness/programs/answers.c"), "-o", answers.clone(), "-L", "$wasmtime/lib", "-lwasmtime"
+        "-Wl,-rpath,$wasmtime/lib"
+    ]))?
+    let r = Random.new(seed)
+    let (found, tried, steps): (u64, u64, Vec<Step>) = (0, 0, [])
+    while found < count {
+        // Two thirds are made so that every mistake shows; the others are more varied in form.
+        let (paths, smiths, checks): (Vec<str>, Vec<Program>, Vec<Program>) = ([], [], [])
+        for n in 0..PORTION {
+            let path = "$dir/fuzz-$seed-${tried + n}.wasm"
+            if n % 3 == 2 {
+                let bytes: Vec<u8> = []
+                for _ in 0..1024 + r.below(16 << 10) { bytes.push(r.bits().to_u8()) }
+                write_bytes("$work/seed-$n", bytes)?
+                smiths.push(t.wasm_tools(smith(mut r, "$work/seed-$n", path))?)
+            } else {
+                write_bytes(path, random_module(mut r))?
+            }
+            checks.push(program(t.converter(), [path.clone(), "-o", "$work/checked-$n", "--name", "x", "--keep-malloc", "--strict", "-j", "1"]))
+            paths.push(path)
+        }
+        tried += PORTION
+        for done in t.batch(smiths, 0)? { if !done.ok { fail Failure { message: "wasm-tools smith: ${done.err}" } } }
+        // Generated modules may still use what the converter does not support.
+        let checked = t.batch(checks, 0)?
+        let (cases, runs): (Vec<Case>, Vec<Program>) = ([], [])
+        for n in 0..paths.len() {
+            if checked[n].code != .Some(0) && checked[n].code != .Some(1) {
+                fail Failure { message: "the converter crashed with ${paths[n]}: ${checked[n].err}" }
+            }
+            let case: Option<Case> = if checked[n].ok { choose(mut r, paths[n])? } else { .None }
+            let .Some(c) = case else {
+                remove(paths[n])?
+                continue
+            }
+            let list = ""
+            for call in c.calls {
+                list.push(hex(call.field))
+                for a in call.args { list.push(" ${a.kind}:${a.text()}") }
+                list.push("\n")
+            }
+            write_text("$work/calls-$n", list)?
+            runs.push(program(answers, [c.wasm.clone(), "$work/calls-$n", c.memory.clone()]))
+            cases.push(c)
+        }
+        let answered = t.batch(runs, LIMIT)?
+        for n in 0..cases.len() {
+            if !answered[n].ok { fail Failure { message: "${cases[n].wasm}: ${answered[n].err}" } }
+            let more = cases[n].steps(answered[n].out)
+            if more.is_empty() || found == count {
+                remove(cases[n].wasm)?
+                continue
+            }
+            for s in more {
+                let own = s.clone()
+                own.line = steps.len() + 1
+                steps.push(own)
+            }
+            found += 1
+            if found % FILE == 0 || found == count {
+                let number = "${1000 + (found - 1) / FILE}"
+                write_text("$dir/fuzz-$seed-${number[1..4]}.json", std.json.encode(Script { commands: steps.clone() }))?
+                steps = []
+            }
+        }
+    }
+    say("$found modules from $tried")
+}
+
+/// The number of a constant as text.
+fn Constant.text(c: Constant) -> str {
+    let .Some(value) = c.value else { return "" }
+    value.as_str() ?? ""
+}
