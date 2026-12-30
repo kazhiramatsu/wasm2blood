@@ -1,0 +1,50 @@
+name: Measure a higher cap on groups in large functions and build 256 separate pairs
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check one and two workers
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/output.blood converter/emit.blood
+            ./harness.sh build-handshake "loop_$name"
+            ./harness.sh build-handshake "ping_$name"
+          done
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits ping
+      - name: Check and measure zstd
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/output.blood converter/emit.blood
+            ./harness.sh converter
+            echo "Building $name"
+            ./harness.sh time "$PWD/harness.sh" build-shared-zstd "$name"
+          done
+          ./harness.sh compare-waits zstd
+          for src in target/harness/tests/handshake_zstd_after/zstd/code_*.blood; do
+            echo "$src"
+            grep -c 'g.shared.state.with_mutex' "$src" || :
+            grep -c '_in(\(mut \)\?g.shared,' "$src" || :
+          done
+      - run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh check
+        if: ${{ !cancelled() }}
+
