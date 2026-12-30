@@ -65,6 +65,78 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "init-check" => {
+            t.build_converter()?
+            t.build_usage()?
+            let dir = t.scratch("init_check")?
+            let wat = r#"(module
+                (type $box (struct (field i32)))
+                (import "host" "number" (global $number i32))
+"#
+            for n in 0u64..600u64 { wat.push("  (import \"host\" \"value$n\" (global externref))\n") }
+            for n in 0u64..600u64 { wat.push("  (global (ref 0) (struct.new 0 (i32.add (global.get 0) (i32.const $n))))\n") }
+            wat.push("  (func (export \"last\") (result i32) (struct.get 0 0 (global.get 1200))))")
+            let wasm = t.assemble("$dir/strings", wat)?
+            let package = "$dir/strings"
+            let translation = t.measure(program(t.converter(), [wasm, "-o", package.clone()]))?
+            let check = t.measure(t.blood(["check", "."]).in_dir(package))?
+            for (phase, u) in [("Translate", translation), ("Check", check)] {
+                let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                say("$phase: ${u.peak_mb} MB, ${u.ms} ms, $count million instructions")
+            }
+        }
+        "browser" => {
+            t.build_converter()?
+            t.build_usage()?
+            let dir = t.at("target/browser")
+            let package = "$dir/sample"
+            run(program(t.converter(), ["$dir/sample.wasm", "-o", package.clone()]).with(rest))?
+            let lib = read_text("$package/lib.blood")?
+            let .Some((prefix, middle)) = cut(lib, "pub fn new() -> Instance") else { fail Failure { message: "No new" } }
+            let .Some((init, _)) = cut(middle, "\n}\n") else { fail Failure { message: "No end of new" } }
+            warn("Initializer: ${init.len()} bytes, ${count(prefix, "priv fn init_")} helpers")
+            let (size, largest, file) = (0u64, 0u64, "")
+            for entry in names(package) {
+                if !entry.starts_with("code_") || !entry.ends_with(".blood") { continue }
+                let code = read_text("$package/$entry")?
+                size += code.len()
+                for part in code.split("\n}\n") {
+                    if part.len() > largest {
+                        largest = part.len()
+                        file = entry.clone()
+                    }
+                }
+            }
+            warn("Function code: $size bytes. Largest function: $largest bytes in $file. Global fields: ${count(prefix, ", priv g")}.")
+            let cli = finish(t.blood(["check", "--help"]))?
+            for line in "${cli.out}${cli.err}".lines() {
+                if line.contains("job") || line.contains("parallel") || line.contains("memory") || line.contains("limit") || line.contains("thread") { warn(line) }
+            }
+            let path = std.sys.Process.self_path() catch { _ => fail Failure { message: "cannot find harness" } }
+            for phase in ["check", "build"] {
+                let result = t.measure(program(path, ["compiler-status", phase.clone()]).in_dir(t.root))?
+                let count = if result.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                warn("$phase: ${result.peak_mb} MB, ${result.ms} ms, $count million instructions")
+                warn(result.out)
+                if !result.out.starts_with("success") { fail Failure { message: "$phase failed" } }
+            }
+        }
+        "compiler-status" => {
+            let dir = t.at("target/browser")
+            let build = t.prepare_workspace(dir, ["sample"], "namespace app\npub fn main() { let _i = sample.new() }\n")?
+            let command = if rest[0] == "check" { t.blood(["check", "."]).in_dir("$dir/sample") } else { build }
+            let result = finish(command)?
+            if result.ok { say("success") } else {
+                let n = 0u64
+                for line in result.err.lines() {
+                    if line.contains(" | ") || line.len() > 900 || line.is_empty() { continue }
+                    say(line)
+                    n += 1
+                    if n == 6 { break }
+                }
+                say("Status ${result.code}, ${result.err.len()} bytes of diagnostics")
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
