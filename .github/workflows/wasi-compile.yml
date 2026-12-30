@@ -1,0 +1,26 @@
+name: Compare WASI application builds with both shared helper policies
+on: [push]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          grep -m1 'CPU part' /proc/cpuinfo
+      - name: Out of line shared operations
+        run: |
+          ./harness.sh converter
+          ./harness.sh time "$PWD/harness.sh" wasi --shared
+      - name: Inline shared operations
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD~2 -- converter/output.blood
+          ./harness.sh converter
+          ./harness.sh time "$PWD/harness.sh" wasi --shared
