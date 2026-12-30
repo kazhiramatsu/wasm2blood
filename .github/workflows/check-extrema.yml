@@ -1,0 +1,35 @@
+name: Verify signed zero, NaN and the two injected mistakes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec zeros
+      - name: Check the two known mistakes
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          for name in simd-pmax-inline simd-pmin; do
+            git apply "tests/mutants/$name.patch"
+            if ./harness.sh spec zeros >mutant.log 2>&1; then exit 1; fi
+            git apply -R "tests/mutants/$name.patch"
+            grep '^FAILED zeros.* gave ' mutant.log | grep -v ' gave crash:' | head -6
+            echo "$name wrong answers $(grep '^FAILED zeros.* gave ' mutant.log | grep -cv ' gave crash:')"
+            grep -q '^FAILED zeros.* gave [0-9]' mutant.log
+          done
+          ./harness.sh converter
+          git diff --exit-code
+      - run: ./harness.sh check
+        if: ${{ !cancelled() }}
+      - name: Compare with Wasmtime in six modes
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: ./harness.sh fuzz --seed 100
+
