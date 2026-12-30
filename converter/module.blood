@@ -101,9 +101,8 @@ pub struct Module {
     exports: Vec<Export> = []
     global_exports: Vec<GlobalExport> = []
     start: Option<u32> = .None
-    /// From the name section, if the module has one.
+    /// From the name section, if the module has one. Some have one without names of functions.
     names: Vec<FuncName> = []
-    has_names: bool = false
     /// Functions in element segments, whose address may be taken.
     referenced: Vec<u32> = []
     /// Whether `ref.func` may name a function.
@@ -551,7 +550,6 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
 fn Module.read_custom(mut m: Module, mut r: Reader) fails { Fault } {
     let name = r.name()?
     if is_text(r.bytes, name, "name") {
-        m.has_names = true
         // A damaged name section is not an error: names are only hints.
         while try { m.read_names(mut r)? } catch { _ => false } {}
     }

@@ -75,10 +75,17 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
-        .Auto => out.push_str(HEAP)
-        .Fast => out.push_str(FAST)
+        .Auto => {
+            out.push_str(HEAP)
+            if p.family.aligns() { out.push_str(ALIGNED) }
+        }
+        .Fast => {
+            out.push_str(FAST)
+            if p.family.aligns() { out.push_str(FAST_ALIGNED) }
+        }
         .Original => ()
     }
+    if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
 }
 
 // ---- lib.blood ----
@@ -495,7 +502,7 @@ priv fn hash_of(name: str) -> u64 {
 /// only get a `_` that it does not need.
 priv fn reserved_names(package: str) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, STRICT, SEGMENTS, TABLES, SIMD, STRICT_SIMD, HEAP, FAST] {
+    for text in [MEMORY, STRICT, SEGMENTS, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
@@ -645,16 +652,18 @@ priv fn pack(mut out: std.bytes.Bytes, bytes: [u8]) {
 
 // ---- function bodies that are not translated ----
 
-fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32) {
+fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, role: Role, func: u32) {
     let t = p.module.func_type(func)
     if p.through_f[func] { write_wrapper(mut out, p.module, func, t, p.asks.func(func)) }
     out.push_str("@inline(always) ")
     write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
-    if p.allocator == .Fast && name == "free" {
+    if p.allocator == .Fast && role == .Free {
         out.push_str("}\n")
         return
     }
-    out.push_str(" heap_$name(move w, mut g")
+    // These two have to tell the blocks that `aligned_alloc` made from others.
+    let any = p.allocator == .Auto && p.family.aligns() && (role == .Free || role == .Realloc)
+    out.push_str(" heap_${role.name()}${if any { "_any" } else { "" }}(move w, mut g")
     write_arguments(mut out, t)
     out.push_str(") }\n")
 }

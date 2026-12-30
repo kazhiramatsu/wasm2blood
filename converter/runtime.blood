@@ -1278,6 +1278,89 @@ priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
 }
 "##
 
+const ALIGNED: str = r##"// Besides, for modules with aligned_alloc. A block at a multiple of up to 32 KiB is one that malloc could have made, but with free
+// space before it, or a run of chunks that starts elsewhere in its first chunk. At a larger one, no header fits between the start of the
+// chunk and the block, so the header is at the end of the chunk before, which belongs to the run.
+
+// The power of two for align, which is over 16. Zero if there is none.
+@overflow(wrap)
+priv fn power_of_two(align: i32) -> i32 {
+  let a: i32 = 32i32
+  while a.to_u32() < align.to_u32() { a = a << 1i32; if a == 0i32 { break } }
+  a
+}
+@inline(always) @overflow(wrap)
+priv fn heap_aligned_alloc(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
+  if align.to_u32() <= 16u32 { heap_malloc(move w, mut g, n) } else { heap_aligned(move w, mut g, align, n) }
+}
+@inline(never) @overflow(wrap)
+priv fn heap_aligned(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let a: i32 = power_of_two(align)
+  if a == 0i32 { return 0i32 }
+  if a.to_u32() > 32768u32 { return far_run(mut m, mut g, a, n) }
+  if n.to_u32() > (32000i32 - a).to_u32() || a > 32000i32 { return aligned_run(mut m, mut g, a, n) }
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n + a - 16i32)
+  if p == 0i32 { return 0i32 }
+  let q: i32 = (p + a - 1i32) & (0i32 - a)
+  let h: i32 = ld32(m, p - 8i32, 0u64)
+  // What is left behind the block goes back into the hole that it came from.
+  let rest: i32 = if g.bump == p - 8i32 + h { h - (q - p) - ((n + 23i32) & (-16i32)) } else { 0i32 }
+  g.bump = g.bump - rest
+  if q != p { st32(mut m, p - 8i32, 0u64, (q - p) | 2i32) }
+  st32(mut m, q - 8i32, 0u64, h - (q - p) - rest)
+  live_add(mut m, p, p - q - rest)
+  q
+}
+@overflow(wrap)
+priv fn aligned_run(mut m: [u8], mut g: G, a: i32, n: i32) -> i32 {
+  let k: i32 = ((n.to_u32().to_u64() + a.to_u32().to_u64() + 65535u64) >> 16u64).to_i32()
+  let c: i32 = chunks_take(mut m, mut g, k)
+  if c == 0i32 { return 0i32 }
+  run_header(mut m, c + 16i32, k)
+  st32(mut m, c + a - 8i32, 0u64, (k << 4i32) | 1i32)
+  c + a
+}
+@overflow(wrap)
+priv fn far_run(mut m: [u8], mut g: G, a: i32, n: i32) -> i32 {
+  let k: i32 = if n == 0i32 { 1i32 } else { ((n.to_u32().to_u64() + 65535u64) >> 16u64).to_i32() }
+  let all: i32 = chunk_index(a) + k
+  let c: i32 = chunks_take(mut m, mut g, all)
+  if c == 0i32 { return 0i32 }
+  let p: i32 = (c + 65535i32 + a) & (0i32 - a)
+  let before: i32 = chunk_index(p - c) - 1i32
+  if before != 0i32 { chunks_free(mut m, mut g, chunk_index(c), before) }
+  let behind: i32 = all - before - 1i32 - k
+  if behind != 0i32 { chunks_free(mut m, mut g, chunk_index(p) + k, behind) }
+  st32(mut m, p - 8i32, 0u64, ((k + 1i32) << 4i32) | 1i32)
+  p
+}
+@inline(always) @overflow(wrap)
+priv fn heap_free_any(move w: [u8], mut g: G, p: i32) {
+  if (p & 65535i32) == 0i32 { far_free(move w, mut g, p) } else { heap_free(move w, mut g, p) }
+}
+@inline(never) @overflow(wrap)
+priv fn far_free(move w: [u8], mut g: G, p: i32) {
+  let m: [u8] = own(mut w)
+  if p != 0i32 { chunks_free(mut m, mut g, chunk_index(p) - 1i32, ld32(m, p - 8i32, 0u64) >> 4i32) }
+}
+@overflow(wrap)
+priv fn heap_realloc_any(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let x: i32 = p & 65535i32
+  if p == 0i32 || x == 16i32 { return heap_realloc(move pass(mut m), mut g, p, n) }
+  let h: i32 = ld32(m, p - 8i32, 0u64)
+  if (h & 1i32) == 0i32 { return heap_realloc(move pass(mut m), mut g, p, n) }
+  let cap: i32 = ((h >> 4i32) << 16i32) - (if x == 0i32 { 65536i32 } else { x })
+  if n.to_u32() <= cap.to_u32() { return p }
+  let q: i32 = heap_malloc(move pass(mut m), mut g, n)
+  if q == 0i32 { return 0i32 }
+  copy(mut m, q, p, cap)
+  heap_free_any(move pass(mut m), mut g, p)
+  q
+}
+"##
+
 const FAST: str = r##"// The --fast allocator: a bump arena. free does nothing; only arena_reset gives memory back.
 //
 // region: +0 end of the previous region, +4 its start, +8 first header. Regions follow each other in memory
@@ -1356,6 +1439,35 @@ pub fn arena_reset(mut i: Instance, mark: i32) {
     i.g.first = ld32(i.mem, start, 4u64)
   }
   i.g.bump = mark
+}
+"##
+
+const FAST_ALIGNED: str = r##"@overflow(wrap)
+priv fn heap_aligned_alloc(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if align.to_u32() <= 16u32 { return heap_malloc(move pass(mut m), mut g, n) }
+  let a: i32 = 32i32
+  while a.to_u32() < align.to_u32() { a = a << 1i32; if a == 0i32 { return 0i32 } }
+  if n.to_u32().to_u64() + a.to_u32().to_u64() > 2147483647u64 { return 0i32 }
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n + a - 16i32)
+  if p == 0i32 { return 0i32 }
+  let q: i32 = (p + a - 1i32) & (0i32 - a)
+  // It is the last block, so the arena gets back what is left behind it.
+  g.bump = q - 8i32 + ((n + 23i32) & (-16i32))
+  st32(mut m, q - 8i32, 0u64, n)
+  q
+}
+"##
+
+const POSIX: str = r##"// The errors are EINVAL and ENOMEM as WASI numbers them, and Emscripten too.
+@overflow(wrap)
+priv fn heap_posix_memalign(move w: [u8], mut g: G, to: i32, align: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if align.to_u32() < 4u32 || (align & (align - 1i32)) != 0i32 { return 28i32 }
+  let p: i32 = heap_aligned_alloc(move pass(mut m), mut g, align, n)
+  if p == 0i32 { return 48i32 }
+  st32(mut m, to, 0u64, p)
+  0i32
 }
 "##
 

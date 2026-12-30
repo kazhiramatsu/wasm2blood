@@ -1,28 +1,44 @@
 namespace wasm2blood
 
-/// The functions of the module's `malloc`, by index.
+/// What a function of an allocator does, and what the arenas have an answer for.
+@derive(Copy, Eq)
+pub enum Role { Malloc, Free, Calloc, Realloc, Aligned, Posix }
+
+/// The name after `heap_` in the arenas.
+fn Role.name(role: Role) -> str {
+    match role {
+        .Malloc => "malloc"
+        .Free => "free"
+        .Calloc => "calloc"
+        .Realloc => "realloc"
+        .Aligned => "aligned_alloc"
+        .Posix => "posix_memalign"
+    }
+}
+
 @derive(Copy)
-pub struct Family {
-    malloc: Option<u32> = .None
-    free: Option<u32> = .None
-    calloc: Option<u32> = .None
-    realloc: Option<u32> = .None
+pub struct Member { role: Role, func: u32 }
+
+/// The functions of the module's allocator that the rest of the program uses. Several may do the same: a libc has `malloc` as well as
+/// `dlmalloc`, and calls either.
+pub struct Family { members: Vec<Member> = [] }
+
+fn Family.role_of(f: Family, func: u32) -> Option<Role> {
+    for m in f.members { if m.func == func { return .Some(m.role) } }
+    .None
 }
 
-pub struct Member { name: str, func: u32 }
-
-fn Family.members(f: Family) -> Vec<Member> {
-    let all: Vec<Member> = []
-    if f.malloc is .Some(func) { all.push(Member { name: "malloc", func }) }
-    if f.free is .Some(func) { all.push(Member { name: "free", func }) }
-    if f.calloc is .Some(func) { all.push(Member { name: "calloc", func }) }
-    if f.realloc is .Some(func) { all.push(Member { name: "realloc", func }) }
-    all
+fn Family.has(f: Family, role: Role) -> bool {
+    for m in f.members { if m.role == role { return true } }
+    false
 }
+
+/// Whether blocks may start anywhere but where `malloc` puts them.
+fn Family.aligns(f: Family) -> bool { f.has(.Aligned) || f.has(.Posix) }
 
 fn Family.funcs(f: Family) -> Vec<u32> {
     let all: Vec<u32> = []
-    for m in f.members() { all.push(m.func) }
+    for m in f.members { all.push(m.func) }
     all
 }
 
@@ -32,16 +48,52 @@ fn Family.parse(text: str) -> Option<Family> {
     for part in text.split(",") {
         let sides = part.split("=")
         if sides.len() != 2 { return .None }
-        let index = std.num.parse_u32(sides[1].trim()) catch { _ => return .None }
-        match sides[0].trim() {
-            "malloc" => { family.malloc = .Some(index) }
-            "free" => { family.free = .Some(index) }
-            "calloc" => { family.calloc = .Some(index) }
-            "realloc" => { family.realloc = .Some(index) }
-            _ => return .None
-        }
+        let func = std.num.parse_u32(sides[1].trim()) catch { _ => return .None }
+        let .Is(role) = hint_of(std.bytes.of_str(sides[0].trim())) else { return .None }
+        family.members.push(Member { role, func })
     }
     .Some(family)
+}
+
+/// What a name says about a function.
+@derive(Copy)
+priv enum Hint {
+    /// It belongs to no allocator.
+    No
+    Is(Role)
+    /// It belongs to one and depends on how that keeps its blocks, but the arenas have nothing like it.
+    Other
+}
+
+/// What the C libraries for WebAssembly put before the names of their allocators, which are dlmalloc or emmalloc.
+const PREFIXES: [str; 4] = ["dl", "emmalloc_", "emscripten_builtin_", "__libc_"]
+const OTHERS: [str; 17] = [
+    "internal_memalign", "valloc", "pvalloc", "malloc_usable_size", "usable_size", "realloc_in_place", "realloc_try", "bulk_free"
+    "independent_calloc", "independent_comalloc", "malloc_trim", "mallopt", "mallinfo", "malloc_stats", "malloc_footprint"
+    "malloc_max_footprint", "malloc_inspect_all"
+]
+
+priv fn starts_with(name: [u8], text: str) -> bool { name.len() >= text.len() && std.slice.eq<u8>(name[0..text.len()], text) }
+
+priv fn hint_of(name: [u8]) -> Hint {
+    if name.len() < 4 || name.len() > 40 { return .No }
+    let from = 0u64
+    for prefix in PREFIXES {
+        if starts_with(name, prefix) {
+            from = prefix.len()
+            break
+        }
+    }
+    let rest = name[from..name.len()]
+    for (text, role) in [
+        ("malloc", Role.Malloc), ("free", Role.Free), ("calloc", Role.Calloc), ("realloc", Role.Realloc), ("aligned_alloc", Role.Aligned)
+        ("memalign", Role.Aligned), ("posix_memalign", Role.Posix)
+    ] {
+        if std.slice.eq<u8>(rest, text) { return .Is(role) }
+    }
+    for text in OTHERS { if std.slice.eq<u8>(rest, text) { return .Other } }
+    // Whatever else emmalloc has.
+    if starts_with(name, "emmalloc_") { .Other } else { .No }
 }
 
 /// Shared with the rest of the program by every libc, and independent of allocator state.
@@ -50,18 +102,22 @@ const STATELESS: [str; 6] = ["memcpy", "memmove", "memset", "abort", "__wasi_pro
 /// The family if every member is known and nothing else touches the original allocator; otherwise the reason.
 fn find_malloc(m: Module, wasm: [u8], g: Calls, given: Option<Family>) -> Family fails { Error } {
     let family = match given {
-        .Some(f) => f
+        .Some(f) => f.clone()
         .None => malloc_by_name(m, wasm)?
     }
-    if family.malloc is .None || family.free is .None { fail Error { message: "both malloc and free are needed" } }
-    for member in family.members() {
-        let label = "${member.name} (#${member.func})"
+    if !family.has(.Malloc) || !family.has(.Free) { fail Error { message: "both malloc and free are needed" } }
+    for member in family.members {
+        let label = "${member.role.name()} (#${member.func})"
         if member.func < m.imported() || member.func >= m.funcs.len() {
             fail Error { message: "$label is not a function defined in this module" }
         }
         let t = m.func_type(member.func)
-        let params: u32 = if member.name == "malloc" || member.name == "free" { 1 } else { 2 }
-        let results: u32 = if member.name == "free" { 0 } else { 1 }
+        let params: u32 = match member.role {
+            .Malloc | .Free => 1
+            .Calloc | .Realloc | .Aligned => 2
+            .Posix => 3
+        }
+        let results: u32 = if member.role == .Free { 0 } else { 1 }
         let expected = t.params == params && t.results == results
         let all = Span { at: t.at, len: t.params + t.results }
         for ty in all.of(m.values) { if ty != .I32 { expected = false } }
@@ -83,33 +139,50 @@ fn find_malloc(m: Module, wasm: [u8], g: Calls, given: Option<Family>) -> Family
             fail Error { message: "${m.describe(wasm, func)} belongs to the original allocator but is also used elsewhere" }
         }
     }
+    // It may also share nothing but how blocks look: `memalign` can be a call of `malloc` and arithmetic with the block that it gets.
+    for n in m.names {
+        if n.func >= m.funcs.len() || !alive[n.func] || members.contains(n.func) { continue }
+        if hint_of(n.name.of(wasm)) is .No { continue }
+        fail Error { message: "${m.describe(wasm, n.func)} is a part of the original allocator that the arena does not have" }
+    }
     family
 }
 
-fn is_stateless(wasm: [u8], name: Span) -> bool {
+priv fn is_stateless(wasm: [u8], name: Span) -> bool {
     for s in STATELESS { if is_text(wasm, name, s) { return true } }
     false
 }
 
-fn malloc_by_name(m: Module, wasm: [u8]) -> Family fails { Error } {
-    let family = Family {
-        malloc: function_named(m, wasm, "malloc")
-        free: function_named(m, wasm, "free")
-        calloc: function_named(m, wasm, "calloc")
-        realloc: function_named(m, wasm, "realloc")
+priv fn malloc_by_name(m: Module, wasm: [u8]) -> Family fails { Error } {
+    if m.names.is_empty() {
+        fail Error { message: "the module has no names of functions, so those of its allocator cannot all be identified" }
     }
-    if family.malloc is .None || family.free is .None { fail Error { message: "no malloc and free found by name" } }
-    if !m.has_names && (family.calloc is .None || family.realloc is .None) {
-        fail Error { message: "the module has no name section, so malloc, free, calloc and realloc cannot all be identified" }
+    let family = Family {}
+    let names: Vec<Span> = []
+    for n in m.names {
+        if !family.add(m, wasm, n.func, n.name)? { continue }
+        // A program may have a function of its own with such a name, visible only in its file.
+        for other in names {
+            if std.slice.eq<u8>(other.of(wasm), n.name.of(wasm)) { fail Error { message: "there are several functions with the name of ${m.describe(wasm, n.func)}" } }
+        }
+        names.push(n.name)
     }
+    // An exported function may have another name inside.
+    let inside = Family { members: family.members.clone() }
+    for e in m.exports {
+        if hint_of(e.name.of(wasm)) is .Is(role) && !inside.has(role) { let _ = family.add(m, wasm, e.func, e.name)? }
+    }
+    if !family.has(.Malloc) || !family.has(.Free) { fail Error { message: "no malloc and free found by name" } }
     family
 }
 
-fn function_named(m: Module, wasm: [u8], name: str) -> Option<u32> {
-    let found: Option<u32> = .None
-    for n in m.names {
-        if is_text(wasm, n.name, name) && n.func < (found ?? 0xffff_ffff) { found = .Some(n.func) }
+/// Adds a function if its name says that it is one of these, unless it is there already.
+priv fn Family.add(mut f: Family, m: Module, wasm: [u8], func: u32, name: Span) -> bool fails { Error } {
+    let .Is(role) = hint_of(name.of(wasm)) else { return false }
+    if f.role_of(func) is .Some(other) {
+        if other != role { fail Error { message: "${m.describe(wasm, func)} has the names of two functions of an allocator" } }
+        return false
     }
-    if found is .None { found = m.export_named(wasm, name) }
-    found
+    f.members.push(Member { role, func })
+    true
 }

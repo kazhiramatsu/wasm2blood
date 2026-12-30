@@ -6,6 +6,7 @@
 | `zstd.wasm` | npm `zstddec` 0.3.4 | `LICENSE.zstddec` |
 | `cjson.wasm` | `src/cJSON.c` (1.7.18) and `src/cjson_app.c` | `LICENSE.cJSON` |
 | `heap_stress.wasm` | `src/heap_stress.c` | this repository |
+| `aligned_stress.wasm` | `src/aligned_stress.c` | this repository |
 | `simd.wasm` | `src/simd.c`, `src/meshoptimizer/vertexcodec.cpp` (1.3, unmodified) | this repository; `src/meshoptimizer/LICENSE.md` |
 | `simd_ops.wasm` | `src/simd_ops.c` | this repository |
 | `simplelib.wasm` | wasmify, `testdata/simplelib_proto`, commit 7578e43 | `LICENSE.wasmify` |
@@ -18,6 +19,7 @@ Our own modules were built with wasi-sdk 35.
 ```sh
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o cjson.wasm src/cjson_app.c src/cJSON.c
 clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o heap_stress.wasm src/heap_stress.c
+clang --target=wasm32-wasip1 -O3 -mexec-model=reactor -Wl,--strip-debug -o aligned_stress.wasm src/aligned_stress.c
 ```
 
 The two modules with SIMD were built with Zig 0.15.2 by `build-simd.sh`.

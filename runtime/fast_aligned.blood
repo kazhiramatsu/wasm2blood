@@ -1,0 +1,15 @@
+@overflow(wrap)
+priv fn heap_aligned_alloc(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if align.to_u32() <= 16u32 { return heap_malloc(move pass(mut m), mut g, n) }
+  let a: i32 = 32i32
+  while a.to_u32() < align.to_u32() { a = a << 1i32; if a == 0i32 { return 0i32 } }
+  if n.to_u32().to_u64() + a.to_u32().to_u64() > 2147483647u64 { return 0i32 }
+  let p: i32 = heap_malloc(move pass(mut m), mut g, n + a - 16i32)
+  if p == 0i32 { return 0i32 }
+  let q: i32 = (p + a - 1i32) & (0i32 - a)
+  // It is the last block, so the arena gets back what is left behind it.
+  g.bump = q - 8i32 + ((n + 23i32) & (-16i32))
+  st32(mut m, q - 8i32, 0u64, n)
+  q
+}

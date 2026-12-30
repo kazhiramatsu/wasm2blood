@@ -271,17 +271,12 @@ priv fn write_file(path: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails
 
 priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs: Span, mut skipped: Vec<Skipped>) {
     write_header(mut emit.out, p.name)
-    let members = p.family.members()
     for func in funcs.at..funcs.at + funcs.len {
         if !p.live.funcs[func] { continue }
-        let replaced = false
-        for member in members {
-            if member.func == func && !replaced {
-                write_allocator_call(mut emit.out, p, member.name, func)
-                replaced = true
-            }
+        if p.family.role_of(func) is .Some(role) {
+            write_allocator_call(mut emit.out, p, role, func)
+            continue
         }
-        if replaced { continue }
         try {
             let body = lower.function(p.module, wasm, func)?
             emit.outlined = p.outlined[func]

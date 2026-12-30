@@ -178,7 +178,7 @@ Translation alone is roughly 100 times faster than with wasm2go, or more. That c
 | `--fast` | replaced with a plain bump arena | code whose memory you manage yourself |
 | `--keep-malloc` | left alone | comparing and debugging |
 
-**By default**, wasm2blood replaces `malloc` only if that is known to be safe: it has to find all of `malloc`, `free`, `calloc` and `realloc`, and nothing else may use the original allocator. Otherwise the module keeps its own `malloc`, and wasm2blood tells you why. If the module has no function names, pass the indices yourself, for example `--malloc-fns malloc=75,free=78,calloc=80,realloc=81`.
+**By default**, wasm2blood replaces `malloc` only if that is known to be safe: it has to find all functions of the original allocator by their names, and nothing else may use it. The arena takes over `malloc`, `free`, `calloc`, `realloc`, `aligned_alloc`, `memalign` and `posix_memalign`. If the module uses another one, such as `malloc_usable_size`, it keeps its own `malloc`, and wasm2blood tells you why. If the module has no function names, pass the indices yourself, for example `--malloc-fns malloc=75,free=78,calloc=80,realloc=81`.
 
 ### The risks of `--fast`
 

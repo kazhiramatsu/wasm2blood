@@ -254,12 +254,43 @@ test "malloc is replaced when nothing else uses it" {
 test "a shared allocator is left alone" {
     provide { Machine } {
         let t = tools()
-        // For example aligned_alloc, which hands out blocks that the new free would not understand.
-        let wasm = allocator(t, "aligned", r#"(func $aligned_alloc (export "aligned_alloc") (param i32 i32) (result i32) (call $inner))"#)?
+        // The program looks into the allocator's state by itself.
+        let wasm = allocator(t, "shared", r#"(func (export "used") (result i32) (call $inner))"#)?
         let made = t.translate(wasm, [])?
         assert made.ok && made.out.contains("malloc: unchanged (") && made.out.contains("inner")
         let refused = t.translate(wasm, ["--fast"])?
         assert !refused.ok && refused.err.contains("--fast") && refused.err.contains("inner")
+    }
+}
+
+test "a function that only knows how blocks look is a part of the allocator" {
+    provide { Machine } {
+        let t = tools()
+        // It shares no function with malloc, but would read a header that the arena does not write.
+        let other = r#"(func $malloc_usable_size (export "size") (param i32) (result i32) (i32.load (i32.sub (local.get 0) (i32.const 4))))"#
+        let made = t.translate(allocator(t, "header", other)?, [])?
+        assert made.ok && made.out.contains("malloc: unchanged (") && made.out.contains("malloc_usable_size")
+        // Emscripten's memalign calls malloc and moves the block's header.
+        let aligned = r#"(func $dlmemalign (export "memalign") (param i32 i32) (result i32) (i32.store (i32.const 8) (i32.const 1)) (call $malloc (local.get 1)))"#
+        let ways: Vec<Vec<str>> = [[], ["--fast"]]
+        for options in ways {
+            let made = t.translate(allocator(t, "memalign", aligned)?, options)?
+            assert made.out.contains("malloc: replaced with") && made.file("code_0.blood").contains("heap_aligned_alloc(")
+        }
+    }
+}
+
+test "functions of the allocator go by several names" {
+    provide { Machine } {
+        let t = tools()
+        // After inlining, a program calls malloc here and dlmalloc there.
+        let both = r#"(func $dlmalloc (param i32) (result i32) (i32.load (i32.const 24))) (func (export "more") (result i32) (call $dlmalloc (i32.const 8)))"#
+        let made = t.translate(allocator(t, "both", both)?, [])?
+        assert made.out.contains(REPLACED) && made.file("code_0.blood").split("heap_malloc(").len() == 3
+        // Which of them belongs to the allocator?
+        let twice = r#"(func $another (@name "malloc") (param i32) (result i32) (local.get 0)) (func (export "more") (result i32) (call $another (i32.const 8)))"#
+        let kept = t.translate(allocator(t, "twice", twice)?, [])?
+        assert kept.ok && kept.out.contains("malloc: unchanged (there are several functions")
     }
 }
 
@@ -277,6 +308,7 @@ test "given functions are checked" {
         let t = tools()
         let wasm = allocator(t, "given", "")?
         assert t.translate(wasm, ["--malloc-fns", "malloc=1,free=2"])?.out.contains(REPLACED)
+        assert t.translate(wasm, ["--malloc-fns", "malloc=1,free=2,posix_memalign=1"])?.err.contains("unexpected signature")
         for wrong in ["malloc=2,free=1", "malloc=1", "malloc=1,free=99", "malloc", "alloc=1"] {
             assert !t.translate(wasm, ["--malloc-fns", wrong.clone()])?.ok
         }

@@ -1,0 +1,10 @@
+// The errors are EINVAL and ENOMEM as WASI numbers them, and Emscripten too.
+@overflow(wrap)
+priv fn heap_posix_memalign(move w: [u8], mut g: G, to: i32, align: i32, n: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  if align.to_u32() < 4u32 || (align & (align - 1i32)) != 0i32 { return 28i32 }
+  let p: i32 = heap_aligned_alloc(move pass(mut m), mut g, align, n)
+  if p == 0i32 { return 48i32 }
+  st32(mut m, to, 0u64, p)
+  0i32
+}

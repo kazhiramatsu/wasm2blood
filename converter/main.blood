@@ -15,7 +15,7 @@ pub struct Arguments {
     fast: bool
     @cli.Command(help: "Keep the module's own malloc")
     keep_malloc: bool
-    @cli.Command(value_name: "LIST", help: "Function indices for modules without names, e.g. malloc=75,free=78,calloc=80,realloc=81")
+    @cli.Command(value_name: "LIST", help: "Function indices for modules without names, e.g. malloc=75,free=78,calloc=80,realloc=81; also aligned_alloc and posix_memalign")
     malloc_fns: Option<str>
     @cli.Command(help: "Turn functions that cannot be translated into traps")
     allow_unsupported: bool
@@ -53,7 +53,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     let family: Option<Family> = .None
     if a.malloc_fns is .Some(text) {
         family = Family.parse(text)
-        if family is .None { fail Error { message: "--malloc-fns expects malloc=N,free=N,calloc=N,realloc=N" } }
+        if family is .None { fail Error { message: "--malloc-fns expects malloc=N,free=N,calloc=N,realloc=N,aligned_alloc=N,posix_memalign=N" } }
     }
     let name = match a.name {
         .Some(name) => name.clone()
