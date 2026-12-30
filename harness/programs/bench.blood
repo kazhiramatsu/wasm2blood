@@ -13,6 +13,7 @@ priv fn report(ns: u64, check: u64, pages: i32) needs { std.sys.Stdio } fails { 
   std.sys.Stdio.write_out("${ns} ${check} ${pages}\n")?
 }
 
+// MAIN ONLY
 // HASH NAME INIT FINAL SIZE
 priv fn run_NAME(reps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
   let v: Vec<u8> = std.Vec.zeroed_u8(16384u64)
@@ -133,7 +134,8 @@ priv fn run_NAME(kind: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 // END
 
-// PROGRAMS in simd.c, errors.cpp, tails.c, wide.c and objects.wat
+// BOTH
+// PROGRAMS in simd.c, errors.cpp, tails.c, wide.c, objects.wat and Java Box2D
 priv fn run_NAME(name: str, reps: u64) needs { std.sys.StdioNEEDS } fails { std.sys.IoError } {
   let i: NAME.Instance = NAME.new()
   NAME.prepare(mut i)
@@ -149,6 +151,7 @@ priv fn run_NAME(name: str, reps: u64) needs { std.sys.StdioNEEDS } fails { std.
 }
 // END
 
+// MAIN ONLY
 // LOOPS in simd_ops.c and relaxed_ops.c, each with its time and what it left.
 priv fn run_loop_NAME(mut i: NAME.Instance, name: str, rounds: i32) {
   // EACH
@@ -180,15 +183,19 @@ priv fn run_instances(count: u64) needs { std.sys.Stdio } fails { std.sys.IoErro
   report(std.perf.now_ns() - t, all.len(), 0i32)?
 }
 
+// BOTH
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
   let name: str = std.sys.Env.arg(0u64).unwrap_or("")
+// MAIN ONLY
   if name == "loops" {
     let (module, reps): (str, u64) = (std.sys.Env.arg(1u64).unwrap_or(""), std.num.parse_u64(std.sys.Env.arg(2u64).unwrap_or("1"))?)
     if module == "simd_ops" { run_loops_simd_ops(reps)? } else { run_loops_relaxed_ops(reps)? }
     return
   }
+// BOTH
   let reps: u64 = std.num.parse_u64(std.sys.Env.arg(1u64).unwrap_or("1"))?
   // DISPATCH
+// MAIN ONLY
   if name == "zstd" { run_zstd(reps)? }
   if name == "sqlite" { provide { sqlite.Wasi.Nothing } { run_sqlite(reps)? } }
   if name == "zstd.strict" { run_zstd_strict(reps)? }
@@ -204,4 +211,5 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
   if name == "pinned.own" { run_heap_own("pinned")? }
   if name == "sizes.own" { run_heap_own("sizes")? }
   if name == "instances" { run_instances(reps)? }
+// BOTH
 }
