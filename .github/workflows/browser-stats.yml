@@ -1,0 +1,30 @@
+name: Size of browser modules and cost of checking initializers
+on: [push]
+permissions:
+  contents: read
+jobs:
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Dart
+            source: Dart/build/flute.complex.dart2wasm.wasm
+          - name: Kotlin
+            source: Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Diagnose the compiler within 11 GiB of virtual memory
+        run: |
+          mkdir -p target/browser
+          curl -fsSL --retry 2 -o target/browser/sample.wasm https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads/${{ matrix.source }}
+          ./harness.sh converter
+          ulimit -v 11534336
+          ./harness.sh browser
+      - name: Count the imported variables
+        if: always()
+        run: grep -c 'The value of the global variable at the start' target/browser/sample/imports.blood
