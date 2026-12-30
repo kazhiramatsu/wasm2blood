@@ -494,9 +494,19 @@ fn write_allocator_call(mut out: std.bytes.Bytes, p: Plan, name: str, func: u32)
     write_signature(mut out, p.module, "f", .Some(func), "mut m", "", "", t, p.asks.func(func))
     if p.allocator == .Fast && name == "free" {
         out.push_str("}\n")
-        return
+    } else {
+        out.push_str(" heap_$name(move m, mut g")
+        write_arguments(mut out, t)
+        out.push_str(") }\n")
     }
-    out.push_str(" heap_$name(move m, mut g")
+    write_x(mut out, p, func, t)
+}
+
+/// The same function under the name that direct calls use.
+priv fn write_x(mut out: std.bytes.Bytes, p: Plan, func: u32, t: FuncType) {
+    out.push_str("@inline(always) ")
+    write_signature(mut out, p.module, "x", .Some(func), "move w", "", "", t, p.asks.func(func))
+    out.push_str(" f$func(mut w, mut g")
     write_arguments(mut out, t)
     out.push_str(") }\n")
 }
@@ -508,4 +518,5 @@ fn write_trap(mut out: std.bytes.Bytes, p: Plan, func: u32, why: Reason) {
     out.push_str("\n  assert false\n")
     if p.module.result(t) is .Some(ty) { out.push_str("${ty.zero()}\n") }
     out.push_str("}\n")
+    write_x(mut out, p, func, t)
 }

@@ -205,15 +205,22 @@ fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> V
 /// Functions that Blood is to offer to other units: 1 as a hint, 2 to be inlined wherever they are called.
 fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> {
     let chosen: Vec<u32> = Vec.filled(m.funcs.len(), 0u32)
+    let callers: Vec<u32> = Vec.filled(m.funcs.len(), 0)
+    for func in m.imported()..m.funcs.len().to_u32() {
+        let start = g.start(func)
+        if !live[func] || start == 0 { continue }
+        for i in 0..g.at(start) { callers[g.at(start + 2 + i)] += 1 }
+    }
     for func in m.imported()..m.funcs.len().to_u32() {
         let size = size_of(m, func)
-        if live[func] && !outlined[func] { chosen[func] = if size <= ALWAYS { 2 } else if size <= HINT { 1 } else { 0 } }
+        if live[func] && !outlined[func] { chosen[func] = if size <= ALWAYS || callers[func] == 1 && size <= ONCE { 2 } else if size <= HINT { 1 } else { 0 } }
     }
     chosen
 }
 
-const ALWAYS: u32 = 30
-const HINT: u32 = 200
+const ALWAYS: u32 = 0
+const ONCE: u32 = 0
+const HINT: u32 = 0
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {

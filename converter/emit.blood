@@ -87,6 +87,9 @@ pub struct Emit {
     /// The cost beyond which the text will not be used.
     priv give_up: u32 = 0
     priv uses_flag: bool = false
+    /// Calls in this function, and functions below this number are imports.
+    priv calls: u32 = 0
+    priv imported: u32 = 0
     /// The function reads or writes memory itself, so it holds its own view of it (`m`). Otherwise calls pass on `w`.
     priv uses_memory: bool = false
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
@@ -164,6 +167,8 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.give_up = if flat { 0xffff_ffff } else { MAX_COST }
     e.uses_flag = false
     e.uses_memory = false
+    e.calls = 0
+    e.imported = m.imported()
     e.state_count = 0
     e.ended = false
     e.locals.clear()
@@ -289,6 +294,10 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
     match n.kind {
         LOCAL => { e.locals[n.a] = true }
         SLOT => e.mark_slot(n)
+        CALL => {
+            e.calls += 1
+            e.scan_list(ir, list_id(n.b))
+        }
         SET_LOCAL => {
             e.locals[n.a] = true
             e.scan(ir, node_id(n.b))
@@ -305,7 +314,6 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan(ir, node_id(n.b))
             e.scan(ir, node_id(n.c))
         }
-        CALL => e.scan_list(ir, list_id(n.b))
         BLOCK | LOOP => e.pending.push(list_id(n.b))
         SEQ => e.pending.push(list_id(n.a))
         CALL_INDIRECT => {
@@ -442,6 +450,19 @@ priv fn Emit.call_itself(mut e: Emit, ir: Arena, args: ListId) {
     }
     e.put(") }")
 }
+
+/// Whether the text from `at` on mentions the memory.
+priv fn names_memory(out: std.bytes.Bytes, at: u64) -> bool {
+    for i in at + 1..out.len() - 1 {
+        if out.byte(i) == 'm' && out.byte(i + 1) == ',' && (out.byte(i - 1) == '(' || out.byte(i - 1) == ' ') { return true }
+        if out.byte(i) == 'w' && out.byte(i + 1) == ',' && out.byte(i - 1) == ' ' { return true }
+        if out.byte(i) == 'g' && (out.byte(i + 1) == ',' || out.byte(i + 1) == ')') { return true }
+    }
+    false
+}
+
+/// Handing the view on takes Blood's borrow checker time that is quadratic in the number of calls.
+const DIRECT: u32 = 200
 
 priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId) {
     for i in 0..ir.count(args) {
@@ -616,10 +637,38 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
                 e.call_itself(ir, list_id(n.b))
                 return
             }
-            e.put("f")
+            if n.a < e.imported || e.calls > DIRECT {
+                e.put("f")
+                e.number(n.a)
+                e.context()
+                e.args(ir, list_id(n.b))
+                return
+            }
+            // Blood wants arguments that read the memory to be ready before the view is handed on.
+            let start = e.out.len()
+            e.put("x")
             e.number(n.a)
-            e.context()
+            e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+            let from = e.out.len()
             e.args(ir, list_id(n.b))
+            if !names_memory(e.out, from) { return }
+            e.out.truncate(start)
+            e.put("{ ")
+            for i in 0..ir.count(list_id(n.b)) {
+                e.put("let a")
+                e.number(i)
+                e.put(" = ")
+                e.value(ir, ir.item(list_id(n.b), i))
+                e.put("; ")
+            }
+            e.put("x")
+            e.number(n.a)
+            e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+            for i in 0..ir.count(list_id(n.b)) {
+                e.put(", a")
+                e.number(i)
+            }
+            e.put(") }")
         }
         CALL_INDIRECT => {
             e.put("ci")
