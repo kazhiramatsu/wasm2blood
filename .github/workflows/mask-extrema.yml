@@ -1,0 +1,21 @@
+name: Check signed zeros across a call and replay seed 100
+on: [push]
+permissions:
+  contents: read
+jobs:
+  state:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec zeros extremes simd_f32x4_pmin_pmax simd_f64x2_pmin_pmax
+      - run: ./harness.sh fuzz --seed 100 --mode state_machines
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh check
+        if: ${{ !cancelled() }}
+
