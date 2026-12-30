@@ -94,7 +94,8 @@ fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
 
 /// Live functions, and canonical types of indirect calls, that may come to one of `targets`. The calls of the functions in
 /// `cut` do not count.
-fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets: Vec<u32>) -> Asks {
+fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets: Vec<u32>) -> Reached {
+    if targets.is_empty() { return Reached { funcs: [], types: [] } }
     // Types are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what the table has of it.
     let count = m.funcs.len().to_u32()
     let edges: Vec<Caller> = []
@@ -126,7 +127,7 @@ fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets:
         seen[at] = true
         for i in ends[at]..ends[at + 1] { queue.push(callers[i]) }
     }
-    Asks { funcs: seen[..count].to_vec(), types: seen[count..].to_vec() }
+    Reached { funcs: seen[..count].to_vec(), types: seen[count..].to_vec() }
 }
 
 @derive(Copy)

@@ -8,6 +8,7 @@ use crate::{
     ir::{Arena, Id, Label, List, MIN_BYTE_CASES, Node, Ty, join},
     lower::Function,
     module::{FuncType, Module},
+    services::Needs,
     structure::restructure,
     translate::Plan,
 };
@@ -56,8 +57,8 @@ struct Emit<'e, 'f, 'm> {
     func: u32,
     /// Do not let Blood inline the function.
     outlined: bool,
-    /// The function needs the service for WASI.
-    asks: bool,
+    /// The services that the function needs.
+    asks: Needs,
     out: &'e mut String,
     buffers: &'e mut Buffers,
     indent: usize,
@@ -129,9 +130,9 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
     write(ir, body, true);
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: it needs the
-/// service for WASI.
-pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType, asks: bool) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: the
+/// services that it needs.
+pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType, asks: Needs) {
     out.push_str("priv fn ");
     out.push_str(name);
     if let Some(index) = index {
@@ -152,7 +153,8 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
         out.push_str(" -> ");
         out.push_str(result.name());
     }
-    out.push_str(if asks { " needs { Wasi } {" } else { " {" });
+    out.push_str(asks.clause());
+    out.push_str(" {");
 }
 
 pub fn number(out: &mut String, mut value: u64) {

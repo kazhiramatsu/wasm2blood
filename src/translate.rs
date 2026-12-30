@@ -10,7 +10,7 @@ use crate::{
     module::Module,
     package,
     reader::Unsupported,
-    wasi::{self, Asks},
+    services::{self, Asks},
 };
 use std::{
     ops::Range,
@@ -71,7 +71,7 @@ pub(crate) struct Plan<'a> {
     pub indirect: Vec<u32>,
     /// Functions that must not be inlined; see [`Calls::break_circles`].
     pub outlined: Vec<bool>,
-    /// Functions that need the service for WASI.
+    /// The services that functions need.
     pub asks: Asks,
 }
 
@@ -110,7 +110,7 @@ pub fn translate(wasm: &[u8], options: &Options, write: &mut dyn FnMut(&str, &st
     Ok(Report {
         functions: defined.clone().filter(|&f| live[f]).count(),
         dead: defined.filter(|&f| !live[f]).count(),
-        imports: (0..module.imported() as usize).filter(|&f| live[f] && !package::is_notice(&module, f) && wasi::call(&module, f).is_none()).count(),
+        imports: (0..module.imported() as usize).filter(|&f| live[f] && !package::is_notice(&module, f) && !services::has(&module, f)).count(),
         unsupported,
         allocator,
         allocator_note,
