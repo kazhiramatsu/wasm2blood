@@ -786,8 +786,9 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
         }
         .Unchecked => {
             o.accesses += 1
-            if got.is_none() { o.stopped += 1 }
-            if !strict && got.is_some() {
+            if trapped { o.stopped += 1 }
+            // Whatever the function does afterwards is right, and that may be to throw.
+            if !strict && (got.is_some() || why == THROWN) {
                 o.skip(UNCHECKED)
                 return
             }
