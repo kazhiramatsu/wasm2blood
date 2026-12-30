@@ -1,0 +1,14 @@
+name: Check mixed zeros and signaling NaNs across a call
+on: [push]
+permissions:
+  contents: read
+jobs:
+  state:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Run the reduced case on the original converter
+        run: ./harness.sh spec zeros
+
