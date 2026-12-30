@@ -1543,7 +1543,7 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
             .Stop => return false
         }
     }
-    if accesses == 0 || e.groups[accesses] == 0 { return false }
+    if accesses < 2 || e.groups[accesses] == 0 { return false }
     e.groups[accesses] -= 1
     e.line()
     e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
