@@ -10,6 +10,8 @@
   (type $outer (struct (field $x externref) (field $y anyref)))
   (tag $t (param i32 (ref null $box)))
   (tag $u (param (ref null $box) i64 externref))
+  (tag $payload (param (ref $words)))
+  (tag $empty)
 
   (global $g (mut (ref null $box)) (ref.null $box))
   (global $h (mut externref) (ref.null extern))
@@ -209,6 +211,20 @@
     (if (param i32) (result i32) (ref.is_null (local.get $h)) (then)
       (else (i32.add (call $get (ref.cast (ref $box) (any.convert_extern (local.get $h))))))))
 
+  ;; Replace the pending exception so that only the caught exnref keeps the array alive.
+  ;; The array spans several lines, even if its first line also holds another live object.
+  (func (export "caught array") (result i32)
+    (block $read (result (ref $words))
+      (block $caught (result exnref)
+        (try_table (catch_all_ref $caught)
+          (throw $payload (array.new $words (i32.const 123) (i32.const 300))))
+        (unreachable))
+      (block $next (try_table (catch $empty $next) (throw $empty)))
+      (call $mess)
+      (try_table (param exnref) (catch $payload $read) (throw_ref))
+      (unreachable))
+    (array.get $words (i32.const 299)))
+
   ;; Deep calls, each with something of its own.
   (func $deep (param $n i32) (result i32)
     (local $b (ref null $box)) (local $c (ref null $box))
@@ -270,6 +286,7 @@
 (assert_return (invoke "same host" (ref.extern 5)) (ref.extern 5))
 (assert_return (invoke "exceptions" (i32.const 1)) (i32.const 609))
 (assert_return (invoke "exceptions" (i32.const 0)) (i32.const 681))
+(assert_return (invoke "caught array") (i32.const 123))
 (assert_return (invoke "deep" (i32.const 100)) (i32.const 5150))
 (assert_return (invoke "tails" (i32.const 300)) (i32.const 307))
 (assert_return (invoke "large") (i32.const 100000))
