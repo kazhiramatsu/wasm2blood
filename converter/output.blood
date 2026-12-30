@@ -95,10 +95,13 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str(if wide { MEMORY64 } else { MEMORY32 })
     write_accesses(mut out, MEMORY, wide, p.shared)
     if p.strict {
-        out.push_str(if wide { STRICT64 } else { STRICT32 })
-        write_accesses(mut out, STRICT, wide)
+        p.write_checked(mut out, if wide { STRICT64 } else { STRICT32 }, false)
+        p.write_checked(mut out, STRICT, wide)
     }
-    if p.inits { write_copies(mut out, SEGMENTS, wide, ["d"]) }
+    if p.inits {
+        if p.shared { write_copies(mut out, p.locked(SEGMENTS), wide, ["d"]) }
+        else { write_copies(mut out, SEGMENTS, wide, ["d"]) }
+    }
     if p.module.memories.len() > 1 { write_copies(mut out, MEMORIES, wide, ["d", "s", "n"]) }
     if p.module.keeps { out.push_str(TABLES) }
     if p.exceptions { write_exceptions(mut out, p.module) }
@@ -107,7 +110,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str(if p.x64 { SIMD_X64 } else { SIMD_ANY })
         out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
     }
-    if p.vectors && p.strict { write_accesses(mut out, STRICT_SIMD, wide) }
+    if p.vectors && p.strict { p.write_checked(mut out, STRICT_SIMD, wide) }
     if p.insists {
         out.push_str(REFERENCES)
         if p.exceptions { out.push_str("@inline(always) priv fn some_exception(x: Exception) -> Exception {\n  if x.tag == 0i32 { assert false }\n  x\n}\n") }
@@ -115,7 +118,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.module.heap { write_objects(mut out, p) }
     if p.doubles { out.push_str(DOUBLES) }
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
-    if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
+    if p.atomics && p.strict { p.write_checked(mut out, STRICT_ATOMICS, wide) }
     if p.shared {
         if p.shared_with is .None {
             // A client can create a fresh memory with different limits. Check
@@ -140,6 +143,36 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         .Original => ()
     }
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+}
+
+/// The strict helpers all take the bytes first and the page count last.
+/// For a shared memory obtain both under the lock in the helper itself.
+/// Putting a with_mutex block at each call site exhausts Blood's block
+/// expansion limit in functions with many loads or stores.
+priv fn Plan.locked(p: Plan, text: str) -> str {
+    let result = ""
+    let first = "_in(handle: ${p.owner()}SharedMemory, "
+    let inside = false
+    for line in text.lines() {
+        if line.contains("_in(m: [u8], ") || line.contains("_in(mut m: [u8], ") {
+            assert !inside && line.contains(", pages: i32)") && line.contains(" {")
+            inside = true
+            let signature = line.replace("_in(m: [u8], ", first).replace("_in(mut m: [u8], ", first).replace(", pages: i32)", ")")
+            result.push(signature.replace(" {", " { handle.state.with_mutex { mut lock => lock.access { mut m, pages =>"))
+        } else { result.push(line) }
+        if inside && line.ends_with("}") {
+            result.push(" } }")
+            inside = false
+        }
+        result.push("\n")
+    }
+    assert !inside
+    result
+}
+
+priv fn Plan.write_checked(p: Plan, mut out: std.bytes.Bytes, text: str, wide: bool) {
+    if p.shared { write_accesses(mut out, p.locked(text), wide) }
+    else { write_accesses(mut out, text, wide) }
 }
 
 /// Loads and stores, whose addresses have 64 bits if any memory is wide.
