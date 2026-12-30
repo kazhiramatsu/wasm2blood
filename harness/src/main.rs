@@ -188,7 +188,11 @@ fn record(tools: &Tools, out: &Path, results: &measure::Results) -> Result<(Stri
     rows.push(history::Row::new(commit.into(), date.into(), results));
     rows.sort_by_key(|r| commits.iter().position(|c| c.0 == r.commit).unwrap_or(usize::MAX));
     let at = rows.iter().position(|r| r.commit == commit).unwrap();
-    let verdict = kpi::judge(results, &|id| rows[..at].last().and_then(|r| r.get(id)));
+    let host = rows[at].get("host");
+    let verdict = kpi::judge(results, &|kpi| {
+        let mut earlier = rows[..at].iter().rev();
+        if kpi.depends_on_host() { earlier.find(|r| host.is_some() && r.get("host") == host) } else { earlier.next() }
+    });
     history::write(&path, &rows)?;
 
     let report = format!("# KPIs ({commit})\n\n{}\n## Details\n\n{}\n## How it is measured\n\n{}", verdict.markdown, kpi::details(results), kpi::definitions());

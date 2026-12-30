@@ -2,6 +2,7 @@
 
 use crate::{
     converter::{MEASURED, THREADS},
+    history::Row,
     measure::{CONVERTED, Results, WORKLOADS},
     spec,
 };
@@ -74,7 +75,7 @@ fn covers_workloads(id: &str) -> bool {
     ["run.", "goasm.", "wavm.", "native."].iter().any(|p| id.starts_with(p)) && ![".convert.", ".whole."].iter().any(|p| id.contains(p))
 }
 
-pub const KPIS: [Kpi; 37] = [
+pub const KPIS: [Kpi; 38] = [
     Kpi {
         id: "workloads",
         title: "Workloads",
@@ -83,6 +84,15 @@ pub const KPIS: [Kpi; 37] = [
         noise: 0.0,
         how: "Number of workloads that the run-time KPIs cover. When it changes, those are not compared with the previous commit",
         value: |_| Some(WORKLOADS.len() as f64),
+    },
+    Kpi {
+        id: "host",
+        title: "Processor of the host",
+        kind: Kind::Record,
+        limit: Limit::AtLeast(0.0),
+        noise: 0.0,
+        how: "The part number that Linux reports. GitHub's hosts differ in speed, and not every engine by as much, so times are compared with the latest earlier commit measured on the same processor",
+        value: |r| get(r, "host.cpu"),
     },
     Kpi {
         id: "correct",
@@ -436,6 +446,11 @@ impl Kpi {
         }
     }
 
+    /// Whether the value depends on how fast the host is.
+    pub fn depends_on_host(&self) -> bool {
+        self.noise == TIME
+    }
+
     fn worse(&self, value: f64, before: f64) -> bool {
         // The history keeps four digits.
         let value = (value * 1e4).round() / 1e4;
@@ -455,11 +470,10 @@ pub struct Verdict {
     pub failures: Vec<String>,
 }
 
-/// Judges a run against the limits and against the previous commit's values.
-pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict {
+/// Judges a run against the limits and against the earlier commit that `earlier` finds for a KPI.
+pub fn judge<'a>(results: &Results, earlier: &dyn Fn(&Kpi) -> Option<&'a Row>) -> Verdict {
     let mut failures = vec![];
     let mut out = String::from("| Kind | KPI | Limit | Before | Now | Verdict |\n|---|---|---|---|---|---|\n");
-    let same_workloads = before("workloads") == Some(WORKLOADS.len() as f64);
     for kpi in &KPIS {
         let limit = match kpi.limit {
             Limit::Below(l) => format!("below {}", number(l)),
@@ -471,7 +485,9 @@ pub fn judge(results: &Results, before: &dyn Fn(&str) -> Option<f64>) -> Verdict
             Kind::Goal => "goal",
             Kind::Record => "record",
         };
-        let (value, before) = (kpi.value(results), before(kpi.id));
+        let earlier = earlier(kpi);
+        let (value, before) = (kpi.value(results), earlier.and_then(|r| r.get(kpi.id)));
+        let same_workloads = earlier.and_then(|r| r.get("workloads")) == Some(WORKLOADS.len() as f64);
         let comparable = same_workloads || !covers_workloads(kpi.id);
         let worse = comparable && value.zip(before).is_some_and(|(v, b)| kpi.worse(v, b));
         let state = match value {
