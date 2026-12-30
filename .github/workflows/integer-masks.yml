@@ -1,0 +1,41 @@
+name: Check two ways of selecting complete integer lanes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 -Ei 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$RUNNER_ARCH" = X64 ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+          if [ "$RUNNER_ARCH" = X64 ]; then
+            git restore --source=HEAD~3 -- runtime/simd.blood
+            ./harness.sh build-mask before
+          fi
+      - name: Check the two compiled forms on the same host
+        run: |
+          for form in integer logic; do
+            echo "Selecting $form"
+            if [ "$form" = integer ]; then rev=HEAD~2; else rev=HEAD~1; fi
+            git restore --source=$rev -- runtime/simd.blood
+            ./harness.sh spec zeros > cases.log 2>&1 || true
+            grep -E '^(FAILED|strict:|x64:|normal:|restructured:|state_machines:|error:)' cases.log | cut -c1-110 | head -28
+            grep -q '^state_machines: .* passed' cases.log
+            if [ "$RUNNER_ARCH" = X64 ]; then
+              ./harness.sh build-mask after
+              ./harness.sh compare-mask
+              objdump -d target/harness/tests/loop_after_pminmax/app/app | grep -E '(vmaxps|vminps|vcmpltps|vblendvps)' | head -16 || true
+            fi
+          done
+
