@@ -1,0 +1,18 @@
+
+// Passive segments. Only modules that have some get this.
+
+/// `memory.init`. The segment begins at `from` in `all`, and `size` bytes of it are left: none once it is dropped.
+@inline(always)
+priv fn init(mut m: [u8], all: [u8], from: u64, size: i32, d: i32, s: i32, n: i32) { init_all(move m, all, from, size, d, s, n) }
+@inline(always)
+priv fn init_in(mut m: [u8], all: [u8], from: u64, size: i32, d: i32, s: i32, n: i32, pages: i32) {
+  assert d.to_u32().to_u64() + n.to_u32().to_u64() <= pages.to_u32().to_u64() << 16u64
+  init_all(move m, all, from, size, d, s, n)
+}
+@inline(never)
+priv fn init_all(move w: [u8], all: [u8], from: u64, size: i32, d: i32, s: i32, n: i32) {
+  let m: [u8] = own(mut w)
+  let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+  assert at + count <= size.to_u32().to_u64()
+  let _n: u64 = std.slice.copy_from(mut m[to..to + count], all[from + at..from + at + count])
+}

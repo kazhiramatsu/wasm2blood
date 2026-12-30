@@ -106,6 +106,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     }
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
+    part.calls.inits = v.inits
     part.calls.shuffles.append_copy(v.shuffles)
     part.allocations = std.perf.heap_allocs() - before
     part
@@ -157,12 +158,15 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let shuffles = g.shuffles.clone()
     shuffles.sort_unstable()
     shuffles.dedup()
-    let data = data_pieces(m, wasm)
-    let data_files = split_data(data)
+    let data = data_pieces(m, wasm, false)
+    let data_files = split_data(data, 0)
+    let (active, active_files) = (data.len().to_u32(), data_files.len())
+    data.append_copy(data_pieces(m, wasm, true))
+    data_files.append_copy(split_data(data, active))
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
-        vectors: g.vectors || has_vector(m), shuffles
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files
+        vectors: g.vectors || has_vector(m), inits: g.inits, shuffles
+        state_machines: options.state_machines, restructure: options.restructure, data, data_files, active_files
     }
 }
 

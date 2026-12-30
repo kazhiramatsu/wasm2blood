@@ -15,6 +15,8 @@ pub struct Calls {
     sites: Vec<u32>
     /// Whether any function has instructions for vectors.
     vectors: bool = false
+    /// Whether any has `memory.init`.
+    inits: bool = false
     /// The lanes of the shuffles, with repetitions.
     shuffles: Vec<Bits> = []
 }
@@ -56,6 +58,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.busy.append_copy(more.busy)
     c.comparing.append_copy(more.comparing)
     if more.vectors { c.vectors = true }
+    if more.inits { c.inits = true }
     c.shuffles.append_copy(more.shuffles)
     if c.sites.is_empty() { c.sites.append_copy(more.sites) } else { for i in 0..more.sites.len() { c.sites[i] += more.sites[i] } }
 }

@@ -697,7 +697,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 w.set_slot(slot, .I32, grow)
                 w.push_slot(slot, .I32)
             }
-            0xfc => w.prefixed(mut r)?
+            0xfc => w.prefixed(m, mut r)?
             0xfd => w.vector(mut r)?
             _ => fail Unsupported { why: Reason.from_opcode(op) }
         }
@@ -726,19 +726,42 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
     false
 }
 
-priv fn Lower.prefixed(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
+priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
     let op = r.u32()?
     if op <= 7 {
         w.unary(0xd0 + op, if op < 4 { .I32 } else { .I64 }, false)
         return
     }
-    if op != 10 && op != 11 { fail Unsupported { why: .Bulk } }
+    if op == 8 || op == 9 {
+        let segment = r.u32()?
+        let data = m.data[segment]
+        if op == 9 {
+            // The others are gone from the start.
+            if data.passive && data.bytes.len > 0 { w.stmt(Node { kind: DATA_DROP, a: segment }, 0) }
+            return
+        }
+        let _ = r.u32()?
+        let operands = w.popped(3)
+        w.spill_memory(w.stack.len())
+        w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if data.passive { segment } else { DROPPED }, c: data.at }, 0)
+        return
+    }
+    if op > 11 { fail Unsupported { why: .Bulk } }
     for _ in op..12 { let _ = r.u32()? }
     let n = w.pop().id
     let b = w.pop().id
     let a = w.pop().id
     w.spill_memory(w.stack.len())
     w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
+}
+
+/// The last `count` operands as a list, taken from the stack.
+priv fn Lower.popped(mut w: Lower, count: u32) -> ListId {
+    let list = w.ir.list(count)
+    let first = w.stack.len() - count.to_u64()
+    for i in 0..count { w.ir.set_item(list, i, w.stack[first + i.to_u64()].id) }
+    w.stack.truncate(first)
+    list
 }
 
 priv fn Lower.vector(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
@@ -848,8 +871,8 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
         0xfc => {
             let more = r.u32()?
             if more > 7 {
-                if more != 10 && more != 11 { fail Unsupported { why: .Bulk } }
-                for _ in more..12 { let _ = r.u32()? }
+                if more > 11 { fail Unsupported { why: .Bulk } }
+                for _ in 0..(if more == 8 || more == 10 { 2u32 } else { 1 }) { let _ = r.u32()? }
             }
         }
         0xfd => {

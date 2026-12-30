@@ -35,7 +35,8 @@ pub struct Export { name: Span, func: u32 }
 pub struct Entry { index: u32, func: u32 }
 
 @derive(Copy)
-pub struct Data { at: u32, bytes: Span }
+/// `at` is the place in memory, or for passive ones the place in `G.passive`, which has them all.
+pub struct Data { at: u32, bytes: Span, passive: bool = false }
 
 @derive(Copy)
 pub struct FuncName { func: u32, name: Span }
@@ -63,6 +64,8 @@ pub struct Module {
     table: Vec<Entry> = []
     elements: Vec<Ty> = []
     data: Vec<Data> = []
+    /// The size of all passive ones.
+    passive_size: u64 = 0
     data_count: Option<u32> = .None
     exports: Vec<Export> = []
     start: Option<u32> = .None
@@ -409,7 +412,12 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let flags = r.u32()?
         if flags > 2 { fail Fault.Type }
-        if flags == 1 { fail Error { message: "passive data segments are not supported" } }
+        if flags == 1 {
+            let bytes = r.span()?
+            m.data.push(Data { at: m.passive_size.to_u32(), bytes, passive: true })
+            m.passive_size += bytes.len.to_u64()
+            continue
+        }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
         if memory >= m.memories { fail Fault.NoMemory }
         let at = m.constant(mut r, .I32)?.low

@@ -99,6 +99,8 @@ pub struct Validator {
     priv seen: Vec<u32> = []
     /// Whether any body so far has instructions for vectors.
     vectors: bool = false
+    /// Whether any has `memory.init`.
+    inits: bool = false
     /// The lanes of every shuffle so far, with repetitions.
     shuffles: Vec<Bits> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
@@ -492,13 +494,14 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         v.pop_numbers(3)?
         return true
     }
-    v.scanning = false
+    if op > 9 { v.scanning = false }
     match op {
         8 | 9 => {
             let segment = r.u32()?
             let count = m.data_count ?? 0
             if m.data_count is .None || segment >= count { fail Fault.Index }
             if op == 8 {
+                v.inits = true
                 memory_index(m, mut r)?
                 v.pop_numbers(3)?
             }

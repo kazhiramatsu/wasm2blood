@@ -375,6 +375,10 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan(ir, node_id(n.b))
             e.scan(ir, node_id(n.c))
         }
+        MEM_INIT => {
+            e.uses_memory = true
+            e.scan_list(ir, list_id(n.a))
+        }
         CALL => {
             e.calls += 1
             e.scan_list(ir, list_id(n.b))
@@ -1204,6 +1208,28 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.value(ir, node_id(n.c))
             }
             e.put(if e.strict { ", g.pages)" } else { ")" })
+        }
+        MEM_INIT => {
+            e.put(if e.strict { "init_in(mut m, " } else { "init(mut m, " })
+            if n.b == DROPPED {
+                e.put("[], 0u64, 0i32")
+            } else {
+                e.put("g.passive, ")
+                e.number(n.c)
+                e.put("u64, g.d")
+                e.number(n.b)
+            }
+            let operands = list_id(n.a)
+            for i in 0u32..3 {
+                e.put(", ")
+                e.value(ir, ir.item(operands, i))
+            }
+            e.put(if e.strict { ", g.pages)" } else { ")" })
+        }
+        DATA_DROP => {
+            e.put("g.d")
+            e.number(n.a)
+            e.put(" = 0i32")
         }
         MEM_FILL => {
             e.put(if e.strict { "fill_in(mut m, " } else { "fill(mut m, " })

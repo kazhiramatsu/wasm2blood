@@ -45,6 +45,8 @@ pub struct Plan {
     strict: bool
     /// The module has instructions for vectors.
     vectors: bool
+    /// Some function has `memory.init`.
+    inits: bool
     /// The lanes of its shuffles.
     shuffles: Vec<Bits>
     state_machines: bool
@@ -52,6 +54,8 @@ pub struct Plan {
     data: Vec<Piece>
     /// Runs of `data`, one for each file.
     data_files: Vec<Span>
+    /// How many of the files are for the memory. The others are for passive segments.
+    active_files: u64
 }
 
 fn write_header(mut out: std.bytes.Bytes, name: str) {
@@ -68,6 +72,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     write_header(mut out, p.name)
     out.push_str(MEMORY)
     if p.strict { out.push_str(STRICT) }
+    if p.inits { out.push_str(SEGMENTS) }
     if p.vectors { out.push_str(SIMD) }
     if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
@@ -114,6 +119,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
     if wasi { out.push_str(", priv random: u64") }
+    let passive = p.module.passive_size > 0
+    if passive { out.push_str(", priv passive: Vec<u8>") }
+    for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", priv d$i: i32") } }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
@@ -128,6 +136,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32")
     for f in fields { out.push_str(", ${f.name}: ${f.value.to_i32()}i32") }
     if wasi { out.push_str(", random: 0u64") }
+    if passive { out.push_str(", passive: std.Vec.zeroed_u8(${p.module.passive_size}u64)") }
+    for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", d$i: ${p.module.data[i].bytes.len.to_i32()}i32") } }
     for i in 0..p.module.globals.len() {
         let global = p.module.globals[i]
         out.push_str(", g$i: ")
@@ -140,7 +150,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         }
     }
     out.push_str(" }\n")
-    for i in 0..p.data_files.len() { out.push_str("  data_$i(mut mem)\n") }
+    for i in 0..p.data_files.len() { out.push_str(if i < p.active_files { "  data_$i(mut mem)\n" } else { "  data_$i(mut g.passive)\n" }) }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
     if p.module.start is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
     if initializer is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
@@ -407,7 +417,7 @@ priv fn is_generated_name(ident: str) -> bool {
 /// Names that exports must not take: the public API and every runtime function.
 priv fn reserved_names(package: str) -> Set<str> {
     let names: Set<str> = Set.new()
-    for text in [MEMORY, STRICT, SIMD, STRICT_SIMD, HEAP, FAST] {
+    for text in [MEMORY, STRICT, SEGMENTS, SIMD, STRICT_SIMD, HEAP, FAST] {
         let first = true
         for part in text.split_views("fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
@@ -456,9 +466,10 @@ priv fn write_escaped(mut out: std.bytes.Bytes, name: str) {
 pub struct Piece { at: u64, bytes: Span }
 
 /// Splits the segments at long runs of zeros, which fresh memory already contains, and at the size of a literal.
-fn data_pieces(m: Module, wasm: [u8]) -> Vec<Piece> {
+fn data_pieces(m: Module, wasm: [u8], passive: bool) -> Vec<Piece> {
     let pieces: Vec<Piece> = []
     for d in m.data {
+        if d.passive != passive { continue }
         let end = d.bytes.end()
         let from = d.bytes.at.to_u64()
         let start = skip_zeros(wasm, from, end)
@@ -490,11 +501,11 @@ priv fn skip_zeros(bytes: [u8], from: u64, end: u64) -> u64 {
 }
 
 /// Which pieces go into which file.
-fn split_data(pieces: Vec<Piece>) -> Vec<Span> {
+fn split_data(pieces: Vec<Piece>, from: u32) -> Vec<Span> {
     let files: Vec<Span> = []
-    let first: u32 = 0
+    let first = from
     let size: u64 = 0
-    for i in 0..pieces.len().to_u32() {
+    for i in from..pieces.len().to_u32() {
         size += pieces[i].bytes.len.to_u64()
         if size >= DATA_FILE || i + 1 == pieces.len() {
             files.push(Span { at: first, len: i + 1 - first })

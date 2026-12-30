@@ -49,6 +49,11 @@ const SEQ: u32 = 0xe3
 /// `a`, `b`, `c`: the operands. Stores, 0x36 to 0x3e, hold the offset, the address and the value.
 const MEM_COPY: u32 = 0xe5
 const MEM_FILL: u32 = 0xe6
+/// `a`: list of the three operands, `b`: segment, or `DROPPED` if it is not passive, `c`: its place in `G.passive`.
+const MEM_INIT: u32 = 0xe9
+const DROPPED: u32 = 0xffff_ffff
+/// `a`: segment.
+const DATA_DROP: u32 = 0xea
 
 // Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
 // truncation), holds its operands.
