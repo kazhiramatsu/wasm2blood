@@ -130,9 +130,9 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
     write(ir, body, true);
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: the
-/// services that it needs.
-pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, extra: &str, ty: &FuncType, asks: Needs) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `first` and `last`
+/// are more parameters, before and after those of `ty`. `asks`: the services that it needs.
+pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &str, (first, last): (&str, &str), ty: &FuncType, asks: Needs) {
     out.push_str("priv fn ");
     out.push_str(name);
     if let Some(index) = index {
@@ -141,13 +141,14 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
     out.push_str("(mut ");
     out.push_str(memory);
     out.push_str(": [u8], mut g: G");
-    out.push_str(extra);
+    out.push_str(first);
     for (i, param) in ty.params.iter().enumerate() {
         out.push_str(", p");
         number(out, i as u64);
         out.push_str(": ");
         out.push_str(param.name());
     }
+    out.push_str(last);
     out.push(')');
     if let Some(result) = ty.result {
         out.push_str(" -> ");
@@ -155,6 +156,20 @@ pub fn signature(out: &mut String, (name, index): (&str, Option<u32>), memory: &
     }
     out.push_str(asks.clause());
     out.push_str(" {");
+}
+
+/// `f`, which hands `x` a fresh copy of the view of the memory.
+pub fn wrapper(out: &mut String, func: u32, ty: &FuncType, asks: Needs) {
+    out.push_str("@inline(always) ");
+    signature(out, ("f", Some(func)), "m", ("", ""), ty, asks);
+    out.push_str(" x");
+    number(out, func as u64);
+    out.push_str("(mut m[0..LEN], mut g");
+    for i in 0..ty.params.len() {
+        out.push_str(", p");
+        number(out, i as u64);
+    }
+    out.push_str(") }\n");
 }
 
 pub fn number(out: &mut String, mut value: u64) {
@@ -183,17 +198,9 @@ impl<'f> Emit<'_, 'f, '_> {
         // So calls go through `f`, which is inlined and hands `x` a fresh copy. Making that copy at each call
         // instead takes Blood's borrow checker time quadratic in the number of calls.
         let ty = self.module.func_type(func);
-        self.out.push_str("@inline(always) ");
-        signature(self.out, ("f", Some(func)), "m", "", ty, self.asks);
-        put!(self, " x");
-        number(self.out, func as u64);
-        put!(self, "(mut m[0..LEN], mut g");
-        for i in 0..ty.params.len() {
-            put!(self, ", p");
-            number(self.out, i as u64);
-        }
-        put!(self, if self.outlined { ") }\n@inline(never) @overflow(wrap)\n" } else { ") }\n@overflow(wrap)\n" });
-        signature(self.out, ("x", Some(func)), "w", "", ty, self.asks);
+        wrapper(self.out, func, ty, self.asks);
+        put!(self, if self.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" });
+        signature(self.out, ("x", Some(func)), "w", ("", ""), ty, self.asks);
         self.indent = 1;
         if self.uses_memory {
             self.memory = "m";
@@ -471,7 +478,8 @@ impl<'f> Emit<'_, 'f, '_> {
             }
             Node::Call(func, args) if func == self.func => self.call_itself(args),
             Node::Call(func, args) => {
-                put!(self, "f");
+                // `w` is a fresh copy already, which `x` can take as it is. Imports have no `x`.
+                put!(self, if self.uses_memory || func < self.module.imported() { "f" } else { "x" });
                 number(self.out, func as u64);
                 put!(self, "(mut ", self.memory, ", mut g");
                 self.args(args);
