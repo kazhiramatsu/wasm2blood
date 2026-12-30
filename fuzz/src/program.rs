@@ -770,8 +770,27 @@ impl Body<'_> {
             F32 => 0x8b + self.random.below(7) as u8,
             _ => 0x99 + self.random.below(7) as u8,
         };
-        self.value(if op == 0x50 { I64 } else { ty }, depth);
+        if matches!(op, 0x8d..=0x90 | 0x9b..=0x9e) && self.random.below(3) > 0 {
+            self.halves(ty, depth);
+        } else {
+            self.value(if op == 0x50 { I64 } else { ty }, depth);
+        }
         self.out.push(op);
+    }
+
+    /// A multiple of 0.5 from -8 to 7.5, for what rounds: most other numbers here are whole ones, or too large for a fraction.
+    fn halves(&mut self, ty: u8, depth: usize) {
+        self.value(I32, depth);
+        self.out.extend([0x41, 0x1f, 0x71, 0x41, 0x10, 0x6b]); // & 31, - 16
+        if ty == F32 {
+            self.out.extend([0xb2, 0x43]);
+            self.out.extend(0.5f32.to_le_bytes());
+            self.out.push(0x94);
+        } else {
+            self.out.extend([0xb7, 0x44]);
+            self.out.extend(0.5f64.to_le_bytes());
+            self.out.push(0xa2);
+        }
     }
 
     fn convert(&mut self, ty: u8, depth: usize) {
