@@ -65,6 +65,85 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-loop" => {
+            t.build_converter()?
+            let dir = t.scratch("loop_${rest[0]}")?
+            let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+            let lib = Library { module: "simd", options }
+            let body = r#"
+  let name = std.sys.Env.arg(0u64).unwrap_or("")
+  let i = simd.new()
+  simd.prepare(mut i)
+  let best = 99999999999u64
+  for _ in 0u64..3u64 {
+    let start = std.perf.now_ns()
+    // CALL
+    let elapsed = std.perf.now_ns() - start
+    if elapsed < best { best = elapsed }
+  }
+  let p = simd.output(mut i)
+  std.sys.Stdio.write_out("${best} ${fnv(simd.bytes(i, p, 262144i32))}\n")?
+"#
+            let calls = ""
+            for name in SIMD { calls.push("    if name == \"$name\" { simd.$name(mut i) }\n") }
+            let app = t.build_app(dir, lib, "", body.replace("    // CALL", calls), ", std.sys.Env")?
+            let code = output(program("objdump", ["-d", "--no-show-raw-insn", "-Mintel", app]))?
+            write_text("$dir/hot.asm", code)?
+            let print = 0u64
+            for line in code.lines() {
+                if line.contains("mulpd") && print == 0 { print = 22 }
+                if print > 0 { say(line); print -= 1 }
+            }
+        }
+        "build-masks" => {
+            t.build_converter()?
+            let dir = t.scratch("loop_${rest[0]}_masks")?
+            let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+            let lib = Library { module: "simd_ops", options }
+            let body = r#"
+  let i = simd_ops.new()
+  let p = simd_ops.output(mut i)
+  simd_ops.LOOP(mut i, 0i32)
+  let start = std.perf.now_ns()
+  simd_ops.LOOP(mut i, 20000i32)
+  let elapsed = std.perf.now_ns() - start
+  std.sys.Stdio.write_out("${elapsed} ${fnv(simd_ops.bytes(i, p, 8192i32))}\n")?
+"#
+            let app = t.build_app(dir, lib, "", body.replace("LOOP", "masks"), "")?
+            let _ = app
+        }
+        "compare-loop" => {
+            t.build_usage()?
+            let expected = ""
+            let options: Vec<str> = ["before", "or", "word", "byte"]
+            for round in 0u64..20u64 {
+                for index in 0u64..4u64 {
+                    let name = options[(index + round) % 4].clone()
+                    let p = if rest[0] == "masks" { t.bench("tests/loop_${name}_masks/app/app") } else { t.bench("tests/loop_${name}/app/app").with([rest[0].clone()]) }
+                    let u = t.measure(p)?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
+        "count-loop" => {
+            let expected = ""
+            for name in ["before", "or"] {
+                let report = t.programs("$name.callgrind")
+                let task = program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report"])
+                let p = if rest[0] == "masks" { task.with([t.programs("tests/loop_${name}_masks/app/app")]) } else { task.with([t.programs("tests/loop_${name}/app/app"), rest[0].clone()]) }
+                let out = output(p)?
+                let answer = out.trim().split(" ")[1].clone()
+                if expected.is_empty() { expected = answer.clone() }
+                assert expected == answer
+                for row in read_text(report)?.lines() {
+                    if row.starts_with("events: ") || row.starts_with("summary: ") { say("${rest[0]} $name $row") }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
