@@ -669,6 +669,49 @@ priv fn import_host_exchange(mut g: G) -> i32 {
     }
 }
 
+test "grouped atomic updates return the old values and check each address" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_updates")?
+        let wasm = t.assemble("$dir/updates", r#"(module
+            (memory i64 1 2 shared)
+            (func (export "update") (param $p i64) (result i32)
+                (local $a i64) (local $b i32) (local $c i64)
+                (i64.store (local.get $p) (i64.const 65534))
+                (local.set $a (i64.atomic.rmw16.add_u (local.get $p) (i64.const 3)))
+                (local.set $b (i32.atomic.rmw.cmpxchg (local.get $p) (i32.const 1) (i32.const 42)))
+                (local.set $c (i64.atomic.rmw.cmpxchg (local.get $p) (i64.const 1) (i64.const 77)))
+                (i64.store offset=8 (local.get $p) (local.get $a))
+                (i32.store offset=16 (local.get $p) (local.get $b))
+                (i64.store offset=24 (local.get $p) (local.get $c))
+                (drop (memory.atomic.notify (local.get $p) (i32.const 1)))
+                (memory.atomic.wait64 (local.get $p) (i64.const 42) (i64.const 0)))
+            (func (export "rmw32_held") (param i64) (result i32)
+                (i32.store (i64.const 0) (i32.const 7))
+                (i32.atomic.rmw.add offset=1 (local.get 0) (i32.const 1))))"#)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 2
+        for name in ["rmw16w", "cas32", "cas64", "rmw32"] { assert code.contains("${name}_held(mut ram, ") }
+        let body = r#"
+  let i = updates.new()
+  if std.sys.Env.arg(0u64) is .Some(mode) {
+    let _ = updates.rmw32_held_(mut i, if mode == "unaligned" { 8i64 } else { 65535i64 })
+  } else {
+    assert updates.update(mut i, 32) == 2
+    let bytes = updates.read_bytes(i, 32, 32)
+    assert std.bytes.load_u64_le(bytes, 0) == 42 && std.bytes.load_u64_le(bytes, 8) == 65534
+    assert std.bytes.load_u32_le(bytes, 16) == 1 && std.bytes.load_u64_le(bytes, 24) == 42
+    assert updates.rmw32_held_(mut i, 65531) == 0
+  }
+  updates.close_instance(move i)
+"#
+        let lib = Library { module: "updates", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app.clone(), []))?
+        for mode in ["unaligned", "outside"] { assert !finish(program(app.clone(), [mode.clone()]))?.ok }
+    }
+}
+
 test "a long run of stores still shares one lock after too many pairs to expand" {
     provide { Machine } {
         let t = tools()

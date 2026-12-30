@@ -97,7 +97,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.strict {
         p.write_checked(mut out, if wide { STRICT64 } else { STRICT32 }, false)
         p.write_checked(mut out, STRICT, wide)
-        if p.shared { write_accesses(mut out, held_accesses(), wide) }
+        if p.shared { write_accesses(mut out, p.held_accesses(), wide) }
     }
     if p.inits {
         if p.shared { write_copies(mut out, p.locked(SEGMENTS), wide, ["d"]) }
@@ -146,12 +146,14 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
 }
 
-/// Scalar instructions in a group use the same strict checks on the borrowed
-/// slice. Each scalar helper in strict.blood occupies one line.
-priv fn held_accesses() -> str {
+/// Reuse the one-line strict checks on the borrowed slice. Of the atomic helpers
+/// only updates take mutable bytes. Wait and notify operate on the handle.
+priv fn Plan.held_accesses(p: Plan) -> str {
     let text = ""
-    for line in STRICT.lines() {
-        if line.contains("_in(") {
+    let updates = if p.atomics { STRICT_ATOMICS } else { "" }
+    for (helpers, signature) in [(STRICT, "_in("), (updates, "_in(mut m: ")] {
+        for line in helpers.lines() {
+            if !line.contains(signature) { continue }
             assert line.ends_with("}")
             text.push(line.replace("_in(", "_held("))
             text.push("\n")
@@ -861,7 +863,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
             reserve_after(mut names, SHARING, "struct ")
             for name in ["SHARED_LIMIT", "SHARED_GROW_LIMIT", "SHARED_WIDE"] { let _ = names.insert(hash_of(name)) }
         }
-        reserve_after(mut names, held_accesses(), "fn ")
+        reserve_after(mut names, p.held_accesses(), "fn ")
         reserve_after(mut names, ATTACHMENT, "fn ")
         if wasi { reserve_after(mut names, WASI_SHARED, "priv fn ") }
         for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
