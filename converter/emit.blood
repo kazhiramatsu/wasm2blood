@@ -177,7 +177,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.indent = 1
     if e.uses_memory {
         e.line()
-        e.put("let m: [u8] = own(mut w)")
+        e.put("let m = own(mut w)")
     }
     e.declare_variables(locals, t.params)
     let after_lets = e.out.len()
@@ -237,10 +237,6 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
             e.out.push_byte(v.name)
             e.number(v.index)
             if v.name == 's' { e.put(v.ty.name()) }
-            if !several {
-                e.put(": ")
-                e.put(v.ty.name())
-            }
         }
         e.put(if several { ") = (" } else { " = " })
         for i in first..end {
