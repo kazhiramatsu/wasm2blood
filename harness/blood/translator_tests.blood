@@ -81,6 +81,23 @@ test "forward jumps become ifs" {
     }
 }
 
+test "only a jump to the end can resume a block with no fallthrough" {
+    provide { Machine } {
+        let code = tools().code("fallthrough", r#"(module
+            (memory 1)
+            (func $low (param v128) (result i64) (i64x2.extract_lane 0 (local.get 0)))
+            (func (export "f") (param i32) (result i64)
+                (block $out
+                    (block $back
+                        (br_if $back (local.get 0))
+                        (loop $again (br_if $again (local.get 0)) (br $out))
+                        (drop (call $low (v128.load64_zero (i32.const 0)))))
+                    (return (i64.load (i32.const 8))))
+                (i64.const 42)))"#, [])?
+        assert !code.contains("v128_load64_zero") && code.contains("ld64(")
+    }
+}
+
 test "jumps across loops use the flag" {
     provide { Machine } {
         let code = tools().code("across", r#"(module (func (export "f") (param i32)
