@@ -369,6 +369,53 @@ layer Respond(memory: requests.SharedMemory): requests.Callbacks {
     }
 }
 
+test "WASI file descriptors and directory permissions stay local while their I/O buffers are shared" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_files")?
+        let wat = read_text(t.fixture("files.wat"))?.replace("(memory (export \"memory\") 1)", r#"
+  (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $status (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_filestat_get" (func $info (param i32 i32) (result i32)))
+  (memory (export "memory") 1 3 shared)
+  (export "status" (func $status))
+  (export "info" (func $info))
+  (func (export "extend") (result i32) (memory.grow (i32.const 1)))
+"#)
+        let _ = t.assemble("$dir/files", wat)?
+        let source = FILE_HELPERS.replace("files.bytes(i,", "files.read_bytes(i,")
+        let body = r#"
+  provide { files.Wasi.Nothing, std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("data")?
+    let a = files.new([files.Directory { name: "/", path: "data", writable: true }])
+    let memory = files.memory_handle(a)
+    let b = files.new_in(memory, [files.Directory { name: "/", path: "data", writable: false }])
+    let c = files.new_in(memory)
+    memory.release()
+    let fd = open(mut a, 3, "log", 9)
+    assert fd == 4 && write(mut a, fd, "hello") == 0
+    assert files.read_bytes(b, 3000, 5) == b"hello"
+    assert files.close(mut b, fd) == 8 && files.close(mut c, 3) == 8
+    assert open(mut b, 3, "other", 9) != 4
+    let reader = open(mut b, 3, "log", 0)
+    assert reader == 4 && read(mut b, reader) == "hello"
+    assert files.extend(mut c) == 1
+    assert files.seek(mut a, fd, 0, 0, 65536) == 0 && files.status(mut a, fd, 65544) == 0
+    assert files.read_bytes(b, 65544, 1) == [4u8]
+    assert files.info(mut a, fd, 65600) == 0
+    assert files.read_bytes(b, 65632, 1) == [5u8]
+    assert files.readdir(mut b, 3, 65800, 1000, 0, 67000) == 0
+    assert files.read_bytes(c, 65875, 3) == b"log"
+    files.close_instance(move c)
+    files.close_instance(move a)
+    assert files.seek(mut b, reader, 0, 0, 4000) == 0 && read(mut b, reader) == "hello"
+    files.close_instance(move b)
+  }
+"#
+        let lib = Library { module: "files", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
@@ -387,10 +434,5 @@ test "the shared option rejects incompatible memories and allocators explicitly"
         assert !fast.ok && fast.err.contains("--shared keeps the module's own malloc")
         let family = t.translate(memory, ["--shared", "--malloc-fns", "malloc=1,free=2"])?
         assert !family.ok && family.err.contains("--shared keeps the module's own malloc")
-        let wasi = t.assemble("$dir/wasi", r#"(module
-            (import "wasi_snapshot_preview1" "path_open" (func (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
-            (memory (export "memory") 1 2 shared))"#)?
-        let made = t.translate(wasi, ["--shared"])?
-        assert !made.ok && made.err.contains("--shared does not support WASI file access")
     }
 }

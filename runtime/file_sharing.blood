@@ -1,0 +1,48 @@
+
+// File operations use only the shared handle. A memory can only grow, so
+// the page count saved when the call began suffices for all range checks.
+priv fn file_text(m: [u8], g: G, at: i32, len: i32) -> Option<str> {
+  g.shared.state.with_mutex { mut ram => wasi_text(ram.bytes, g.pages, at, len) }
+}
+
+priv fn file_vectors(m: [u8], g: G, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
+  g.shared.state.with_mutex { mut ram => wasi_input_buffers(ram.bytes, g.pages, list, count, out) }
+}
+
+priv fn file_scatter(mut m: [u8], g: G, buffers: [u8], bytes: [u8], out: i32) {
+  g.shared.state.with_mutex { mut ram => wasi_scatter(mut ram.bytes, buffers, bytes, out) }
+}
+
+priv fn file_set(mut m: [u8], g: G, out: i32, value: u64) {
+  g.shared.state.with_mutex { mut ram => wasi_set(mut ram.bytes, out, value) }
+}
+
+priv fn file_set64(mut m: [u8], g: G, out: i32, value: u64) {
+  g.shared.state.with_mutex { mut ram => wasi_set64(mut ram.bytes, out, value) }
+}
+
+priv fn file_store(mut m: [u8], g: G, start: u64, data: [u8]) {
+  g.shared.state.with_mutex { mut ram =>
+    let _ = std.slice.copy_from(mut ram.bytes[start..start + data.len()], data)
+  }
+}
+
+priv fn file_send(m: [u8], g: G, raw: i32, stream: bool, at: u64, from: u64, len: u64) -> i32 needs { std.sys.Fs } {
+  let bytes = g.shared.state.with_mutex { mut ram => ram.bytes[from..from + len].to_vec() }
+  if stream { wasi_write_all(raw, bytes) } else { wasi_write_at(raw, at, bytes) }
+}
+
+priv fn file_stdin(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_read(mut g, raw, list, count, out)
+}
+
+priv fn file_stdout(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_write(mut g, raw, list, count, out)
+}
+
+priv fn file_standard_stat(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_fdstat_get(mut g, raw, out)
+}

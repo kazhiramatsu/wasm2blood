@@ -32,7 +32,7 @@ pub fn SharedMemory.release(move m: SharedMemory) {
 pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
 
 /// Releases this instance's handle. The last one frees the memory.
-pub fn close_instance(move i: Instance) {
+priv fn release_instance(move i: Instance) {
   let Instance { mem: _, g } = move i
   let G { shared, .. } = move g
   shared.release()

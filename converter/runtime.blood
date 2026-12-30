@@ -2769,7 +2769,8 @@ priv fn wasi_follow(m: [u8], g: G, fd: i32, at: i32, len: i32, follows: bool) ->
   if kind == .Closed { return WasiPath { failure: WASI_BADF } }
   if kind != .Directory { return WasiPath { failure: WASI_NOTDIR } }
   if !wasi_has(g.pages, at, len.to_u32().to_u64()) { return WasiPath { failure: WASI_FAULT } }
-  let .Some(name) = wasi_text(m, g.pages, at, len) else { return WasiPath { failure: WASI_ILSEQ } }
+  let text = file_text(m, g, at, len)
+  let .Some(name) = text else { return WasiPath { failure: WASI_ILSEQ } }
   if name.is_empty() { return WasiPath { failure: WASI_NOENT } }
   if name.contains("\0") { return WasiPath { failure: WASI_INVAL } }
   if name.starts_with("/") { return WasiPath { failure: WASI_PERM } }
@@ -2859,7 +2860,8 @@ priv fn files_path_open(
         .Dir => {
           if creates || cuts || writes { return WASI_ISDIR }
           let file = WasiFile { kind: .Directory, path: place.path.clone(), writable: writable, rights: base & WASI_OF_DIRECTORIES, inherited: more }
-          wasi_set(mut m, out, wasi_place(mut g, move file))
+          let opened_fd = wasi_place(mut g, move file)
+          file_set(mut m, g, out, opened_fd)
           return 0i32
         }
         .File => ()
@@ -2880,7 +2882,8 @@ priv fn files_path_open(
       return failure
     }
   }
-  wasi_set(mut m, out, wasi_place(mut g, move file))
+  let opened_fd = wasi_place(mut g, move file)
+  file_set(mut m, g, out, opened_fd)
   0i32
 }
 
@@ -2950,7 +2953,8 @@ priv fn files_path_link(mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, le
 
 priv fn files_path_symlink(mut m: [u8], mut g: G, target: i32, target_len: i32, fd: i32, at: i32, len: i32) -> i32 needs { Wasi, std.sys.Fs } {
   if !wasi_has(g.pages, target, target_len.to_u32().to_u64()) { return WASI_FAULT }
-  let .Some(old) = wasi_text(m, g.pages, target, target_len) else { return WASI_ILSEQ }
+  let text = file_text(m, g, target, target_len)
+  let .Some(old) = text else { return WASI_ILSEQ }
   if old.is_empty() { return WASI_NOENT }
   if old.contains("\0") { return WASI_INVAL }
   // Nobody could follow it from here, but others would.
@@ -2975,23 +2979,24 @@ priv fn files_path_readlink(mut m: [u8], mut g: G, fd: i32, at: i32, len: i32, b
   let target = std.sys.Fs.read_link(place.path) catch { e => return wasi_failure(e) }
   let size = if target.len() < most { target.len() } else { most }
   let bytes: [u8] = target
-  let _n: u64 = std.slice.copy_from(mut m[to..to + size], bytes[0..size])
-  wasi_set(mut m, out, size)
+  file_store(mut m, g, to, bytes[..size])
+  file_set(mut m, g, out, size)
   0i32
 }
 
 /// 64 bytes about a file.
-priv fn wasi_set_stat(mut m: [u8], out: i32, stat: std.sys.Stat) {
-  let at = out.to_u32().to_u64()
-  std.bytes.store_u64_le_slice(mut m, at, stat.dev)
-  std.bytes.store_u64_le_slice(mut m, at + 8, stat.inode)
-  std.bytes.store_u64_le_slice(mut m, at + 16, wasi_type(stat.kind).to_u64())
-  std.bytes.store_u64_le_slice(mut m, at + 24, stat.nlink)
-  std.bytes.store_u64_le_slice(mut m, at + 32, stat.len)
+priv fn wasi_set_stat(mut m: [u8], g: G, out: i32, stat: std.sys.Stat) {
+  let data: [u8; 64] = [0u8; 64]
+  std.bytes.store_u64_le_slice(mut data, 0, stat.dev)
+  std.bytes.store_u64_le_slice(mut data, 8, stat.inode)
+  std.bytes.store_u64_le_slice(mut data, 16, wasi_type(stat.kind).to_u64())
+  std.bytes.store_u64_le_slice(mut data, 24, stat.nlink)
+  std.bytes.store_u64_le_slice(mut data, 32, stat.len)
   // When it was read last is not known.
-  std.bytes.store_u64_le_slice(mut m, at + 40, 0)
-  std.bytes.store_u64_le_slice(mut m, at + 48, stat.modified.ns.to_u64())
-  std.bytes.store_u64_le_slice(mut m, at + 56, stat.changed.ns.to_u64())
+  std.bytes.store_u64_le_slice(mut data, 40, 0)
+  std.bytes.store_u64_le_slice(mut data, 48, stat.modified.ns.to_u64())
+  std.bytes.store_u64_le_slice(mut data, 56, stat.changed.ns.to_u64())
+  file_store(mut m, g, out.to_u32().to_u64(), data)
 }
 
 priv fn files_path_filestat_get(mut m: [u8], mut g: G, fd: i32, lookup: i32, at: i32, len: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
@@ -2999,7 +3004,7 @@ priv fn files_path_filestat_get(mut m: [u8], mut g: G, fd: i32, lookup: i32, at:
   let place = wasi_follow(m, g, fd, at, len, lookup & 1i32 != 0i32)
   if place.failure != 0i32 { return place.failure }
   let .Some(stat) = place.stat else { return WASI_NOENT }
-  wasi_set_stat(mut m, out, stat)
+  wasi_set_stat(mut m, g, out, stat)
   0i32
 }
 
@@ -3008,13 +3013,15 @@ priv fn files_fd_filestat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 n
   let kind = wasi_kind(g, fd)
   if kind == .Closed { return WASI_BADF }
   if kind == .Standard {
-    for i in 0i32..8i32 { wasi_set64(mut m, out + i * 8i32, 0) }
-    wasi_set64(mut m, out + 16i32, if Wasi.is_terminal(g.files[fd.to_u32().to_u64()].raw) { 2u64 } else { 0u64 })
+    let terminal = Wasi.is_terminal(g.files[fd.to_u32().to_u64()].raw)
+    let data: [u8; 64] = [0u8; 64]
+    if terminal { data[16] = 2u8 }
+    file_store(mut m, g, out.to_u32().to_u64(), data)
     return 0i32
   }
   match wasi_stat(g.files[fd.to_u32().to_u64()]) {
     .Is(stat) => {
-      wasi_set_stat(mut m, out, stat)
+      wasi_set_stat(mut m, g, out, stat)
       0i32
     }
     .Fails(number) => number
@@ -3132,8 +3139,7 @@ priv fn files_fd_prestat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 ne
   if wasi_kind(g, fd) != .Directory { return WASI_BADF }
   let .Some(name) = g.files[fd.to_u32().to_u64()].name else { return WASI_BADF }
   if !wasi_has(g.pages, out, 8) { return WASI_FAULT }
-  wasi_set(mut m, out, 0)
-  wasi_set(mut m, out + 4i32, name.len())
+  file_set64(mut m, g, out, name.len() << 32)
   0i32
 }
 
@@ -3143,7 +3149,7 @@ priv fn files_fd_prestat_dir_name(mut m: [u8], mut g: G, fd: i32, at: i32, len: 
   if len.to_u32().to_u64() < name.len() { return WASI_NAMETOOLONG }
   if !wasi_has(g.pages, at, name.len()) { return WASI_FAULT }
   let to = at.to_u32().to_u64()
-  let _n: u64 = std.slice.copy_from(mut m[to..to + name.len()], name)
+  file_store(mut m, g, to, name)
   0i32
 }
 
@@ -3151,12 +3157,14 @@ priv fn files_fd_fdstat_get(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 nee
   let kind = wasi_kind(g, fd)
   if kind == .Closed { return WASI_BADF }
   let n = fd.to_u32().to_u64()
-  if kind == .Standard { return wasi_fd_fdstat_get(mut m, g.pages, g.files[n].raw, out) }
+  if kind == .Standard { return file_standard_stat(mut m, mut g, fd, out) }
   if !wasi_has(g.pages, out, 24) { return WASI_FAULT }
   let ty: u64 = if kind == .Directory { 3 } else if kind == .File { 4 } else { 0 }
-  wasi_set64(mut m, out, ty | g.files[n].flags << 16)
-  wasi_set64(mut m, out + 8i32, g.files[n].rights)
-  wasi_set64(mut m, out + 16i32, g.files[n].inherited)
+  let data: [u8; 24] = [0u8; 24]
+  std.bytes.store_u64_le_slice(mut data, 0, ty | g.files[n].flags << 16)
+  std.bytes.store_u64_le_slice(mut data, 8, g.files[n].rights)
+  std.bytes.store_u64_le_slice(mut data, 16, g.files[n].inherited)
+  file_store(mut m, g, out.to_u32().to_u64(), data)
   0i32
 }
 
@@ -3184,13 +3192,14 @@ priv fn files_fd_fdstat_set_rights(mut m: [u8], mut g: G, fd: i32, rights: i64, 
 priv fn wasi_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
   let n = fd.to_u32().to_u64()
   if g.files[n].rights & WASI_READ == 0 { return WASI_BADF }
-  let .Some(buffers) = wasi_input_buffers(m, g.pages, list, count, out) else { return WASI_FAULT }
+  let saved = file_vectors(m, g, list, count, out)
+  let .Some(buffers) = saved else { return WASI_FAULT }
   let room = wasi_room(buffers)
   let got = std.bytes.Bytes.new()
   let failure: i32 = 0i32
   if room > 0 { failure = if g.files[n].kind == .Stream { wasi_read_some(g.files[n].raw, room, mut got) } else { wasi_read_at(g.files[n].raw, at ?? g.files[n].at, room, mut got) } }
   if failure != 0i32 { return failure }
-  wasi_scatter(mut m, buffers, got, out)
+  file_scatter(mut m, g, buffers, got, out)
   if at is .None { g.files[n].at += got.len() }
   0i32
 }
@@ -3198,8 +3207,8 @@ priv fn wasi_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Opt
 priv fn wasi_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
   let n = fd.to_u32().to_u64()
   if g.files[n].rights & WASI_WRITE == 0 { return WASI_BADF }
-  if !wasi_buffers(m, g.pages, list, count) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
-  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
+  let saved = file_vectors(m, g, list, count, out)
+  let .Some(buffers) = saved else { return WASI_FAULT }
   let (raw, is_stream) = (g.files[n].raw, g.files[n].kind == .Stream)
   let to = at ?? g.files[n].at
   if g.files[n].flags & WASI_APPEND != 0 && !is_stream {
@@ -3209,12 +3218,12 @@ priv fn wasi_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Op
     }
   }
   let sum: u64 = 0
-  for i in 0..many {
-    let (from, len) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4))
+  for i in 0..buffers.len() / 8 {
+    let (from, len) = (wasi_get(buffers, i * 8), wasi_get(buffers, i * 8 + 4))
     if len == 0 { continue }
     // The number has 32 bits.
     if sum + len > 0xffff_ffffu64 { break }
-    let failure = if is_stream { wasi_write_all(raw, m[from..from + len]) } else { wasi_write_at(raw, to + sum, m[from..from + len]) }
+    let failure = file_send(m, g, raw, is_stream, to + sum, from, len)
     if failure != 0i32 {
       if sum == 0 { return failure }
       break
@@ -3222,14 +3231,14 @@ priv fn wasi_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Op
     sum += len
   }
   if at is .None { g.files[n].at = to + sum }
-  wasi_set(mut m, out, sum)
+  file_set(mut m, g, out, sum)
   0i32
 }
 
 priv fn files_fd_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
   match wasi_kind(g, fd) {
     .Closed => WASI_BADF
-    .Standard => wasi_fd_read(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+    .Standard => file_stdin(mut m, mut g, fd, list, count, out)
     .Directory => WASI_ISDIR
     _ => wasi_read(mut m, mut g, fd, list, count, .None, out)
   }
@@ -3247,7 +3256,7 @@ priv fn files_fd_pread(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at
 priv fn files_fd_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi, std.sys.Fs } {
   match wasi_kind(g, fd) {
     .Closed => WASI_BADF
-    .Standard => wasi_fd_write(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+    .Standard => file_stdout(mut m, mut g, fd, list, count, out)
     .Directory => WASI_ISDIR
     _ => wasi_write(mut m, mut g, fd, list, count, .None, out)
   }
@@ -3281,7 +3290,7 @@ priv fn files_fd_seek(mut m: [u8], mut g: G, fd: i32, offset: i64, whence: i32, 
   let to = base.checked_add(offset) catch { _ => return WASI_INVAL }
   if to < 0i64 { return WASI_INVAL }
   g.files[n].at = to.to_u64()
-  wasi_set64(mut m, out, to.to_u64())
+  file_set64(mut m, g, out, to.to_u64())
   0i32
 }
 
@@ -3315,11 +3324,11 @@ priv fn files_fd_readdir(mut m: [u8], mut g: G, fd: i32, buffer: i32, room: i32,
     entry[20] = wasi_type(g.files[n].entries[next].kind)
     entry.push_bytes(name)
     let size = if entry.len() < most - done { entry.len() } else { most - done }
-    let _n: u64 = std.slice.copy_from(mut m[to + done..to + done + size], entry[0..size])
+    file_store(mut m, g, to + done, entry[..size])
     done += size
     next += 1
   }
-  wasi_set(mut m, out, done)
+  file_set(mut m, g, out, done)
   0i32
 }
 
@@ -3394,7 +3403,7 @@ pub fn SharedMemory.release(move m: SharedMemory) {
 pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
 
 /// Releases this instance's handle. The last one frees the memory.
-pub fn close_instance(move i: Instance) {
+priv fn release_instance(move i: Instance) {
   let Instance { mem: _, g } = move i
   let G { shared, .. } = move g
   shared.release()
@@ -3615,5 +3624,92 @@ priv fn shared_wasi_poll_oneoff(mut g: G, list: i32, events: i32, count: i32, ou
     wasi_set(mut ram.bytes, out, ready)
   }
   0i32
+}
+"##
+
+const FILE_MEMORY: str = r##"
+// File operations on the instance's own memory may use it directly.
+priv fn file_text(m: [u8], g: G, at: i32, len: i32) -> Option<str> { wasi_text(m, g.pages, at, len) }
+
+priv fn file_vectors(m: [u8], g: G, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
+  wasi_input_buffers(m, g.pages, list, count, out)
+}
+
+priv fn file_scatter(mut m: [u8], g: G, buffers: [u8], bytes: [u8], out: i32) {
+  wasi_scatter(mut m, buffers, bytes, out)
+}
+
+priv fn file_set(mut m: [u8], g: G, out: i32, value: u64) { wasi_set(mut m, out, value) }
+
+priv fn file_set64(mut m: [u8], g: G, out: i32, value: u64) { wasi_set64(mut m, out, value) }
+
+priv fn file_store(mut m: [u8], g: G, start: u64, data: [u8]) {
+  let _ = std.slice.copy_from(mut m[start..start + data.len()], data)
+}
+
+priv fn file_send(m: [u8], g: G, raw: i32, stream: bool, at: u64, from: u64, len: u64) -> i32 needs { std.sys.Fs } {
+  if stream { wasi_write_all(raw, m[from..from + len]) } else { wasi_write_at(raw, at, m[from..from + len]) }
+}
+
+priv fn file_stdin(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_read(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+}
+
+priv fn file_stdout(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_write(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+}
+
+priv fn file_standard_stat(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_fdstat_get(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, out)
+}
+"##
+
+const FILE_SHARING: str = r##"
+// File operations use only the shared handle. A memory can only grow, so
+// the page count saved when the call began suffices for all range checks.
+priv fn file_text(m: [u8], g: G, at: i32, len: i32) -> Option<str> {
+  g.shared.state.with_mutex { mut ram => wasi_text(ram.bytes, g.pages, at, len) }
+}
+
+priv fn file_vectors(m: [u8], g: G, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
+  g.shared.state.with_mutex { mut ram => wasi_input_buffers(ram.bytes, g.pages, list, count, out) }
+}
+
+priv fn file_scatter(mut m: [u8], g: G, buffers: [u8], bytes: [u8], out: i32) {
+  g.shared.state.with_mutex { mut ram => wasi_scatter(mut ram.bytes, buffers, bytes, out) }
+}
+
+priv fn file_set(mut m: [u8], g: G, out: i32, value: u64) {
+  g.shared.state.with_mutex { mut ram => wasi_set(mut ram.bytes, out, value) }
+}
+
+priv fn file_set64(mut m: [u8], g: G, out: i32, value: u64) {
+  g.shared.state.with_mutex { mut ram => wasi_set64(mut ram.bytes, out, value) }
+}
+
+priv fn file_store(mut m: [u8], g: G, start: u64, data: [u8]) {
+  g.shared.state.with_mutex { mut ram =>
+    let _ = std.slice.copy_from(mut ram.bytes[start..start + data.len()], data)
+  }
+}
+
+priv fn file_send(m: [u8], g: G, raw: i32, stream: bool, at: u64, from: u64, len: u64) -> i32 needs { std.sys.Fs } {
+  let bytes = g.shared.state.with_mutex { mut ram => ram.bytes[from..from + len].to_vec() }
+  if stream { wasi_write_all(raw, bytes) } else { wasi_write_at(raw, at, bytes) }
+}
+
+priv fn file_stdin(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_read(mut g, raw, list, count, out)
+}
+
+priv fn file_stdout(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_write(mut g, raw, list, count, out)
+}
+
+priv fn file_standard_stat(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
+  let raw = g.files[fd.to_u32().to_u64()].raw
+  shared_wasi_fd_fdstat_get(mut g, raw, out)
 }
 "##

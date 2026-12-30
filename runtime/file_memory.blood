@@ -1,0 +1,35 @@
+
+// File operations on the instance's own memory may use it directly.
+priv fn file_text(m: [u8], g: G, at: i32, len: i32) -> Option<str> { wasi_text(m, g.pages, at, len) }
+
+priv fn file_vectors(m: [u8], g: G, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
+  wasi_input_buffers(m, g.pages, list, count, out)
+}
+
+priv fn file_scatter(mut m: [u8], g: G, buffers: [u8], bytes: [u8], out: i32) {
+  wasi_scatter(mut m, buffers, bytes, out)
+}
+
+priv fn file_set(mut m: [u8], g: G, out: i32, value: u64) { wasi_set(mut m, out, value) }
+
+priv fn file_set64(mut m: [u8], g: G, out: i32, value: u64) { wasi_set64(mut m, out, value) }
+
+priv fn file_store(mut m: [u8], g: G, start: u64, data: [u8]) {
+  let _ = std.slice.copy_from(mut m[start..start + data.len()], data)
+}
+
+priv fn file_send(m: [u8], g: G, raw: i32, stream: bool, at: u64, from: u64, len: u64) -> i32 needs { std.sys.Fs } {
+  if stream { wasi_write_all(raw, m[from..from + len]) } else { wasi_write_at(raw, at, m[from..from + len]) }
+}
+
+priv fn file_stdin(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_read(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+}
+
+priv fn file_stdout(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_write(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, list, count, out)
+}
+
+priv fn file_standard_stat(mut m: [u8], mut g: G, fd: i32, out: i32) -> i32 needs { Wasi } {
+  wasi_fd_fdstat_get(mut m, g.pages, g.files[fd.to_u32().to_u64()].raw, out)
+}

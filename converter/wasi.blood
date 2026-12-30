@@ -135,7 +135,10 @@ fn Module.check_wasi(m: Module, wasm: [u8]) fails { Error } {
 fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
     out.push_str(WASI)
-    if p.module.has_files { out.push_str(WASI_FILES) }
+    if p.module.has_files {
+        out.push_str(WASI_FILES)
+        out.push_str(if p.shared { FILE_SHARING } else { FILE_MEMORY })
+    }
     if p.shared { out.push_str(WASI_SHARED) }
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
@@ -149,6 +152,14 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
                 .Known { name, of_files } => {
                     // Pure calls never go to the host. Other calls take the lock
                     // only to read arguments or install results, never for I/O.
+                    if p.shared && of_files {
+                        // Retain a lower bound on the size through a blocking file operation.
+                        // The file helpers lock the memory around each access.
+                        out.push_str("\n  g.pages = shared_pages(g.shared)\n  let m: Vec<u8> = []\n  files_$name(mut m, mut g")
+                        write_arguments(mut out, t)
+                        out.push_str(")\n}\n")
+                        continue
+                    }
                     if p.shared {
                         if is_pure(name) {
                             out.push_str(" g.shared.state.with_mutex { mut ram => wasi_$name(mut ram.bytes, ram.pages")
