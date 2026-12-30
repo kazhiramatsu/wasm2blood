@@ -1,0 +1,38 @@
+name: One mistake
+
+on:
+  push:
+    branches: ['try/negate*']
+
+permissions:
+  contents: read
+
+jobs:
+  one:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh runtimes wasmtime
+      - run: |
+          ./harness.sh fuzz --seed 1 --count 288 --mode normal | tail -1
+          ./harness.sh fuzz --again --mode restructured | tail -1
+      - name: In the order of the whole run
+        run: |
+          for name in structure-arm structure-negate table-grow; do
+            git apply tests/mutants/$name.patch
+            echo "== $name"
+            git diff --stat | cat
+            ./harness.sh spec combined extremes single zeros loops constants relaxed tails exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions > spec.log 2>&1 || echo "exit $?"
+            grep 'passed, \|^error' spec.log; tail -3 spec.log
+            sha256sum target/converter/wasm2blood
+            ./harness.sh fuzz --again --mode restructured > fuzz.log 2>&1 || echo "exit $?"
+            grep 'passed, \|^error' fuzz.log; tail -3 fuzz.log
+            sha256sum target/converter/wasm2blood
+            git apply -R tests/mutants/$name.patch
+          done
