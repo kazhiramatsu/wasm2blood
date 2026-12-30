@@ -128,14 +128,14 @@ app.release(mut i, list)
 - Collection pauses the instance and visits the objects still in use. Objects stay in place. After each collection, the allocator can take as much space again as the live objects occupy, plus 4 MiB. It charges the runs of free lines it actually takes, so small gaps between live objects do not force repeated collections.
 - Programs built for browsers also need functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself. See [Known limits](#known-limits) for large programs.
 
-On a Neoverse N2, the four programs below gave the same answers in wasm2blood and Wasmtime. Each pair lists **wasm2blood / Wasmtime**, using the lowest value for each measure in [nine runs](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52779978037).
+On a Neoverse N2, the four programs below gave the same answers in wasm2blood and Wasmtime. Each pair lists **wasm2blood / Wasmtime**, using the lowest value for each measure in [nine runs](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52797930729). The four share one executable, separate from the programs used to compare with wasm2go.
 
 | Program | Time (ms) | Million instructions | Peak memory (MB) |
 |---|---:|---:|---:|
-| `trees` builds and discards binary trees | 17.0 / 27.7 | 212.7 / 338.4 | 10.9 / 33.6 |
-| `formulas` simplifies and evaluates expressions | 14.4 / 68.4 | 143.2 / 778.3 | 8.9 / 17.2 |
-| `words` counts occurrences of each word | 18.8 / 46.3 | 110.6 / 377.3 | 15.0 / 25.4 |
-| `box2d` simulates a stack of falling boxes | 4.6 / 7.3 | 41.9 / 73.2 | 8.6 / 25.1 |
+| `trees` builds and discards binary trees | 16.9 / 27.4 | 212.7 / 338.4 | 8.7 / 33.8 |
+| `formulas` simplifies and evaluates expressions | 14.2 / 68.5 | 143.2 / 778.3 | 6.7 / 17.4 |
+| `words` counts occurrences of each word | 18.0 / 44.8 | 111.0 / 377.3 | 12.9 / 25.5 |
+| `box2d` simulates a stack of falling boxes | 4.5 / 7.2 | 40.8 / 73.2 | 6.5 / 25.1 |
 
 The first three also agree with their [C versions](tests/fixtures/src/objects.c). Box2D comes from JetStream, compiled from Java with J2CL. The [harness](harness/blood/box2d.blood) supplies the clock and sine function inside the module and compares the positions and velocities of the bodies.
 
