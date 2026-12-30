@@ -2,7 +2,8 @@ namespace wasm2blood
 
 // IR -> Blood source text.
 //
-// Generated names: `f{n}` functions, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
+// Generated names: `x{n}` functions, `f{n}` the same for callers that cannot hand on the memory by value, `y{n}_{k}` loops of
+// function `n` that are functions of their own, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
 // `m` is linear memory and `g` holds the globals and allocator state; both are passed to every function, which measured
 // faster than reaching them through one struct.
 
@@ -77,11 +78,17 @@ pub struct Emit {
     /// Labels inside the statement that `fits` looks at.
     priv inner: Vec<u32> = []
     priv locals: Vec<bool> = []
+    /// The types of the parameters and other locals.
+    priv types: Vec<Ty> = []
     /// For each slot, a bit for each type it is used with.
     priv slots: Vec<u8> = []
     priv variables: Vec<Variable> = []
     /// Values of a `br_table` that share the next jump.
     priv cases: Vec<u32> = []
+    /// The loops that become functions, how many have so far, and their text.
+    loops: Loops = Loops {}
+    priv part_count: u32 = 0
+    priv parts: std.bytes.Bytes = std.bytes.Bytes.new()
     priv indent: u32 = 0
     priv cost: u32 = 0
     priv max_cost: u32 = 0
@@ -171,9 +178,17 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.state_count = 0
     e.ended = false
     e.locals.clear()
-    for _ in 0..locals.len() { e.locals.push(false) }
+    e.types.clear()
+    for ty in locals {
+        e.locals.push(false)
+        e.types.push(ty)
+    }
     e.slots.clear()
     e.scan_all(ir, body)
+    e.part_count = 0
+    e.parts.clear()
+    e.loops.found.clear()
+    if !flat { e.loops.find(ir, body, m.bodies[func - m.imported()].len, locals.len().to_u32(), e.slots.len().to_u32()) }
 
     // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`, it
     // would be the address of a copy on the stack.
@@ -216,6 +231,145 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     }
     if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
     e.put("\n}\n")
+    e.out.push_bytes(e.parts.view_of())
+}
+
+// ---- loops that are functions of their own ----
+
+/// Writes a loop as a function `y`, and the call.
+priv fn Emit.part(mut e: Emit, ir: Arena, shared: Shared, body: ListId) {
+    let reads = shared.reads
+    let writes = shared.writes
+    let indent = e.indent
+    let cost = e.cost
+    let uses_flag = e.uses_flag
+    e.indent = 1
+    e.cost = 0
+    e.uses_flag = false
+    std.mem.swap(mut e.out, mut e.parts)
+    // The compiler would put it back where it was: there is only one call.
+    e.put("@inline(never) @overflow(wrap)\npriv fn ")
+    let name = e.part_count
+    e.part_count += 1
+    e.part_name(name)
+    e.put("(move w: [u8], mut g: G")
+    for i in 0..reads.len {
+        e.put(", p")
+        e.number(i)
+        e.put(": ")
+        e.put(e.variable_type(e.loops.variables[reads.at + i]).name())
+    }
+    e.put(")")
+    let head = e.out.len()
+    e.put(e.asks.clause())
+    e.put(" {")
+    if e.uses_memory {
+        e.line()
+        e.put("let m = own(mut w)")
+    }
+    for i in 0..reads.len {
+        e.line()
+        e.put("let ")
+        e.variable(e.loops.variables[reads.at + i])
+        e.put(" = p")
+        e.number(i)
+    }
+    for i in 0..shared.own.len {
+        let v = e.loops.variables[shared.own.at + i]
+        e.line()
+        e.put("let ")
+        e.variable(v)
+        e.put(" = ")
+        e.put(e.variable_type(v).zero())
+    }
+    let after_lets = e.out.len()
+    e.line()
+    e.repeat(ir, body)
+    // Where a jump out of the loop leads is known by `br`.
+    let index = e.regions.len() - 1
+    let jumps = e.regions[index].outermost < index.to_u32()
+    let first: u32 = if jumps { 1 } else { 0 }
+    let results = writes.len + first
+    if results > 0 {
+        e.line()
+        if results > 1 { e.put("(") }
+        for i in 0..results {
+            if i > 0 { e.put(", ") }
+            e.result(shared, first, i)
+        }
+        if results > 1 { e.put(")") }
+    }
+    e.put("\n}\n")
+    if e.uses_flag { insert(mut e.out, after_lets, "\n let br: i32 = 0i32") }
+    if results > 0 {
+        let types = if results > 1 { " -> (" } else { " -> " }
+        if jumps { types.push("i32") }
+        for i in 0..writes.len {
+            if i + first > 0 { types.push(", ") }
+            types.push(e.variable_type(e.loops.variables[writes.at + i]).name())
+        }
+        if results > 1 { types.push(")") }
+        insert(mut e.out, head, types)
+    }
+    std.mem.swap(mut e.out, mut e.parts)
+    e.indent = indent
+    e.cost = cost
+    e.uses_flag = uses_flag || jumps
+
+    if results == 1 {
+        e.result(shared, first, 0)
+        e.put(" = ")
+    } else if results > 1 {
+        e.put("let h")
+        e.number(name)
+        e.put(" = ")
+    }
+    e.part_name(name)
+    e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+    for i in 0..reads.len {
+        e.put(", ")
+        e.variable(e.loops.variables[reads.at + i])
+    }
+    e.put(")")
+    if results < 2 { return }
+    for i in 0..results {
+        e.line()
+        e.result(shared, first, i)
+        e.put(" = h")
+        e.number(name)
+        e.put(".")
+        e.number(i)
+    }
+}
+
+priv fn Emit.part_name(mut e: Emit, name: u32) {
+    e.put("y")
+    e.number(e.func)
+    e.put("_")
+    e.number(name)
+}
+
+/// The `i`th of a loop's results: `br` if `first` is 1, and then the variables that are needed of it.
+priv fn Emit.result(mut e: Emit, shared: Shared, first: u32, i: u32) {
+    if i < first { e.put("br") } else { e.variable(e.loops.variables[shared.writes.at + i - first]) }
+}
+
+/// The variable with a number of [[Loops]].
+priv fn Emit.variable(mut e: Emit, v: u32) {
+    let locals = e.types.len().to_u32()
+    if v < locals {
+        e.put("v")
+        e.number(v)
+        return
+    }
+    e.put("s")
+    e.number((v - locals) / 4)
+    e.put(TYPES[(v - locals) % 4].name())
+}
+
+priv fn Emit.variable_type(e: Emit, v: u32) -> Ty {
+    let locals = e.types.len().to_u32()
+    if v < locals { e.types[v] } else { TYPES[(v - locals) % 4] }
 }
 
 priv fn insert(mut out: std.bytes.Bytes, at: u64, text: str) {
@@ -864,15 +1018,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
 
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
-    e.put("while true {")
-    e.open(WHILE_COST)
-    e.stmts(ir, body)
-    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID)
-    if !leaves {
-        e.line()
-        e.put("break")
-    }
-    e.close(WHILE_COST)
+    if is_loop && e.loops.get(label) is .Some(shared) { e.part(ir, shared, body) } else { e.repeat(ir, body) }
     let index = e.regions.len() - 1
     let outermost = e.regions[index].outermost
     e.regions.truncate(index)
@@ -892,6 +1038,18 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
         e.line()
         e.put("if br != 0 { break }")
     }
+}
+
+priv fn Emit.repeat(mut e: Emit, ir: Arena, body: ListId) {
+    e.put("while true {")
+    e.open(WHILE_COST)
+    e.stmts(ir, body)
+    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID)
+    if !leaves {
+        e.line()
+        e.put("break")
+    }
+    e.close(WHILE_COST)
 }
 
 priv fn Emit.jump(mut e: Emit, label: u32) {

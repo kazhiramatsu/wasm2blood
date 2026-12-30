@@ -12,6 +12,7 @@ fn options() -> Options {
         allow_unsupported: false,
         state_machines: false,
         restructure: false,
+        split_loops: false,
         strict: false,
     }
 }

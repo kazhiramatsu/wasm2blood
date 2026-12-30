@@ -45,6 +45,8 @@ pub struct Options {
     pub state_machines: bool,
     /// Rebuild the nesting of every function, not only of those that nest too deeply for Blood. For testing.
     pub restructure: bool,
+    /// Make a function of every loop, not only of the large ones in large functions. For testing.
+    pub split_loops: bool,
     /// Trap on every access beyond the current size of the memory, as WebAssembly demands. Slower.
     pub strict: bool,
 }

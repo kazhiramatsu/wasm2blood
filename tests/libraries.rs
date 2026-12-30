@@ -183,6 +183,12 @@ fn zstd_restructured() {
     zstd("zstd_restructured", &["--restructure"]);
 }
 
+/// Every loop is a function of its own, which real code only needs for large loops in large functions.
+#[test]
+fn zstd_with_split_loops() {
+    zstd("zstd_loops", &["--split-loops"]);
+}
+
 /// Every statement that can be cut into states is, which real code only needs when it nests very deeply.
 #[test]
 fn zstd_as_state_machines() {

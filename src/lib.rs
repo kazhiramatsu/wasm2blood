@@ -1,5 +1,6 @@
 //! Translates a WebAssembly module into a Blood source package.
 
+mod apart;
 mod callbacks;
 pub mod calls;
 mod emit;

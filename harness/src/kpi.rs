@@ -386,7 +386,7 @@ pub const KPIS: [Kpi; 38] = [
         kind: Kind::Must,
         limit: Limit::AtMost(0.0),
         noise: 0.0,
-        how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)",
+        how: "Assertions of the official WebAssembly 2.0 tests (without SIMD) with an unexpected result, in total for `--strict`, no options, `--restructure`, `--split-loops` and `--state-machines`. Does not count where the default differs from the specification on purpose (out-of-bounds accesses and signaling NaN)",
         value: |r| spec::MODES.iter().map(|m| get(r, &format!("spec.{}.failed", m.name))).sum(),
     },
     Kpi {

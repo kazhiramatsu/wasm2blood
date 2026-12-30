@@ -5,6 +5,7 @@
 //! which measured faster than reaching them through one struct.
 
 use crate::{
+    apart::{self, Loops},
     calls::MAX_DIRECT,
     ir::{Arena, Id, Label, List, MIN_BYTE_CASES, Node, Ty, join},
     lower::Function,
@@ -50,6 +51,8 @@ pub struct Buffers {
     variables: Vec<(Variable, Ty)>,
     /// Values of a `br_table` that share the next jump.
     cases: Vec<i32>,
+    /// The text of the loops that have become functions.
+    parts: String,
 }
 
 struct Emit<'e, 'f, 'm> {
@@ -57,6 +60,8 @@ struct Emit<'e, 'f, 'm> {
     plan: &'e Plan<'m>,
     module: &'e Module<'m>,
     func: u32,
+    /// The types of its parameters and other locals.
+    locals: &'e [Ty],
     /// Do not let Blood inline the function.
     outlined: bool,
     /// The services that the function needs.
@@ -82,6 +87,9 @@ struct Emit<'e, 'f, 'm> {
     piece: u32,
     states: u32,
     ended: bool,
+    /// The loops that become functions, and how many have so far.
+    loops: Loops,
+    parts: u32,
 }
 
 macro_rules! put {
@@ -103,6 +111,7 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             plan,
             module: plan.module,
             func,
+            locals: function.locals,
             outlined: plan.outlined[func as usize],
             asks: plan.asks.func(func),
             out,
@@ -119,6 +128,8 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             piece,
             states: 0,
             ended: false,
+            loops: Loops::new(),
+            parts: 0,
         };
         e.function(func, function, body, flat);
         e.max_cost <= MAX_COST
@@ -202,6 +213,11 @@ impl<'f> Emit<'_, 'f, '_> {
         self.buffers.locals.resize(function.locals.len(), false);
         self.buffers.slots.clear();
         self.scan_list(body);
+        self.buffers.parts.clear();
+        if !flat {
+            let size = self.module.bodies[(func - self.module.imported()) as usize].len();
+            self.loops = apart::find(self.ir, body, size, function.locals.len(), self.buffers.slots.len(), self.plan.options.split_loops);
+        }
 
         // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`,
         // it would be the address of a copy on the stack.
@@ -275,6 +291,130 @@ impl<'f> Emit<'_, 'f, '_> {
             self.out.insert_str(after_lets, "\n let br: i32 = 0i32");
         }
         put!(self, "\n}\n");
+        self.out.push_str(&self.buffers.parts);
+        self.buffers.parts.clear();
+    }
+
+    fn variable(&mut self, v: u32) -> Ty {
+        let locals = self.locals;
+        if let Some(&ty) = locals.get(v as usize) {
+            put!(self, "v");
+            number(self.out, v.into());
+            return ty;
+        }
+        let slot = v as usize - locals.len();
+        let ty = Ty::ALL[slot % 4];
+        self.slot((slot / 4) as u16, ty);
+        ty
+    }
+
+    /// Writes a loop as a function `y` of its own, and the call.
+    fn part(&mut self, label: Label, body: List<'f>) {
+        let shares = self.loops.remove(&label).unwrap();
+        let mut text = std::mem::take(&mut self.buffers.parts);
+        std::mem::swap(self.out, &mut text);
+        let outside = (self.indent, self.cost, self.uses_flag);
+        (self.indent, self.cost, self.uses_flag) = (1, 0, false);
+        // The compiler would put it back where it was: there is only one call.
+        put!(self, "@inline(never) @overflow(wrap)\npriv fn ");
+        let name = self.parts;
+        self.parts += 1;
+        self.part_name(name);
+        put!(self, "(move w: [u8], mut g: G");
+        for (i, &v) in shares.reads.iter().enumerate() {
+            put!(self, ", p");
+            number(self.out, i as u64);
+            put!(self, ": ", self.variable_type(v).name());
+        }
+        put!(self, ")");
+        let head = self.out.len();
+        put!(self, self.asks.clause(), " {");
+        if self.uses_memory {
+            self.line();
+            put!(self, "let m = own(mut w)");
+        }
+        for (i, &v) in shares.reads.iter().enumerate() {
+            self.line();
+            put!(self, "let ");
+            self.variable(v);
+            put!(self, " = p");
+            number(self.out, i as u64);
+        }
+        for &v in &shares.own {
+            self.line();
+            put!(self, "let ");
+            let ty = self.variable(v);
+            put!(self, " = ", ty.zero());
+        }
+        let after_lets = self.out.len();
+        self.line();
+        self.repeat(body);
+        // Where a jump out of the loop leads is known by `br`.
+        let index = self.buffers.regions.len() - 1;
+        let jumps = self.buffers.regions[index].outermost < index;
+        let results = shares.writes.len() + usize::from(jumps);
+        if results > 0 {
+            self.line();
+            put!(self, if results > 1 { "(" } else { "" }, if jumps { "br" } else { "" });
+            for (i, &v) in shares.writes.iter().enumerate() {
+                put!(self, if i > 0 || jumps { ", " } else { "" });
+                self.variable(v);
+            }
+            put!(self, if results > 1 { ")" } else { "" });
+        }
+        put!(self, "\n}\n");
+        if self.uses_flag {
+            self.out.insert_str(after_lets, "\n let br: i32 = 0i32");
+        }
+        if results > 0 {
+            let types = shares.writes.iter().map(|&v| self.variable_type(v).name());
+            let types: Vec<&str> = jumps.then_some("i32").into_iter().chain(types).collect();
+            let types = types.join(", ");
+            self.out.insert_str(head, &if results > 1 { format!(" -> ({types})") } else { format!(" -> {types}") });
+        }
+        std::mem::swap(self.out, &mut text);
+        self.buffers.parts = text;
+        (self.indent, self.cost, self.uses_flag) = (outside.0, outside.1, outside.2 | jumps);
+
+        let result = |e: &mut Self, i: usize| if i == 0 && jumps { put!(e, "br") } else { _ = e.variable(shares.writes[i - usize::from(jumps)]) };
+        match results {
+            0 => {}
+            1 => {
+                result(self, 0);
+                put!(self, " = ");
+            }
+            _ => {
+                put!(self, "let h");
+                number(self.out, name.into());
+                put!(self, " = ");
+            }
+        }
+        self.part_name(name);
+        put!(self, "(move pass(mut ", self.memory, "), mut g");
+        for &v in &shares.reads {
+            put!(self, ", ");
+            self.variable(v);
+        }
+        put!(self, ")");
+        for i in 0..if results > 1 { results } else { 0 } {
+            self.line();
+            result(self, i);
+            put!(self, " = h");
+            number(self.out, name.into());
+            put!(self, ".");
+            number(self.out, i as u64);
+        }
+    }
+
+    fn part_name(&mut self, name: u32) {
+        put!(self, "y");
+        number(self.out, self.func.into());
+        put!(self, "_");
+        number(self.out, name.into());
+    }
+
+    fn variable_type(&self, v: u32) -> Ty {
+        self.locals.get(v as usize).copied().unwrap_or_else(|| Ty::ALL[(v as usize - self.locals.len()) % 4])
     }
 
     // ---- which variables exist ----
@@ -711,14 +851,11 @@ impl<'f> Emit<'_, 'f, '_> {
 
     fn region(&mut self, label: Label, is_loop: bool, body: List<'f>) {
         self.buffers.regions.push(Region { label, is_loop, hit: false, outermost: usize::MAX });
-        put!(self, "while true {");
-        self.nested(WHILE_COST, |e| {
-            e.stmts(body);
-            if !matches!(e.ir.last(body), Some(Node::Br(_) | Node::Return(_) | Node::ReturnVoid)) {
-                e.line();
-                put!(e, "break");
-            }
-        });
+        if self.loops.contains_key(&label) {
+            self.part(label, body)
+        } else {
+            self.repeat(body)
+        }
         let outermost = self.buffers.regions.pop().unwrap().outermost;
         let Some(index) = self.buffers.regions.len().checked_sub(1) else { return };
         // A jump that crossed the region just closed has set `br` and left it with `break`.
@@ -735,6 +872,17 @@ impl<'f> Emit<'_, 'f, '_> {
             self.line();
             put!(self, "if br != 0 { break }");
         }
+    }
+
+    fn repeat(&mut self, body: List<'f>) {
+        put!(self, "while true {");
+        self.nested(WHILE_COST, |e| {
+            e.stmts(body);
+            if !matches!(e.ir.last(body), Some(Node::Br(_) | Node::Return(_) | Node::ReturnVoid)) {
+                e.line();
+                put!(e, "break");
+            }
+        });
     }
 
     fn jump(&mut self, label: Label) {

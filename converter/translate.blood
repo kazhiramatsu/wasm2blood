@@ -19,6 +19,8 @@ pub struct Options {
     strict: bool
     state_machines: bool
     restructure: bool
+    /// Every loop becomes a function of its own. For testing.
+    split_loops: bool
     threads: u64
 }
 
@@ -144,7 +146,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data_files = split_data(data)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, through_f, asks, strict: options.strict
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files
+        state_machines: options.state_machines, restructure: options.restructure, split_loops: options.split_loops, data, data_files
     }
 }
 
@@ -208,7 +210,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let lower = Lower {}
-    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines }
+    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, loops: Loops { every: p.split_loops } }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]
         emit.out.clear()

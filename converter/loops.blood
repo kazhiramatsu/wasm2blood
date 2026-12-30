@@ -1,0 +1,349 @@
+namespace wasm2blood
+
+// Finds the large loops of large functions that are better off as functions of their own.
+//
+// In an interpreter or a compressor, C compilers inline everything into one function, with the loops that do the work deep
+// inside. The values that the rest of the function needs later then compete for registers with those of the loop, and LLVM
+// loads some of the loop's values from the stack again and again. In a function of its own, a loop has all registers to
+// itself.
+
+/// Wasm bytes that a function has at least before its loops are looked at.
+const MIN_FUNCTION: u32 = 8000
+/// Statements that such a loop has. Entering a smaller one costs more than it saves.
+const MIN_LOOP: u32 = 80
+const MAX_LOOP: u32 = 1500
+/// Variables that it needs from outside, and that are needed of it. Each costs a store and a load whenever it is entered.
+const MAX_READS: u32 = 26
+const MAX_WRITES: u32 = 16
+/// Statements nested deeper than this are never written the way they are.
+const MAX_LEVELS: u32 = 120
+
+/// What a loop shares with the function around it, as runs of [[Loops.variables]].
+@derive(Copy)
+pub struct Shared {
+    label: u32
+    reads: Span
+    writes: Span
+    /// Those that only the loop itself needs.
+    own: Span
+}
+
+@derive(Copy)
+priv struct Nested { list: ListId, level: u32 }
+
+/// The loops of one function that become functions. A variable is the number of a local, or that of a slot of a type behind all
+/// locals. A set of them is a run of `words` words, with a bit for each.
+pub struct Loops {
+    /// Every loop becomes a function, whatever its size. For testing.
+    every: bool = false
+    found: Vec<Shared> = []
+    variables: Vec<u32> = []
+    priv locals: u32 = 0
+    priv words: u64 = 0
+    /// For each label, the variables that are needed where a jump to it leads.
+    priv at: Vec<u64> = []
+    /// For each label of a loop, those that are needed behind it.
+    priv behind: Vec<u64> = []
+    /// Sets that are in use, known by where they begin.
+    priv sets: Vec<u64> = []
+    priv pending: Vec<Nested> = []
+    /// What `uses` has found in a loop: how many statements, and whether it returns from the function.
+    priv statements: u32 = 0
+    priv returns: bool = false
+}
+
+/// Looks at a function whose wasm has `size` bytes. Most functions have no such loops.
+fn Loops.find(mut s: Loops, ir: Arena, body: ListId, size: u32, locals: u32, slots: u32) {
+    s.found.clear()
+    s.variables.clear()
+    if size < MIN_FUNCTION && !s.every { return }
+    let last = s.last_label(ir, body)
+    if last == NONE { return }
+    s.locals = locals
+    s.words = (locals.to_u64() + slots.to_u64() * 4 + 63) / 64
+    s.at.clear()
+    s.behind.clear()
+    for _ in 0..(last.to_u64() + 1) * s.words {
+        s.at.push(0)
+        s.behind.push(0)
+    }
+    s.sets.clear()
+    let needed = s.new_set()
+    s.list(ir, body, needed)
+    s.choose(ir, body)
+}
+
+/// The loop with this label, if it becomes a function.
+fn Loops.get(s: Loops, label: u32) -> Option<Shared> {
+    for shared in s.found { if shared.label == label { return .Some(shared) } }
+    .None
+}
+
+/// The largest label, or `NONE` if the statements nest too deeply.
+priv fn Loops.last_label(mut s: Loops, ir: Arena, body: ListId) -> u32 {
+    let last: u32 = 0
+    s.pending.clear()
+    s.pending.push(Nested { list: body, level: 0 })
+    while (try s.pending.pop()) is .Ok(next) {
+        if next.level > MAX_LEVELS { return NONE }
+        let level = next.level + 1
+        for i in 0..ir.count(next.list) {
+            let n = ir.get(ir.item(next.list, i))
+            match n.kind {
+                BLOCK | LOOP => {
+                    if n.a > last { last = n.a }
+                    s.pending.push(Nested { list: list_id(n.b), level })
+                }
+                IF => {
+                    s.pending.push(Nested { list: list_id(n.b), level })
+                    s.pending.push(Nested { list: list_id(n.c), level })
+                }
+                SEQ => s.pending.push(Nested { list: list_id(n.a), level })
+                BR_TABLE => s.pending.push(Nested { list: list_id(n.b), level })
+                _ => ()
+            }
+        }
+    }
+    last
+}
+
+// ---- sets ----
+
+priv fn Loops.new_set(mut s: Loops) -> u64 {
+    let set = s.sets.len()
+    for _ in 0..s.words { s.sets.push(0) }
+    set
+}
+
+priv fn Loops.copy_set(mut s: Loops, to: u64, from: u64) { for i in 0..s.words { s.sets[to + i] = s.sets[from + i] } }
+
+priv fn Loops.add_set(mut s: Loops, to: u64, from: u64) { for i in 0..s.words { s.sets[to + i] |= s.sets[from + i] } }
+
+priv fn Loops.clear_set(mut s: Loops, set: u64) { for i in 0..s.words { s.sets[set + i] = 0 } }
+
+/// Adds what is needed where a jump to `label` leads.
+priv fn Loops.add_label(mut s: Loops, to: u64, label: u32) {
+    let from = label.to_u64() * s.words
+    for i in 0..s.words { s.sets[to + i] |= s.at[from + i] }
+}
+
+priv fn Loops.insert(mut s: Loops, set: u64, v: u32) { s.sets[set + v.to_u64() / 64] |= 1u64 << (v & 63) }
+
+priv fn Loops.remove(mut s: Loops, set: u64, v: u32) { s.sets[set + v.to_u64() / 64] &= ~(1u64 << (v & 63)) }
+
+/// The number of the variable that a `SLOT` or `SET_SLOT` names.
+priv fn Loops.slot(s: Loops, n: Node) -> u32 { s.locals + n.a * 4 + n.b }
+
+/// Adds the variables that a value or the operands of a statement read.
+priv fn Loops.need(mut s: Loops, ir: Arena, id: NodeId, set: u64) {
+    let n = ir.get(id)
+    if n.kind >= 0x45 && n.kind <= 0xc4 {
+        s.need(ir, node_id(n.a), set)
+        if SIGNATURES[n.kind].count == 2 { s.need(ir, node_id(n.b), set) }
+        return
+    }
+    if n.kind >= 0x28 && n.kind <= 0x3e {
+        s.need(ir, node_id(n.b), set)
+        if n.kind >= 0x36 { s.need(ir, node_id(n.c), set) }
+        return
+    }
+    match n.kind {
+        LOCAL => s.insert(set, n.a)
+        SLOT => s.insert(set, s.slot(n))
+        MEM_GROW | EVAL | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => s.need(ir, node_id(n.a), set)
+        SET_GLOBAL => s.need(ir, node_id(n.b), set)
+        SELECT | MEM_COPY | MEM_FILL => {
+            s.need(ir, node_id(n.a), set)
+            s.need(ir, node_id(n.b), set)
+            s.need(ir, node_id(n.c), set)
+        }
+        CALL => s.need_all(ir, list_id(n.b), set)
+        CALL_INDIRECT => {
+            s.need(ir, node_id(n.b), set)
+            s.need_all(ir, list_id(n.c), set)
+        }
+        _ => ()
+    }
+}
+
+priv fn Loops.need_all(mut s: Loops, ir: Arena, values: ListId, set: u64) {
+    for i in 0..ir.count(values) { s.need(ir, ir.item(values, i), set) }
+}
+
+// ---- what is needed where ----
+
+/// Goes backwards from the variables that are needed behind a list to those that are needed before it.
+priv fn Loops.list(mut s: Loops, ir: Arena, list: ListId, needed: u64) {
+    let count = ir.count(list)
+    for i in 0..count { s.statement(ir, ir.item(list, count - 1 - i), needed) }
+}
+
+priv fn Loops.statement(mut s: Loops, ir: Arena, id: NodeId, needed: u64) {
+    let n = ir.get(id)
+    match n.kind {
+        SET_LOCAL => {
+            s.remove(needed, n.a)
+            s.need(ir, node_id(n.b), needed)
+        }
+        SET_SLOT => {
+            s.remove(needed, s.slot(n))
+            s.need(ir, node_id(n.c), needed)
+        }
+        SEQ => s.list(ir, list_id(n.a), needed)
+        BLOCK => {
+            let at = n.a.to_u64() * s.words
+            for i in 0..s.words { s.at[at + i] = s.sets[needed + i] }
+            s.list(ir, list_id(n.b), needed)
+        }
+        LOOP => {
+            let at = n.a.to_u64() * s.words
+            for i in 0..s.words { s.behind[at + i] = s.sets[needed + i] }
+            // The set only grows, also from one visit to the next, so each visit goes on from the last one.
+            let grows = true
+            while grows {
+                for i in 0..s.words { s.sets[needed + i] = s.behind[at + i] }
+                s.list(ir, list_id(n.b), needed)
+                grows = false
+                for i in 0..s.words {
+                    let all = s.at[at + i] | s.sets[needed + i]
+                    if all != s.at[at + i] { grows = true }
+                    s.at[at + i] = all
+                }
+            }
+            for i in 0..s.words { s.sets[needed + i] = s.at[at + i] }
+        }
+        IF => {
+            let other = s.new_set()
+            s.copy_set(other, needed)
+            s.list(ir, list_id(n.c), other)
+            s.list(ir, list_id(n.b), needed)
+            s.add_set(needed, other)
+            s.sets.truncate(other)
+            s.need(ir, node_id(n.a), needed)
+        }
+        BR => {
+            s.clear_set(needed)
+            s.add_label(needed, n.a)
+        }
+        BR_IF => {
+            s.add_label(needed, n.a)
+            s.need(ir, node_id(n.b), needed)
+        }
+        BR_TABLE => {
+            let behind = s.new_set()
+            let all = s.new_set()
+            s.copy_set(behind, needed)
+            let arms = list_id(n.b)
+            for i in 0..ir.count(arms) {
+                let arm = ir.item(arms, i)
+                if ir.get(arm).kind == I32 { continue }
+                s.copy_set(needed, behind)
+                s.statement(ir, arm, needed)
+                s.add_set(all, needed)
+            }
+            s.copy_set(needed, all)
+            s.sets.truncate(behind)
+            s.need(ir, node_id(n.a), needed)
+        }
+        RETURN => {
+            s.clear_set(needed)
+            s.need(ir, node_id(n.a), needed)
+        }
+        RETURN_VOID | TRAP => s.clear_set(needed)
+        _ => s.need(ir, id, needed)
+    }
+}
+
+// ---- which loops ----
+
+/// Takes the outermost loops that fit.
+priv fn Loops.choose(mut s: Loops, ir: Arena, list: ListId) {
+    for i in 0..ir.count(list) {
+        let n = ir.get(ir.item(list, i))
+        match n.kind {
+            LOOP => { if !s.take(ir, n.a, list_id(n.b)) { s.choose(ir, list_id(n.b)) } }
+            BLOCK | BR_TABLE => s.choose(ir, list_id(n.b))
+            SEQ => s.choose(ir, list_id(n.a))
+            IF => {
+                s.choose(ir, list_id(n.b))
+                s.choose(ir, list_id(n.c))
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Adds a loop to `found` if it is one that becomes a function.
+priv fn Loops.take(mut s: Loops, ir: Arena, label: u32, body: ListId) -> bool {
+    let used = s.new_set()
+    let set = s.new_set()
+    // What is needed wherever the loop may lead to.
+    let behind = s.new_set()
+    let at = label.to_u64() * s.words
+    for i in 0..s.words { s.sets[behind + i] = s.behind[at + i] }
+    s.statements = 0
+    s.returns = false
+    s.uses(ir, label, body, used)
+    let start = s.variables.len()
+    for i in 0..s.words {
+        let all = s.sets[used + i] | s.sets[set + i]
+        s.sets[used + i] = all & s.at[at + i]
+        s.sets[behind + i] &= s.sets[set + i]
+        s.sets[set + i] = all & ~s.at[at + i]
+    }
+    let reads = s.write_set(used)
+    let writes = s.write_set(behind)
+    let own = s.write_set(set)
+    s.sets.truncate(used)
+    let fits = (s.every || s.statements >= MIN_LOOP && s.statements <= MAX_LOOP) && !s.returns && reads.len <= MAX_READS && writes.len <= MAX_WRITES
+    if fits { s.found.push(Shared { label, reads, writes, own }) } else { s.variables.truncate(start) }
+    fits
+}
+
+priv fn Loops.write_set(mut s: Loops, set: u64) -> Span {
+    let at = s.variables.len().to_u32()
+    for i in 0..s.words.to_u32() * 64 { if s.sets[set + i.to_u64() / 64] >> (i & 63) & 1 != 0 { s.variables.push(i) } }
+    Span { at, len: s.variables.len().to_u32() - at }
+}
+
+/// Collects the variables that a list uses, behind them those that it sets, and then what is needed where its jumps out of the
+/// loop `inside` lead: three sets from `used` on.
+priv fn Loops.uses(mut s: Loops, ir: Arena, inside: u32, list: ListId, used: u64) {
+    let set = used + s.words
+    let behind = set + s.words
+    for i in 0..ir.count(list) {
+        let id = ir.item(list, i)
+        let n = ir.get(id)
+        s.statements += 1
+        match n.kind {
+            SET_LOCAL => {
+                s.insert(set, n.a)
+                s.need(ir, node_id(n.b), used)
+            }
+            SET_SLOT => {
+                s.insert(set, s.slot(n))
+                s.need(ir, node_id(n.c), used)
+            }
+            SEQ => s.uses(ir, inside, list_id(n.a), used)
+            BLOCK | LOOP => s.uses(ir, inside, list_id(n.b), used)
+            IF => {
+                s.need(ir, node_id(n.a), used)
+                s.uses(ir, inside, list_id(n.b), used)
+                s.uses(ir, inside, list_id(n.c), used)
+            }
+            // Labels increase with nesting.
+            BR => { if n.a < inside { s.add_label(behind, n.a) } }
+            BR_IF => {
+                if n.a < inside { s.add_label(behind, n.a) }
+                s.need(ir, node_id(n.b), used)
+            }
+            BR_TABLE => {
+                s.need(ir, node_id(n.a), used)
+                s.uses(ir, inside, list_id(n.b), used)
+            }
+            I32 => { s.statements -= 1 }
+            RETURN | RETURN_VOID => { s.returns = true }
+            _ => s.need(ir, id, used)
+        }
+    }
+}

@@ -41,6 +41,7 @@ pub struct Plan {
     strict: bool
     state_machines: bool
     restructure: bool
+    split_loops: bool
     data: Vec<Piece>
     /// Runs of `data`, one for each file.
     data_files: Vec<Span>

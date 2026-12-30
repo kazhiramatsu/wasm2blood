@@ -62,10 +62,11 @@ pub fn build(tools: &Tools) -> Result<()> {
 const DAMAGED: usize = 4000;
 
 /// Ways to translate.
-const MODES: [&[&str]; 5] = [
+const MODES: [&[&str]; 6] = [
     &[],
     &["--strict", "--allow-unsupported"],
     &["--restructure", "--allow-unsupported"],
+    &["--split-loops", "--allow-unsupported"],
     &["--state-machines", "--keep-malloc", "--allow-unsupported"],
     &["--fast", "--allow-unsupported"],
 ];

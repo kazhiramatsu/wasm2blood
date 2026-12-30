@@ -21,6 +21,8 @@ pub struct Arguments {
     allow_unsupported: bool
     @cli.Command(help: "Rebuild the nesting of every function, not only of those that nest too deeply; for testing")
     restructure: bool
+    @cli.Command(help: "Make a function of every loop, not only of the large ones in large functions; for testing")
+    split_loops: bool
     @cli.Command(help: "Write every function the way that is left for the deepest nesting; slower, for testing")
     state_machines: bool
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
@@ -73,6 +75,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     let options = Options {
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
         allow_unsupported: a.allow_unsupported, strict: a.strict, state_machines: a.state_machines, restructure: a.restructure
+        split_loops: a.split_loops
         threads: if threads == 0 { 1 } else { threads }
     }
     let report = try {

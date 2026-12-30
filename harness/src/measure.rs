@@ -191,6 +191,7 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
             allow_unsupported: true,
             state_machines: false,
             restructure: false,
+            split_loops: false,
             strict: false,
         };
         let mut code = 0;

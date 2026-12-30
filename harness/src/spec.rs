@@ -33,14 +33,17 @@ pub struct Mode {
     pub name: &'static str,
     strict: bool,
     restructure: bool,
+    split_loops: bool,
     state_machines: bool,
 }
 
-pub const MODES: [Mode; 4] = [
-    Mode { name: "strict", strict: true, restructure: false, state_machines: false },
-    Mode { name: "normal", strict: false, restructure: false, state_machines: false },
-    Mode { name: "restructured", strict: true, restructure: true, state_machines: false },
-    Mode { name: "state_machines", strict: true, restructure: true, state_machines: true },
+const NORMAL: Mode = Mode { name: "normal", strict: false, restructure: false, split_loops: false, state_machines: false };
+pub const MODES: [Mode; 5] = [
+    Mode { name: "strict", strict: true, ..NORMAL },
+    NORMAL,
+    Mode { name: "restructured", strict: true, restructure: true, ..NORMAL },
+    Mode { name: "split_loops", strict: true, split_loops: true, ..NORMAL },
+    Mode { name: "state_machines", strict: true, restructure: true, state_machines: true, ..NORMAL },
 ];
 
 /// Where the numbers of the last run are.
@@ -362,6 +365,7 @@ fn options(mode: &Mode) -> Options {
         threads: 1,
         allow_unsupported: true,
         restructure: mode.restructure,
+        split_loops: mode.split_loops,
         state_machines: mode.state_machines,
         strict: mode.strict,
     }
