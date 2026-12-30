@@ -1,0 +1,31 @@
+name: Check each GC error against the deterministic scripts alone
+on: [push]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: All GC scripts
+        run: ./harness.sh spec objects roots passive hosts
+      - name: One mistake at a time
+        run: |
+          missed=0
+          for patch in tests/mutants/object-*.patch; do
+            git apply "$patch"
+            ./harness.sh spec objects roots passive hosts >trial.log 2>&1 || true
+            git apply -R "$patch"
+            name=$(basename "$patch" .patch)
+            wrong=$(grep '^FAILED .* gave ' trial.log | grep -v ' gave crash: does not end,' | head -1 || true)
+            if [ -z "$wrong" ]; then
+              echo "MISSED $name"
+              tail -n 5 trial.log
+              missed=1
+            else
+              echo "Detected $name: $wrong"
+            fi
+          done
+          exit "$missed"
