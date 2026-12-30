@@ -1663,6 +1663,18 @@ priv fn reach_all(mut m: [u8], mut open: Vec<i32>) {
 @overflow(wrap)
 priv fn collect(mut m: [u8], mut g: G, sp: i32) {
   let used: u64 = g.high.to_u32().to_u64()
+  // In tests, check the roots against the old map before the collector replaces it.
+  // A gap in the stack of roots must never lead back to a line that was freed.
+  if OFTEN {
+    let slot: i32 = STACK
+    while slot != sp {
+      let root: i32 = field32(m, slot, 0u64)
+      if root != 0i32 && root & 1i32 == 0i32 {
+        assert field8u(m, (TAKEN + (root.to_u32() >> 8u32)).to_i32(), 0u64) != 0i32
+      }
+      slot = slot + 4i32
+    }
+  }
   std.slice.fill(mut m[REACHED.to_u64()..REACHED.to_u64() + (used >> 6u64)], 0u8)
   std.slice.fill(mut m[TAKEN.to_u64()..TAKEN.to_u64() + (used >> 8u64)], 0u8)
   let open: Vec<i32> = std.mem.take(mut g.open)
