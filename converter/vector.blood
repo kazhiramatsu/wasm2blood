@@ -103,6 +103,8 @@ fn quiet_lanes(op: u32) -> u32 {
 
 /// The opcode of `v128.const`.
 const V128_CONST: u32 = 12
+const V128_LOAD: u32 = 0
+const V128_STORE: u32 = 11
 
 const VECTOR_NAMES: [str; 256] = [
     "v128_load", "v128_load8x8_s", "v128_load8x8_u", "v128_load16x4_s", "v128_load16x4_u", "v128_load32x2_s", "v128_load32x2_u",

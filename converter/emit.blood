@@ -98,6 +98,9 @@ pub struct Emit {
     priv uses_memory: bool = false
     /// How many calls there are.
     priv calls: u32 = 0
+    /// Whether it multiplies lanes of 64 bits, and which locals are written as two numbers for that. Empty if there are none.
+    priv multiplies: bool = false
+    priv halves: Vec<bool> = []
     /// What [[Emit.steps]] has seen lately.
     priv steps: [Step; 4] = [Step {}; 4]
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
@@ -182,7 +185,10 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.locals.clear()
     for _ in 0..locals.len() { e.locals.push(false) }
     e.slots.clear()
+    e.multiplies = false
     e.scan_all(ir, body)
+    e.halves.clear()
+    if e.multiplies { e.halves = halved_locals(ir, body, locals, m.func_type(func).params) }
 
     // `x` takes the view of the memory with `move`, which passes its address and length in two registers. With `mut`, it
     // would be the address of a copy on the stack.
@@ -238,7 +244,16 @@ priv fn insert(mut out: std.bytes.Bytes, at: u64, text: str) {
 /// One `let` for each variable in use, or for groups of them if there are too many.
 priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
     e.variables.clear()
-    for i in 0..locals.len() { if e.locals[i] { e.variables.push(Variable { name: 'v', index: i.to_u32(), ty: locals[i] }) } }
+    for i in 0..locals.len() {
+        if !e.locals[i] { continue }
+        let index = i.to_u32()
+        if !e.halves.is_empty() && e.halves[i] {
+            e.variables.push(Variable { name: 'l', index, ty: .I64 })
+            e.variables.push(Variable { name: 'h', index, ty: .I64 })
+        } else {
+            e.variables.push(Variable { name: 'v', index, ty: locals[i] })
+        }
+    }
     for i in 0..e.slots.len() {
         for k in 0u8..5u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
     }
@@ -301,6 +316,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
     if n.kind >= VECTOR {
         let s = shape_at(n.kind)
         if s.form is .Load | .Store | .LoadLane | .StoreLane { e.uses_memory = true }
+        if n.kind & 255 == I64X2_MUL { e.multiplies = true }
         let operands = s.operands()
         if operands & 1 != 0 { e.scan(ir, node_id(n.a)) }
         if operands & 2 != 0 { e.scan(ir, node_id(n.b)) }
@@ -360,7 +376,7 @@ priv fn Emit.mark_slot(mut e: Emit, n: Node) {
 const INDENT: str = "\n        "
 
 @inline
-priv fn Emit.line(mut e: Emit) {
+fn Emit.line(mut e: Emit) {
     // Deep nesting would otherwise make the text quadratic in the input size.
     let depth = if e.indent > 8 { 8u32 } else { e.indent }
     e.out.push_str_range(INDENT, 0, depth.to_u64() + 1)
@@ -592,10 +608,16 @@ priv fn all_around() -> [Around; 256] {
 
 const AROUND: [Around; 256] = all_around()
 
-priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
+fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
     let n = ir.get(id)
     let op = n.kind
     if op == LOCAL {
+        if !e.halves.is_empty() && e.halves[n.a] {
+            e.put("i64x2_of(")
+            e.both_halves(n.a)
+            e.put(")")
+            return
+        }
         e.put("v")
         e.number(n.a)
     } else if op == SLOT {
@@ -625,21 +647,23 @@ priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
     }
 }
 
+/// Writes a number of type i64.
+fn Emit.long(mut e: Emit, v: u64) {
+    if v == 0x8000_0000_0000_0000 {
+        e.put("std.i64.MIN")
+    } else if v >> 63 != 0 {
+        e.put("(-")
+        e.out.push_u64(0u64.wrapping_sub(v))
+        e.put("i64)")
+    } else {
+        e.out.push_u64(v)
+        e.put("i64")
+    }
+}
+
 priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
-        I64 => {
-            let v = bits_of(n)
-            if v == 0x8000_0000_0000_0000 {
-                e.put("std.i64.MIN")
-            } else if v >> 63 != 0 {
-                e.put("(-")
-                e.out.push_u64(0u64.wrapping_sub(v))
-                e.put("i64)")
-            } else {
-                e.out.push_u64(v)
-                e.put("i64")
-            }
-        }
+        I64 => e.long(bits_of(n))
         F32 => {
             e.put("std.f32.from_bits(")
             e.number(n.a)
@@ -867,7 +891,7 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
     e.put(")")
 }
 
-priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
     // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
     let far = offset >> 23 != 0 && !e.strict
     if far { e.put("far(") }
@@ -973,12 +997,17 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         e.put(if e.strict { ", g.pages)" } else { ")" })
         return
     }
+    if !e.halves.is_empty() && e.store_halves(ir, n) { return }
     if n.kind >= VECTOR {
         e.vector(ir, n)
         return
     }
     match n.kind {
         SET_LOCAL => {
+            if !e.halves.is_empty() && e.halves[n.a] {
+                e.set_halves(ir, n.a, node_id(n.b))
+                return
+            }
             e.put("v")
             e.number(n.a)
             e.put(" = ")

@@ -179,6 +179,64 @@ for k, n in [(0, 1), (2, 9), (14994, 1), (14995, 1), (14997, 2)]:
         p = memory[p] + p + 5 + k
     test('advance', [f'(i32.const {k})', f'(i32.const {n})'], f'(i32.const {p})')
 
+# Products of 64-bit lanes that lead to the next one. Such locals are kept as two numbers.
+mask64 = (1 << 64) - 1
+C, D = (0x9E3779B97F4A7C15, 0xD6E8FEB86659FD93), (0xBF58476D1CE4E5B9, 0x94D049BB133111EB)
+def const64(v): return f'(v128.const i64x2 {signed(v[0], 64)} {signed(v[1], 64)})'
+def by(op, a, b): return f'({op} {a} {b})'
+def lanewise(f): return lambda *v: tuple(f(*x) & mask64 for x in zip(*v))
+
+
+X, Y, K = '(local.get $x)', '(local.get $y)', '(local.get $k)'
+multiply, add64 = lanewise(lambda a, b: a * b), lanewise(lambda a, b: a + b)
+def swap(v): return (v[1], v[0])
+
+
+# What a round assigns to x and y, and the same in Python.
+MIXERS = {
+    'xorshift': ([('x', by('i64x2.mul', by('v128.xor', X, f'(i64x2.shr_u {X} (i32.const 30))'), const64(C)))],
+                 lambda x, y, k: (multiply(lanewise(lambda a: a ^ a >> 30)(x), C), y)),
+    'signed': ([('x', by('i64x2.mul', by('i64x2.add', f'(i64x2.shr_s {X} (i32.const 97))', K), by('v128.or', X, const64((1, 1)))))],
+               lambda x, y, k: (multiply(add64(lanewise(lambda a: signed(a, 64) >> 33)(x), k), lanewise(lambda a: a | 1)(x)), y)),
+    'left': ([('x', by('i64x2.sub', by('i64x2.mul', X, K), f'(i64x2.shl {X} (i32.const 5))'))],
+             lambda x, y, k: (lanewise(lambda a, b: a * b - (a << 5))(x, k), y)),
+    'logic': ([('x', by('v128.andnot', by('i64x2.mul', X, const64(D)), f'(v128.and (v128.not {X}) {K})'))],
+              lambda x, y, k: (lanewise(lambda a, b, d: a * d & ~(~a & b))(x, k, D), y)),
+    'two': ([('x', by('i64x2.mul', Y, const64(C))), ('y', by('v128.xor', X, by('i64x2.add', Y, K)))],
+            lambda x, y, k: (lambda z: (z, lanewise(lambda a, b, c: a ^ (b + c))(z, y, k)))(multiply(y, C))),
+    'loaded': ([('x', by('i64x2.mul', by('v128.xor', X, '(v128.load offset=29992 (i32.shl (local.get $n) (i32.const 3)))'), K)),
+                ('store', '(v128.store offset=40 (i32.mul (local.get $n) (i32.const 16)) (local.get $x))'),
+                ('y', by('i64x2.add', Y, '(v128.load offset=40 (i32.mul (local.get $n) (i32.const 16)))'))], None),
+    'splat': ([('x', by('i64x2.mul', by('i64x2.add', X, '(i64x2.splat (i64.const -3))'), K))], lambda x, y, k: (lanewise(lambda a, b: (a - 3) * b)(x, k), y)),
+    # These mix the halves, so they have to stay as they are.
+    'mixed': ([('x', by('i64x2.mul', X, K)), ('x', f'(i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 {X} {X})')],
+              lambda x, y, k: (swap(multiply(x, k)), y)),
+    'carried': ([('y', by('i64x2.mul', X, K)), ('x', f'(i32x4.add {Y} {X})')],
+                lambda x, y, k: (lambda z: (tuple(((a & 0xffffffff) + (b & 0xffffffff) & 0xffffffff) | ((a >> 32) + (b >> 32) & 0xffffffff) << 32
+                                                  for a, b in zip(z, x)), z))(multiply(x, k))),
+}
+for name, (sets, step) in MIXERS.items():
+    body = ' '.join(value if to == 'store' else f'(local.set ${to} {value})' for to, value in sets)
+    function(f'mix_{name}', 'v128', f"""(local $x v128) (local $y v128)
+    (local.set $x (local.get $s)) (local.set $y (v128.const i64x2 5 -7))
+    (loop {body} (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (i32x4.add (i8x16.shuffle 4 5 6 7 0 1 2 3 12 13 14 15 8 9 10 11 {X} {X}) {Y})""", '(param $s v128) (param $k v128) (param $n i32)')
+    for rounds in (1, 2, 5):
+        s, k = (tuple(pick.randrange(1 << 64) for _ in range(2)) for _ in range(2))
+        x, y = s, (5, -7 & mask64)
+        for n in range(rounds, 0, -1):
+            if step:
+                x, y = step(x, y, k)
+            else:
+                at = 29992 + 8 * n
+                read = tuple(int.from_bytes(memory[at + 8 * i:at + 8 * i + 8], 'little') for i in range(2))
+                x = multiply(lanewise(lambda a, b: a ^ b)(x, read), k)
+                for i in range(2): memory[40 + 16 * n + 8 * i:48 + 16 * n + 8 * i] = x[i].to_bytes(8, 'little')
+                y = add64(y, x)
+        words = [x[i // 2] >> 32 * (1 - i % 2) & 0xffffffff for i in range(4)]
+        other = [y[i // 2] >> 32 * (i % 2) & 0xffffffff for i in range(4)]
+        test(f'mix_{name}', [const64(s), const64(k), f'(i32.const {rounds})'], vector('i32x4', [a + b for a, b in zip(words, other)]))
+
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
 print(f'{len(functions)} functions, {len(tests)} tests')

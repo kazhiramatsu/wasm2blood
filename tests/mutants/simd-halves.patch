@@ -1,0 +1,11 @@
+--- a/converter/halves.blood
++++ b/converter/halves.blood
+@@ -36,7 +36,7 @@
+                     if fit[n.a] {
+                         let value = node_id(n.b)
+                         assignments.push(Assignment { local: n.a, value })
+-                        fit[n.a] = has_halves(ir, value)
++                        fit[n.a] = has_halves(ir, value) || ir.get(value).kind >= VECTOR
+                     }
+                 }
+                 IF => {
