@@ -617,6 +617,42 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "hundreds of imports and initializers fit in new" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_globals")?
+        let wat = r#"(module
+            (type $box (struct (field i32)))
+            (import "host" "first" (global $first i32))
+"#
+        for _ in 0..600 { wat.push("  (import \"host\" \"text\" (global externref))\n") }
+        wat.push(r#"
+            (import "host" "last" (global $last externref))
+            (table $strings 2 externref (global.get $last))
+            (global $next i32 (i32.add (global.get $first) (i32.const 1)))
+"#)
+        for _ in 0..600 { wat.push(r#"  (global (ref $box) (struct.new $box (global.get $next)))
+"#) }
+        wat.push(r#"
+            (global $end (ref $box) (struct.new $box (global.get $next)))
+            (func (export "value") (result i32) (struct.get $box 0 (global.get $end)))
+            (func (export "middle") (result externref) (global.get 300))
+            (func (export "last") (result externref) (table.get $strings (i32.const 1))))"#)
+        let _ = t.assemble("$dir/many", wat)?
+        make_dir("$dir/many")?
+        write_text("$dir/many/imports.blood", r#"namespace many
+priv fn import_host_first() -> i32 { 41i32 }
+priv fn import_host_text() -> i64 { 55i64 }
+priv fn import_host_last() -> i64 { 77i64 }
+"#)?
+        let body = r#"
+  let i = many.new()
+  std.sys.Stdio.write_out("${many.value(mut i)} ${many.middle(mut i)} ${many.last(mut i)}\n")?
+"#
+        assert output(program(t.build_app(dir, library("many"), "", body, "")?, []))? == "42 55 77\n"
+    }
+}
+
 test "exceptions go through the host in both directions" {
     provide { Machine } {
         let t = tools()

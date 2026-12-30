@@ -217,7 +217,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(asks.clause())
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
-    write_values(mut out, p.module, wasm, p.imports)
+    write_sizes(mut out, p.module, p.imports)
     let made: u32 = 0
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
@@ -229,7 +229,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.tables.len() {
         let table = p.module.tables[i]
         if !p.module.kept[i] { continue }
-        let first = match table.init { .Known(bits) => literal(table.ty, bits), .Code(code) => if p.module.heap { table.ty.zero() } else { p.module.code_text(wasm, code, mut out, mut made) }, .Import => "" }
+        let first = table.init.first_text(table.ty)
         out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), $first)" } else { ", t$i: std.Vec.filled(${table.size}u64, $first)" })
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
@@ -241,7 +241,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for i in 0..p.module.globals.len() {
         out.push_str(", g$i: ")
-        out.push_str(p.module.first_text(i.to_u32()))
+        let global = p.module.globals[i]
+        out.push_str(global.init.first_text(global.ty))
     }
     if p.module.heap {
         out.push_str(", m0: std.Vec.zeroed_u8(LEN), open: [], held: []")
@@ -249,7 +250,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", l$i: []") } }
     }
     out.push_str(" }\n")
-    if p.module.heap { write_first_objects(mut out, p.module, wasm, mut made) }
+    write_initializers(mut out, p.module, wasm, p.imports, mut made)
     write_lists(mut out, p.module, wasm, mut made)
     for i in 0..p.module.data.len() {
         let d = p.module.data[i]

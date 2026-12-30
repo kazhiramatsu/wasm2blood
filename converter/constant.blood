@@ -147,23 +147,17 @@ fn literal(ty: Ty, bits: Bits) -> str {
     }
 }
 
-/// The value of a global variable in `new`. Those that depend on imports have variables of their own. If there are objects, that is only
-/// for the first values of `G`, as all other expressions come after it.
-fn Module.global_text(m: Module, index: u32) -> str {
+/// Constant expressions can use the globals already initialized in `G`.
+priv fn Module.global_text(m: Module, index: u32) -> str {
     let global = m.globals[index]
-    let name = if m.heap { "g.g$index" } else { "g$index" }
     match global.init {
         .Known(bits) => literal(global.ty, bits)
-        _ => if global.ty == .V128 { "$name.clone()" } else { name }
+        _ => if global.ty == .V128 { "g.g$index.clone()" } else { "g.g$index" }
     }
 }
 
-/// What it has in the first `G`.
-fn Module.first_text(m: Module, index: u32) -> str {
-    let global = m.globals[index]
-    if !m.heap || global.init is .Known(_) { return m.global_text(index) }
-    if global.init == .Import { "g$index" } else { global.ty.zero() }
-}
+/// The initial value in `G`. Imports and expressions are filled in just afterwards.
+fn Init.first_text(init: Init, ty: Ty) -> str { if init is .Known(bits) { literal(ty, bits) } else { ty.zero() } }
 
 /// The expression in Blood. It is valid, as [[Module.constant]] has read it. For each object that is made, there are statements first, which
 /// go to `out`, and a variable that has the number `made`.
@@ -268,10 +262,9 @@ priv fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
 /// The number of something in names. The first memory has none.
 fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 
-/// The start of `new`: everything that the values in `G` depend on.
-fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
+/// Sizes needed to allocate the memories and tables of `G`.
+fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
     if m.hosts.is_empty() { return }
-    let made: u32 = 0
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
         if !memory.host { continue }
@@ -287,14 +280,28 @@ fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>
         for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
         if end > table.size { out.push_str("  assert n$i.to_u64() >= ${end}u64\n") }
     }
+}
+
+/// Browser modules import a global for every string. A `let` for each would nest too deeply
+/// for Blood. Write straight into `G`, in import order, then evaluate the initializers once.
+fn write_initializers(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>, mut made: u32) {
     for h in 0..m.hosts.len() {
-        if m.hosts[h].item is .Global(index) { out.push_str("  let g$index: ${m.globals[index].ty.name()} = ${names[m.imports.len() + h]}()\n") }
+        if m.hosts[h].item is .Global(index) { out.push_str("  g.g$index = ${names[m.imports.len() + h]}()\n") }
     }
-    if m.heap { return }
     for i in 0..m.globals.len() {
         if m.globals[i].init is .Code(code) {
+            // Temporaries for objects are only needed by this expression.
+            out.push_str("  {\n")
             let text = m.code_text(wasm, code, mut out, mut made)
-            out.push_str("  let g$i: ${m.globals[i].ty.name()} = $text\n")
+            out.push_str("  g.g$i = $text\n  }\n")
+        }
+    }
+    for i in 0..m.tables.len() {
+        if !m.kept[i] { continue }
+        if m.tables[i].init is .Code(code) {
+            out.push_str("  {\n")
+            let text = m.code_text(wasm, code, mut out, mut made)
+            out.push_str("  let x$i: ${m.tables[i].ty.name()} = $text\n  std.slice.fill(mut g.t$i, x$i)\n  }\n")
         }
     }
 }
