@@ -32,6 +32,7 @@ pub struct Plan {
     live: Live
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
+    marks: Vec<u32>
     /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
     /// The services that functions need.
