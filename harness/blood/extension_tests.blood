@@ -3,6 +3,9 @@ namespace harness
 // What the README says about the extensions of WebAssembly has to be true: each has modules here that the converter
 // translates or refuses. "Works" means all of them, "partly" some, and everything else none.
 
+/// What is translated, but does not do all it is for.
+const LIMITED: str = "Threads"
+
 const EXTENSIONS: [(str, str); 29] = [
     ("Sign extension", r#"(module (func (export "f") (param i32) (result i32) (i32.extend8_s (local.get 0))))"#)
     ("Saturating conversions", r#"(module (func (export "f") (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0))))"#)
@@ -62,8 +65,8 @@ test "the README knows which extensions work" {
         for title in all.keys_view() {
             let (of, works) = (all.get(title) ?? 0, done.get(title) ?? 0)
             let said = status(readme, title) ?? "nothing"
-            let right = if works == of { said == "✅ works" } else if works > 0 { said == "🟡 partly" } else { said == "next" || said == "later" }
-            if !right { mistakes.push("$title: $works of $of modules, but the README says $said") }
+            let right = if works == of && title == LIMITED { said == "🟡 partly" } else if works == of { said == "✅ works" } else if works > 0 { said == "🟡 partly" } else { said == "next" || said == "later" }
+            if !right { mistakes.push("$title: $works of $of modules are translated, but the README says $said") }
             rows += 1
         }
         for mistake in mistakes { warn(mistake) }

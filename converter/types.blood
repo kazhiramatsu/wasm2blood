@@ -155,7 +155,6 @@ pub enum Reason {
     CallRef
     References
     GarbageCollection
-    Threads
     Opcode
 }
 
@@ -168,7 +167,6 @@ fn Reason.text(u: Reason) -> str {
         .CallRef => "call of a typed function reference"
         .References => "reference type operation"
         .GarbageCollection => "garbage collection"
-        .Threads => "threads"
         .Opcode => "unknown opcode"
     }
 }
@@ -178,7 +176,6 @@ fn Reason.from_opcode(op: u8) -> Reason {
     if op == 0x14 || op == 0x15 { return .CallRef }
     if op >= 0xd3 && op <= 0xd6 { return .References }
     if op == 0xfb { return .GarbageCollection }
-    if op == 0xfe { return .Threads }
     .Opcode
 }
 

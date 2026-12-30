@@ -59,7 +59,7 @@ pub struct Data { at: u64, bytes: Span, passive: bool = false, base: Option<Span
 /// If it is an import (`host`), it may have more than `pages` at the start. `data_end` is where the last one of the active segments ends
 /// whose place is known. A `wide` one has addresses of 64 bits.
 @derive(Copy)
-pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0, wide: bool = false }
+pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0, wide: bool = false, shared: bool = false }
 
 /// The most pages that a wide memory gets, unless it has more from the start: 16 GiB, as in browsers.
 const MAX_PAGES: u64 = 0x4_0000
@@ -409,12 +409,14 @@ fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { f
 
 priv fn Module.read_memory(mut m: Module, mut r: Reader, host: bool) fails { Fault, Error } {
     let flags = r.byte()?
-    if flags & ~5u8 != 0 { fail Error { message: "shared memories are not supported" } }
-    let wide = flags & 4 != 0
+    if flags > 7 { fail Fault.Limits }
+    let (wide, shared) = (flags & 4 != 0, flags & 2 != 0)
+    // One that is shared has to say how large it may get.
+    if shared && flags & 1 == 0 { fail Fault.Limits }
     let (min, max) = r.limits(flags & 1 != 0, if wide { 0x1_0000_0000_0000 } else { 65536 })?
     if min > TOO_MANY_PAGES { fail Error { message: "a memory is too large" } }
     let most = if wide { std.num.max(min, least(max ?? DEFAULT_PAGES, MAX_PAGES)) } else { max ?? 65536 }
-    m.memories.push(Memory { pages: min, max: most, host, wide })
+    m.memories.push(Memory { pages: min, max: most, host, wide, shared })
     if wide { m.wide = true }
 }
 

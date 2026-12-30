@@ -15,6 +15,7 @@ pub struct Calls {
     sites: Vec<u32>
     /// Whether any function has instructions for vectors.
     vectors: bool = false
+    atomics: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
     /// See [[Validator]].
@@ -76,6 +77,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.busy.append_copy(more.busy)
     c.comparing.append_copy(more.comparing)
     if more.vectors { c.vectors = true }
+    if more.atomics { c.atomics = true }
     if more.inits { c.inits = true }
     if more.exceptions { c.exceptions = true }
     c.throwing.append_copy(more.throwing)

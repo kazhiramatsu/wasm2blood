@@ -211,7 +211,7 @@ priv fn Lower.zero(mut w: Lower, ty: Ty) -> NodeId {
 // ---- operand stack ----
 
 @inline
-priv fn Lower.push(mut w: Lower, node: Node, ty: Ty, deps: Deps, depth: u8) {
+fn Lower.push(mut w: Lower, node: Node, ty: Ty, deps: Deps, depth: u8) {
     let id = w.ir.node(node)
     w.stack.push(Operand { id, ty, deps, depth, constant: false })
     if depth > MAX_EXPR_DEPTH { w.spill(w.stack.len() - 1) }
@@ -223,7 +223,7 @@ priv fn Lower.push_constant(mut w: Lower, node: Node, ty: Ty) {
     w.stack.push(Operand { id, ty, deps: Deps {}, depth: 0, constant: true })
 }
 
-priv fn Lower.push_slot(mut w: Lower, slot: u32, ty: Ty) {
+fn Lower.push_slot(mut w: Lower, slot: u32, ty: Ty) {
     w.push(slot_node(slot, ty), ty, Deps { slots: bit(slot) }, 0)
 }
 
@@ -264,7 +264,7 @@ priv fn Lower.free_slot(mut w: Lower, slot: u32) {
 }
 
 /// Emits `slot = value`.
-priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
+fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
     w.free_slot(slot)
     w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.place().to_u32(), c: value.raw }, 0)
 }
@@ -856,6 +856,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0xfc => w.prefixed(m, mut r)?
             0xfd => w.vector(m, mut r)?
+            0xfe => { if !w.atomic(m, mut r)? { return .DeadCode } }
             _ => fail Unsupported { why: Reason.from_opcode(op) }
         }
     }
@@ -891,7 +892,7 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
 
 /// Blood does not let an argument read `g.m1` beside `mut g.m1`, unlike `m` beside `mut m`. What does so goes into variables first.
 @inline
-priv fn Lower.before_change(mut w: Lower, memory: u32) { if memory != 0 { w.spill_memory(w.stack.len()) } }
+fn Lower.before_change(mut w: Lower, memory: u32) { if memory != 0 { w.spill_memory(w.stack.len()) } }
 
 @inline
 priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
@@ -900,7 +901,7 @@ priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
 
 /// The address and the offset for the runtime. If any memory is wide, that takes addresses of 64 bits, and offsets still have 32.
 @inline
-priv fn Lower.place(mut w: Lower, m: Module, address: NodeId, memory: u32, offset: u64) -> (NodeId, u32) {
+fn Lower.place(mut w: Lower, m: Module, address: NodeId, memory: u32, offset: u64) -> (NodeId, u32) {
     if !m.wide { return (w.in_memory(address, memory), offset.to_u32()) }
     let id = w.widened(m, address, memory)
     if offset >> 32 != 0 { id = w.ir.node(Node { kind: FAR, a: id.raw, b: offset.to_u32(), c: (offset >> 32).to_u32() }) }
@@ -1012,7 +1013,7 @@ priv fn Lower.table_statement(mut w: Lower, kind: u32, table: u32, other: u32, w
 }
 
 /// The last `count` operands as a list, taken from the stack.
-priv fn Lower.popped(mut w: Lower, count: u32) -> ListId {
+fn Lower.popped(mut w: Lower, count: u32) -> ListId {
     let list = w.ir.list(count)
     let first = w.stack.len() - count.to_u64()
     for i in 0..count { w.ir.set_item(list, i, w.stack[first + i.to_u64()].id) }
@@ -1078,7 +1079,7 @@ priv fn Lower.quarters(mut w: Lower, bits: Bits) -> ListId {
 
 /// The offset of an access and its memory. Alignment is only a hint.
 @inline
-priv fn Reader.place(mut r: Reader) -> (u64, u32) fails { Fault } {
+fn Reader.place(mut r: Reader) -> (u64, u32) fails { Fault } {
     let memory = if r.u32()? & 64 != 0 { r.u32()? } else { 0u32 }
     (r.u64()?, memory)
 }
@@ -1143,6 +1144,7 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             if form is .Lane | .LoadLane | .StoreLane { let _ = r.byte()? }
             if form is .Const | .Shuffle { let _ = r.bits()? }
         }
+        0xfe => skip_atomic(mut r)?
         _ => fail Unsupported { why: Reason.from_opcode(op) }
     }
 }

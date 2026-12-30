@@ -1,0 +1,29 @@
+// Atomic instructions in strict mode, where addresses are also checked for their alignment.
+
+@inline(always) @overflow(wrap)
+priv fn aligned32(a: i32, low: i32, last: i32) -> i32 {
+  if (a + low) & last != 0i32 { assert false }
+  a
+}
+@inline(always) @overflow(wrap)
+priv fn aligned64(a: i64, low: i64, last: i64) -> i64 {
+  if (a + low) & last != 0i64 { assert false }
+  a
+}
+@inline(always) priv fn rmw32_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i32, pages: i32) -> i32 { rmw32(mut m, within(address, offset, 4u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw64_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i64, pages: i32) -> i64 { rmw64(mut m, within(address, offset, 8u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw8_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i32, pages: i32) -> i32 { rmw8(mut m, within(address, offset, 1u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw16_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i32, pages: i32) -> i32 { rmw16(mut m, within(address, offset, 2u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw8w_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i64, pages: i32) -> i64 { rmw8w(mut m, within(address, offset, 1u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw16w_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i64, pages: i32) -> i64 { rmw16w(mut m, within(address, offset, 2u64, pages), 0u64, what, x) }
+@inline(always) priv fn rmw32w_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i64, pages: i32) -> i64 { rmw32w(mut m, within(address, offset, 4u64, pages), 0u64, what, x) }
+@inline(always) priv fn cas32_in(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32, pages: i32) -> i32 { cas32(mut m, within(address, offset, 4u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas64_in(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64, pages: i32) -> i64 { cas64(mut m, within(address, offset, 8u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas8_in(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32, pages: i32) -> i32 { cas8(mut m, within(address, offset, 1u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas16_in(mut m: [u8], address: i32, offset: u64, expected: i32, x: i32, pages: i32) -> i32 { cas16(mut m, within(address, offset, 2u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas8w_in(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64, pages: i32) -> i64 { cas8w(mut m, within(address, offset, 1u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas16w_in(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64, pages: i32) -> i64 { cas16w(mut m, within(address, offset, 2u64, pages), 0u64, expected, x) }
+@inline(always) priv fn cas32w_in(mut m: [u8], address: i32, offset: u64, expected: i64, x: i64, pages: i32) -> i64 { cas32w(mut m, within(address, offset, 4u64, pages), 0u64, expected, x) }
+@inline(always) priv fn notify_in(m: [u8], address: i32, offset: u64, count: i32, pages: i32) -> i32 { notify(m, within(address, offset, 4u64, pages), 0u64, count) }
+@inline(always) priv fn wait32_in(m: [u8], address: i32, offset: u64, expected: i32, limit: i64, pages: i32) -> i32 { wait32(m, within(address, offset, 4u64, pages), 0u64, expected, limit) }
+@inline(always) priv fn wait64_in(m: [u8], address: i32, offset: u64, expected: i64, limit: i64, pages: i32) -> i32 { wait64(m, within(address, offset, 8u64, pages), 0u64, expected, limit) }

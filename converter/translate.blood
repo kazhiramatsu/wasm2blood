@@ -109,6 +109,7 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     }
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
+    part.calls.atomics = v.atomics
     part.calls.inits = v.inits
     part.calls.exceptions = v.exceptions
     part.calls.shields.append_copy(v.shields)
@@ -179,7 +180,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, x64: options.x64
-        vectors: g.vectors || has_vector(m), inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
+        vectors: g.vectors || has_vector(m), atomics: g.atomics, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
         state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports, groups
     }
 }

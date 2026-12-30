@@ -9,6 +9,10 @@ const WASM2GO: str = "v0.9.1"
 const SPEC: str = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
 /// The same at the tag wg-3.0, for the folders and files of `RECENT`: what came later and is supported.
 const SPEC3: str = "9d36019973201a19f9c9ebb0f10828b2fe2374aa"
+/// The proposal for threads with its tests, on its branch main.
+const THREADS_TESTS: str = "cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0"
+/// Its only file that needs no second thread.
+const ATOMICS: str = "test/core/threads/atomic.wast"
 /// The official tests for WASI, on their branch prod/testsuite-base.
 const WASI_TESTS: str = "de056c60895ff589996da758c91200cda41feebe"
 const RECENT: [str; 6] = ["relaxed-simd", "exceptions", "multi-memory", "memory64", "return_call.wast", "return_call_indirect.wast"]
@@ -55,6 +59,7 @@ fn Tools.official(t: Tools) -> Vec<str> {
     let core = t.at(".tools/spec/$SPEC/test/core")
     let all: Vec<str> = [core.clone(), "$core/simd"]
     for part in RECENT { all.push(t.at(".tools/spec/$SPEC3/test/core/$part")) }
+    all.push(t.at(".tools/spec/$THREADS_TESTS/$ATOMICS"))
     all
 }
 
@@ -177,7 +182,7 @@ fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
         say("building wasm2go $WASM2GO")
         run(t.go(["install", "github.com/goccy/wasm2go/cmd/wasm2go@$WASM2GO"]))?
     }
-    for (name, commit, part) in [("spec", SPEC, "test/core"), ("spec", SPEC3, "test/core"), ("wasi-testsuite", WASI_TESTS, "tests")] {
+    for (name, commit, part) in [("spec", SPEC, "test/core"), ("spec", SPEC3, "test/core"), ("threads", THREADS_TESTS, ATOMICS), ("wasi-testsuite", WASI_TESTS, "tests")] {
         let dir = t.at(".tools/spec/$commit")
         if exists("$dir/$part") { continue }
         say("fetching the tests in WebAssembly/$name")

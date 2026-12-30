@@ -52,6 +52,8 @@ const IN_MEMORY: u32 = 0xfb
 const FAR: u32 = 0xfc
 /// `a`: number of 64 bits. The same with 32, or the largest one.
 const NARROW: u32 = 0xfd
+/// `a`: address, `b`: the lowest bits of the offset, `c`: the bits that are 0 in their sum, and 8 if the address has 64 bits.
+const ALIGN: u32 = 0xfe
 /// `a`, `b`, `c`: the operands. Stores, 0x36 to 0x3e, hold the offset, the address and the value.
 const MEM_COPY: u32 = 0xe5
 const MEM_FILL: u32 = 0xe6
@@ -85,6 +87,8 @@ const FAIL: u32 = 0xf4
 const CALL: u32 = 0x10
 /// `a`: kind of call, see [[Module.way]], `b`: index or reference, `c`: list.
 const CALL_INDIRECT: u32 = 0x11
+/// `a`: offset, `b`: list of the operands, of which the first is the address, `c`: number of the instruction.
+const ATOMIC: u32 = 0xff
 /// `a`: condition, `b` and `c`: values.
 const SELECT: u32 = 0x1b
 /// `a`: number.

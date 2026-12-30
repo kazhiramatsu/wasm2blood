@@ -103,6 +103,8 @@ struct Body {
     /// How many there are, and a bit for each whether its addresses have 64 bits.
     memories: u64
     wide: u64
+    /// Whether it may use atomic instructions.
+    atomics: bool
     /// 0 if there are none, and 2 if there also are variables for them, which the older instructions do not know.
     exceptions: u64
     /// Whether to write the older instructions.
@@ -138,6 +140,8 @@ fn random_module(mut random: Random, old: bool) -> Module {
     let memories: u64 = if aside.below(3) == 0 { 2 + aside.below(2) } else { 1 }
     let wide = if aside.below(3) == 0 { aside.below(1 << memories) } else { 0 }
     let wide_first = wide & 1 != 0
+    let other = Random { state: random.state ^ 0x2545f491 }
+    let atomics = other.below(3) == 0
     if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
@@ -222,7 +226,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         }
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -399,7 +403,7 @@ priv fn leaves() -> Vec<Vec<u8>> {
 priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
-        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.out.push(0)
     for n in 0..tags.len() {
@@ -418,7 +422,7 @@ priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
-        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
     let last = tags.len() - 1
@@ -920,6 +924,12 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.table_statement()
         return
     }
+    if b.atomics && b.below(5) == 0 {
+        // With a result that nobody needs, as most have in real programs.
+        b.atomic(2 + b.below(7), if b.below(2) == 0 { I32 } else { I64 })
+        b.out.push(0x1a)
+        return
+    }
     if b.exceptions > 0 {
         if depth > 0 && b.below(4) == 0 {
             b.attempt(depth)
@@ -956,6 +966,10 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         if size < 4 { b.out.push(b.below(16 >> size).to_u8()) }
     } else if what <= 6 {
         let (op, ty, align) = STORES[b.below(9)]
+        if b.atomics && (ty == I32 || ty == I64) && b.below(2) == 0 {
+            b.atomic(1, ty)
+            return
+        }
         let memory = b.address()
         b.value(ty, 3)
         b.canon(ty)
@@ -1272,6 +1286,12 @@ priv fn Body.load(mut b: Body, ty: u8) {
         b.out.push(b.below(16 >> size).to_u8())
         return
     }
+    if b.atomics && (ty == I32 || ty == I64) && b.below(2) == 0 {
+        // One that also stores, or compares before that.
+        let kind = b.below(9)
+        b.atomic(if kind == 1 { 0 } else { kind }, ty)
+        return
+    }
     let memory = b.address()
     if ty == V128 {
         let (op, align) = VECTOR_LOADS[b.below(13)]
@@ -1281,6 +1301,24 @@ priv fn Body.load(mut b: Body, ty: u8) {
     }
     let (op, align): (u8, u64) = match ty { I32 => LOADS32[b.below(5)], I64 => LOADS64[b.below(7)], F32 => (0x2a, 2), _ => (0x2b, 3) }
     b.access(op, align, memory)
+}
+
+/// The number of bytes as a power of two, for each width of atomic instructions in the order of their numbers.
+const ATOMIC_SIZES: [u64; 7] = [2, 3, 0, 1, 0, 1, 2]
+
+/// An atomic load for `kind` 0, a store for 1, a comparison for 8 and other changes in between. Their places are always aligned.
+priv fn Body.atomic(mut b: Body, kind: u64, ty: u8) {
+    let width: u64 = if ty == I32 { [0u64, 2, 3][b.below(3)] } else { [1u64, 4, 5, 6][b.below(4)] }
+    let (size, memory) = (ATOMIC_SIZES[width], b.memory())
+    b.value(I32, 2)
+    let mask: i64 = if b.below(4) == 0 { 0x7fff } else { 0xfff }
+    b.masked(mask >> size.to_i64() << size.to_i64())
+    b.widen(memory)
+    if kind > 0 { b.value(ty, 2) }
+    if kind == 8 { b.value(ty, 1) }
+    b.put([0xfe, (16 + 7 * kind + width).to_u8()])
+    b.put(place(memory, size.to_u8()))
+    unsigned(mut b.out, b.below(16) << size)
 }
 
 priv fn Body.value(mut b: Body, ty: u8, most: u64) {
