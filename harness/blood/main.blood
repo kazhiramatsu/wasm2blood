@@ -87,6 +87,68 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-pair" => {
+            t.build_converter()?
+            let dir = t.scratch("handshake_${rest[0]}")?
+            let _ = t.assemble("$dir/pair", r#"(module
+                (memory 1 2 shared)
+                (func (export "update") (param $base i32) (param $left i32) (result i32)
+                    (loop $next
+                        (i32.store (local.get $base)
+                            (i32.add (i32.load (local.get $base)) (i32.const 1)))
+                        (i32.store offset=4 (local.get $base)
+                            (i32.add (i32.load (local.get $base)) (i32.const 7)))
+                        (i32.store offset=8 (local.get $base)
+                            (i32.xor (i32.load offset=4 (local.get $base)) (i32.const 17)))
+                        (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
+                        (br_if $next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))
+                    (i32.load (local.get $base)))
+                (func (export "value") (param i32) (result i32) (i32.atomic.load (local.get 0))))"#)?
+            let lib = Library { module: "pair", options: ["--shared"] }
+            let body = r#"
+  let memory = pair.shared_memory(1, 2)
+  let go = std.sync.Barrier.new(2)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let totals = std.tasks.run_workers(2) { k =>
+      let i = pair.new_in(memory)
+      let _ = go.wait()
+      let answer = pair.update(mut i, (k.to_i32() + 1) * 64, 32768)
+      pair.close_instance(move i)
+      answer
+    }
+    assert totals[0] == 32768 && totals[1] == 32768
+  }
+  let elapsed = std.perf.now_ns() - start
+  let i = pair.new_in(memory)
+  memory.release()
+  let answer = pair.value(mut i, 0)
+  assert answer == 65536
+  for base in [64i32, 128i32] {
+    assert pair.value(mut i, base) == 32768
+    assert pair.value(mut i, base + 4) == 32775
+    assert pair.value(mut i, base + 8) == (32775i32 ^ 17i32)
+  }
+  pair.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${answer}\n")?
+"#
+            let _ = t.build_app(dir, lib, "", body, "")?
+        }
+        "compare-waits" => {
+            t.build_usage()?
+            let expected = ""
+            for round in 0u64..18u64 {
+                for index in 0u64..2u64 {
+                    let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                    let u = t.measure(t.bench("tests/handshake_${rest[0]}_$name/app/app"))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
