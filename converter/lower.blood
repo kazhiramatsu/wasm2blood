@@ -150,8 +150,8 @@ fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32, group: Option<
     }
     for _ in 0..r.u32()? {
         let count = r.u32()?
-        let ty = r.value_type(m.types.len())?
-        if !ty.is_known() || ty == .Exn { fail Unsupported { why: .ValueType } }
+        let ty = m.value_type(mut r)?
+        if !ty.is_known() { fail Unsupported { why: .ValueType } }
         for _ in 0..count {
             w.locals.push(ty)
             w.unassigned.push(ty == .F32 || ty == .F64)
@@ -239,13 +239,13 @@ fn Lower.pop(mut w: Lower) -> Operand {
 }
 
 @inline
-priv fn Lower.unary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
+fn Lower.unary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
     let a = w.pop()
     w.push(Node { kind: op, a: a.id.raw }, ty, Deps { memory: a.deps.memory || traps, ..a.deps }, a.depth + 1)
 }
 
 @inline
-priv fn Lower.binary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
+fn Lower.binary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
     let b = w.pop()
     let a = w.pop()
     let deps = a.deps.union(b.deps)
@@ -559,7 +559,7 @@ priv fn Lower.br_table(mut w: Lower, mut r: Reader) fails { Fault } {
     w.stmt(Node { kind: BR_TABLE, a: index.raw, b: list.raw }, 2)
 }
 
-priv fn Lower.br_if(mut w: Lower, depth: u32) {
+fn Lower.br_if(mut w: Lower, depth: u32) {
     let cond = w.pop().id
     w.spill_memory(w.stack.len())
     let target = w.frames.len() - 1 - depth.to_u64()
@@ -796,7 +796,8 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x13 => {
                 let ty = m.canonical[r.u32()?]
-                w.indirect_tail_call(m, ty, r.u32()?)?
+                let by = w.indirect(m, ty, r.u32()?)
+                w.indirect_tail_call(m, ty, by)?
                 return .DeadCode
             }
             0x1a => {
@@ -807,7 +808,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0x1b => w.select()
             0x1c => {
                 let _ = r.u32()?
-                if !r.value_type(m.types.len())?.is_known() { fail Unsupported { why: .ValueType } }
+                if !m.value_type(mut r)?.is_known() { fail Unsupported { why: .ValueType } }
                 w.select()
             }
             0x23 => {
@@ -834,16 +835,16 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 w.stmt(Node { kind: TABLE_SET, a: index.raw, b: value.raw, c: table }, 0)
             }
             0xd0 => {
-                let ty = r.heap_type(m.types.len())?
+                let ty = m.heap_type(mut r)?
                 if !ty.is_known() { fail Unsupported { why: .ValueType } }
-                w.push_constant(Node { kind: if ty == .ExternRef { I64 } else if ty == .ExnRef { NO_EXCEPTION } else { I32 } }, ty)
+                w.push_constant(Node { kind: match ty.place() { 1 => I64, 5 => NO_EXCEPTION, _ => I32 } }, ty)
             }
             0xd1 => {
-                let ty = w.stack[w.stack.len() - 1].ty
-                if ty.is_exception() { w.unary(TAG_OF, .I32, false) }
-                w.unary(if ty == .ExternRef { 0x50 } else { 0x45 }, .I32, false)
+                let value = w.pop()
+                w.push(w.is_null(value), .I32, value.deps, value.depth + 1)
             }
             0xd2 => w.push_constant(Node { kind: I32, a: r.u32()? + 1 }, .FuncRef)
+            CALL_REF | RETURN_CALL_REF | REF_EQ | REF_AS_NON_NULL | BR_ON_NULL | BR_ON_NON_NULL => { if !w.reference(m, mut r, op)? { return .DeadCode } }
             0x3f => {
                 let memory = r.u32()?
                 w.push(Node { kind: MEM_SIZE, a: memory }, .I32, Deps { memory: true }, 0)
@@ -1130,7 +1131,8 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             }
         }
         0x41 | 0x42 => { let _ = r.signed(64)? }
-        0x07 | 0x08 | 0x09 | 0x18 | 0x0c | 0x0d | 0x10 | 0x12 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2 => { let _ = r.u32()? }
+        0x07 | 0x08 | 0x09 | 0x18 | 0x0c | 0x0d | 0x10 | 0x12 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2 | CALL_REF | RETURN_CALL_REF | BR_ON_NULL | BR_ON_NON_NULL => { let _ = r.u32()? }
+        REF_EQ | REF_AS_NON_NULL => ()
         0xd0 => { if !r.heap_type(0xffff_ffff)?.is_known() { fail Unsupported { why: .ValueType } } }
         0x0e => { for _ in 0..r.u32()?.to_u64() + 1 { let _ = r.u32()? } }
         0x11 | 0x13 => {

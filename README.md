@@ -60,8 +60,7 @@ When you build your program, `blood build --release --lto thin` is worth a try. 
 WebAssembly has references to functions and to things of the host. In Blood, both are plain numbers, and 0 is null. References to exceptions are the exceptions themselves:
 
 - An `externref` is an `i64`. The module can only keep it, pass it on and compare it with null, so what a number stands for is up to you: an index into a `Vec` of your own, for example.
-- A `funcref` is an `i32`. Your program can keep one that it got from the module and hand it back, but has no use for it otherwise.
-
+- A `funcref` is an `i32`. Your program can keep one that it got from the module and hand it back, but has no use for it otherwise. The same goes for references that say which type of function they are for.
 - An `exnref` is an exception, a value of type `Exception`; see [below](#exceptions). `NO_EXCEPTION` is null.
 
 Tables are part of the instance. The first table usually never changes, and then a call through it is a `match` over its entries, which Blood compiles into a jump. Calls through all other tables take one more step: the entry says which function to call.
@@ -281,12 +280,12 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
-| Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but typed references and other exceptions |
+| Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but other exceptions |
 | Threads | own proposal | 🟡 partly | all atomic instructions and shared memories, but only one thread; see [Threads](#threads) |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
-| Typed function references | Wasm 3.0 | later | |
+| Typed function references | Wasm 3.0 | ✅ works | a call of one is a `match` over the functions that it may be; see [References](#references) |
 | Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
 | Wide arithmetic | own proposal | ✅ works | sums, differences and products with 128 bits, in one or two instructions of the processor for each half |
 
@@ -296,12 +295,12 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 61,876 assertions. With `--strict`, wasm2blood runs 60,314 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories, 64-bit memory and typed references to functions from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 61,876 assertions. With `--strict`, wasm2blood runs 60,314 of them and passes them all. The others are out of scope because they
 
 - test the text format, while wasm2blood only reads binaries (1,167),
 - link several modules together that share a memory, a table or variables (354, see below), or import the same memory twice (6),
 - call something invalid that is valid since version 3.0 (23),
-- use typed references, or exceptions that carry other exceptions (6),
+- use what garbage collection has, or exceptions that carry other exceptions (6),
 - expect a stack overflow where Blood needs no stack (5, see below), or
 - fill a table with a reference that the module imports (1).
 

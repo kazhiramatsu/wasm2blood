@@ -3,9 +3,9 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 26] = [
+const TEXTS: [str; 27] = [
     "memory", "memory32", "memory64", "strict", "strict32", "strict64", "segments", "memories", "tables", "simd", "simd_any", "simd_x64"
-    "relaxed_any", "relaxed_x64", "strict_simd", "atomics", "strict_atomics", "doubles", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files", "callbacks"
+    "relaxed_any", "relaxed_x64", "strict_simd", "atomics", "strict_atomics", "doubles", "references", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files", "callbacks"
 ]
 
 /// The source file with these constants.
@@ -53,9 +53,9 @@ const DAMAGED: u64 = 4000
 /// How many modules to try at once.
 const SHARE: u64 = 40
 
-/// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last three
-/// proposals change the meaning of bytes that are wrong in WebAssembly 3.0.
-const FEATURES: str = "all,-stack-switching,-custom-descriptors,-compact-imports"
+/// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last four
+/// proposals give a meaning to bytes that are wrong in WebAssembly 3.0.
+const FEATURES: str = "all,-stack-switching,-custom-descriptors,-compact-imports,-shared-everything-threads"
 
 /// Ways to translate.
 priv fn ways() -> Vec<Vec<str>> {
@@ -68,21 +68,29 @@ priv fn ways() -> Vec<Vec<str>> {
     ]
 }
 
+/// A damaged module, and what it was before.
+priv struct Damage { path: str, what: str }
+
 /// Copies of small modules with a few bytes changed. Most are invalid, which the converter has to notice.
-priv fn damaged(modules: Vec<str>, dir: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+priv fn damaged(modules: Vec<str>, dir: str) -> Vec<Damage> needs { std.sys.Fs } fails { Failure } {
     let small: Vec<Vec<u8>> = []
+    let from: Vec<str> = []
     for path in modules {
         let bytes = read_bytes(path)?
-        if bytes.len() >= 20 && bytes.len() < 100_000 { small.push(bytes) }
+        if bytes.len() < 20 || bytes.len() >= 100_000 { continue }
+        small.push(bytes)
+        from.push(file_name(path))
     }
     // The same modules every time make mistakes easy to repeat.
     let r = Random.new(1)
-    let paths: Vec<str> = []
+    let all: Vec<Damage> = []
     for n in 0..if small.is_empty() { 0 } else { DAMAGED } {
-        let wasm = small[r.below(small.len())].clone()
+        let which = r.below(small.len())
+        let wasm = small[which].clone()
+        let what = from[which].clone()
         for _ in 0..1 + r.below(3) {
             let at = 8 + r.below(wasm.len() - 8)
-            let byte = wasm[at]
+            let (byte, size) = (wasm[at], wasm.len())
             match r.below(6) {
                 0 => { let _ = wasm.remove(at) ?? 0 }
                 1 => wasm.insert(at, r.below(256).to_u8()) ?? ()
@@ -91,12 +99,13 @@ priv fn damaged(modules: Vec<str>, dir: str) -> Vec<str> needs { std.sys.Fs } fa
                 4 => { wasm[at] = 0xff }
                 _ => { wasm[at] = r.below(256).to_u8() }
             }
+            what.push(if wasm.len() < size { ", without byte $at" } else if wasm.len() > size { ", with ${wasm[at]} before byte $at" } else { ", byte $at changed from $byte to ${wasm[at]}" })
         }
         let path = "$dir/damaged-$n.wasm"
         write_bytes(path, wasm)?
-        paths.push(path)
+        all.push(Damage { path, what })
     }
-    paths
+    all
 }
 
 /// Whether two directories have the same files.
@@ -156,7 +165,8 @@ fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fai
         }
     }
     let intact = modules.len()
-    if only.is_empty() { for path in damaged(modules, work)? { modules.push(path.clone()) } }
+    let damages: Vec<Damage> = if only.is_empty() { damaged(modules, work)? } else { [] }
+    for d in damages { modules.push(d.path.clone()) }
 
     let (mistakes, accepted): (Vec<str>, u64) = ([], 0)
     let from = 0u64
@@ -182,6 +192,7 @@ fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fai
                 let k = n - from
                 let (one, more) = (done[2 * k].clone(), done[2 * k + 1].clone())
                 let name = "${file_name(modules[n])} ${std.text.join(list[w], " ")}"
+                if n >= intact { name.push(" (${damages[n - intact].what})") }
                 if one.code != .Some(0) && one.code != .Some(1) {
                     mistakes.push("$name crashes: ${one.err}")
                 } else if one.code != more.code || one.err != more.err || !same_files("$work/a-$k", "$work/b-$k")? {

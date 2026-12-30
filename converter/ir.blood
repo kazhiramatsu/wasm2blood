@@ -91,6 +91,8 @@ const CALL_INDIRECT: u32 = 0x11
 const ATOMIC: u32 = 0xff
 /// `a`: number of the instruction, `b`: list of the operands. Has two results.
 const DOUBLE: u32 = 0xd8
+/// `a`: reference that must not be null, `b`: [[Ty.place]] of its type.
+const SOME: u32 = 0xd9
 /// `a`: condition, `b` and `c`: values.
 const SELECT: u32 = 0x1b
 /// `a`: number.

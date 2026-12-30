@@ -1,0 +1,430 @@
+namespace wasm2blood
+
+// Types of references, and the types of functions, structures and arrays that they refer to.
+//
+// In a [[Ty]], a reference is a number: twice what it refers to, plus one if it may be null. What it refers to is a type of the module,
+// by its canonical index, or one of the general ones below. `funcref`, `externref` and `exnref` are the same as those numbers for them,
+// and always written with their own names, so that equal types compare as equal.
+
+/// The first of the general ones. No module has as many types of its own.
+const GENERAL: u32 = 0x3fff_0000
+const FUNC: u32 = 0x3fff_0000
+const NO_FUNC: u32 = 0x3fff_0001
+const EXTERN: u32 = 0x3fff_0002
+const NO_EXTERN: u32 = 0x3fff_0003
+const EXN: u32 = 0x3fff_0004
+const NO_EXN: u32 = 0x3fff_0005
+const ANY: u32 = 0x3fff_0006
+const EQ: u32 = 0x3fff_0007
+const I31: u32 = 0x3fff_0008
+const STRUCT: u32 = 0x3fff_0009
+const ARRAY: u32 = 0x3fff_000a
+const NO_DATA: u32 = 0x3fff_000b
+const GENERAL_COUNT: u32 = 12
+
+/// No type above this one.
+const NO_TYPE: u32 = 0xffff_ffff
+
+fn reference(to: u32, nullable: bool) -> Ty {
+    match to {
+        FUNC => { if nullable { return .FuncRef } }
+        EXTERN => { if nullable { return .ExternRef } }
+        EXN => { return if nullable { .ExnRef } else { .Exn } }
+        _ => ()
+    }
+    .Ref(to * 2 + (if nullable { 1u32 } else { 0 }))
+}
+
+/// What a reference refers to, and whether it may be null.
+fn Ty.target(t: Ty) -> (u32, bool) {
+    match t {
+        .FuncRef => (FUNC, true)
+        .ExternRef => (EXTERN, true)
+        .ExnRef => (EXN, true)
+        .Exn => (EXN, false)
+        .Ref(code) => (code >> 1, code & 1 != 0)
+        _ => (NO_TYPE, true)
+    }
+}
+
+/// The same reference, but never null.
+fn Ty.some(t: Ty) -> Ty {
+    if t == .Any { return t }
+    let (to, _) = t.target()
+    reference(to, false)
+}
+
+/// Whether every value of type `t` is one of type `want`.
+@inline
+fn Module.fits(m: Module, t: Ty, want: Ty) -> bool { t == want || t == .Any || t.is_reference() && want.is_reference() && m.is_narrower(t, want) }
+
+priv fn Module.is_narrower(m: Module, t: Ty, want: Ty) -> bool {
+    if t == .OtherRef || want == .OtherRef { return true }
+    let (a, may_be_null) = t.target()
+    let (b, takes_null) = want.target()
+    (!may_be_null || takes_null) && m.is_below(a, b)
+}
+
+/// Whether everything that is an `a` is also a `b`.
+fn Module.is_below(m: Module, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    if a < GENERAL {
+        let general = m.types[a].kind.general()
+        if b >= GENERAL { return b == general || general != FUNC && (b == EQ || b == ANY) }
+        let above = m.types[a].parent
+        while above != NO_TYPE {
+            if above == b { return true }
+            above = m.types[above].parent
+        }
+        return false
+    }
+    if b < GENERAL { return a == (if m.types[b].kind == .Func { NO_FUNC } else { NO_DATA }) }
+    match a {
+        NO_FUNC => b == FUNC
+        NO_EXTERN => b == EXTERN
+        NO_EXN => b == EXN
+        NO_DATA => b >= ANY
+        I31 | STRUCT | ARRAY => b == EQ || b == ANY
+        EQ => b == ANY
+        _ => false
+    }
+}
+
+/// The most general type that has everything `to` has: that of all functions, for example.
+fn Module.root(m: Module, to: u32) -> u32 {
+    if to < GENERAL { return if m.types[to].kind == .Func { FUNC } else { ANY } }
+    if to >= ANY { ANY } else { to & ~1u32 }
+}
+
+/// Whether the reference is one to a function.
+fn Module.is_function(m: Module, t: Ty) -> bool {
+    if t == .FuncRef { return true }
+    let .Ref(code) = t else { return false }
+    m.root(code >> 1) == FUNC
+}
+
+/// A value type, whose references name canonical types. Inside a group of types that refer to each other, its own ones are as they
+/// are: those are replaced once it is known whether there has been the same group before.
+fn Module.value_type(m: Module, mut r: Reader) -> Ty fails { Fault } { m.canonical_type(r.value_type(m.limit())?) }
+
+fn Module.heap_type(m: Module, mut r: Reader) -> Ty fails { Fault } { m.canonical_type(r.heap_type(m.limit())?) }
+
+/// How many types may be named here.
+@inline
+priv fn Module.limit(m: Module) -> u64 { if m.group_end > 0 { m.group_end } else { m.types.len() } }
+
+@inline
+priv fn Module.canonical_type(m: Module, ty: Ty) -> Ty {
+    let .Ref(code) = ty else { return ty }
+    if (code >> 1).to_u64() < m.canonical.len() { .Ref(m.canonical[code >> 1] * 2 + (code & 1)) } else { ty }
+}
+
+/// The place of one value of this type in `values`, for blocks that have no type of their own.
+fn Module.single(m: Module, ty: Ty) -> Span {
+    let .Ref(code) = ty else { return Span { at: ty.index().to_u32(), len: 1 } }
+    let to = code >> 1
+    let place = if to < GENERAL { to } else { m.types.len().to_u32() + to - GENERAL }
+    Span { at: m.singles + place * 2 + (code & 1), len: 1 }
+}
+
+/// Once all types are read.
+fn Module.write_singles(mut m: Module) {
+    m.singles = m.values.len().to_u32()
+    let named = m.types.len().to_u32()
+    m.values.reserve((named + GENERAL_COUNT).to_u64() * 2)
+    for i in 0..(named + GENERAL_COUNT) * 2 { m.values.push(.Ref(if i < named * 2 { i } else { i - named * 2 + GENERAL * 2 })) }
+}
+
+// ---- the type section ----
+
+@derive(Copy, Eq)
+pub enum Kind { Func, Struct, Array }
+
+fn Kind.general(k: Kind) -> u32 { match k { .Func => FUNC, .Struct => STRUCT, .Array => ARRAY } }
+
+/// How a field is stored.
+@derive(Copy, Eq)
+pub enum Storage { Whole, Byte, Half }
+
+/// A field of a structure, or what an array has many of.
+@derive(Copy, Eq)
+pub struct FieldType { ty: Ty, storage: Storage, mutable: bool }
+
+fn Module.read_types(mut m: Module, mut r: Reader) fails { Fault, Error } {
+    // The last group with each hash, and for each group the one before it with the same hash.
+    let last: Map<u64, u32> = Map.new()
+    let groups: Vec<TypeGroup> = []
+    let words: Vec<u64> = []
+    for _ in 0..r.u32()? {
+        let count = 1u32
+        let first = m.types.len()
+        if r.is_empty() { fail Fault.Truncated }
+        if r.bytes[r.at] == 0x4e {
+            r.at += 1
+            count = r.u32()?
+        }
+        // Every type takes at least a byte.
+        if count.to_u64() > r.end - r.at { fail Fault.Truncated }
+        m.group_end = first + count.to_u64()
+        let (values, fields, from) = (m.values.len(), m.fields.len(), words.len())
+        for _ in 0..count { m.read_type(mut r)? }
+        for i in first..m.types.len() { m.describe_type(i, first, mut words) }
+        let hash = count.to_u64()
+        for i in from..words.len() { hash = hash.wrapping_mul(31).wrapping_add(words[i] + 1) }
+        let chain: Option<u32> = if last.lookup(hash) is .Some(i) { .Some(i) } else { .None }
+        let same: Option<u32> = .None
+        let other = chain
+        while other is .Some(i) {
+            if std.slice.eq<u64>(words[groups[i].from..groups[i].end], words[from..]) {
+                same = .Some(groups[i].first)
+                break
+            }
+            other = groups[i].before
+        }
+        match same {
+            .Some(like) => {
+                words.truncate(from)
+                m.values.truncate(values)
+                m.fields.truncate(fields)
+                for i in 0..count {
+                    m.canonical.push(like + i)
+                    m.types[first + i.to_u64()] = m.types[like + i]
+                }
+            }
+            .None => {
+                for i in 0..count { m.canonical.push(first.to_u32() + i) }
+                let _ = last.insert(hash, groups.len().to_u32())
+                groups.push(TypeGroup { first: first.to_u32(), from, end: words.len(), before: chain })
+                for i in first..m.types.len() { m.check_parent(m.types[i])? }
+            }
+        }
+    }
+    m.group_end = 0
+}
+
+/// Types that were declared together, and what describes them in `words`.
+@derive(Copy)
+priv struct TypeGroup { first: u32, from: u64, end: u64, before: Option<u32> }
+
+priv fn Module.read_type(mut m: Module, mut r: Reader) fails { Fault } {
+    let form = r.byte()?
+    let (parent, open) = (NO_TYPE, false)
+    if form == 0x50 || form == 0x4f {
+        open = form == 0x50
+        let parents = r.u32()?
+        if parents > 1 { fail Fault.Type }
+        if parents == 1 {
+            parent = r.u32()?
+            // Only one that comes before.
+            if parent.to_u64() >= m.types.len() { fail Fault.Index }
+            if parent.to_u64() < m.canonical.len() { parent = m.canonical[parent] }
+        }
+        form = r.byte()?
+    }
+    if form == 0x5f || form == 0x5e {
+        let at = m.fields.len().to_u32()
+        let count = if form == 0x5f { r.u32()? } else { 1u32 }
+        for _ in 0..count {
+            let field = m.read_field(mut r)?
+            m.fields.push(field)
+        }
+        m.types.push(FuncType { kind: if form == 0x5f { .Struct } else { .Array }, at, params: count, results: 0, unsupported: true, parent, open })
+        return
+    }
+    if form != 0x60 { fail Fault.Type }
+    let (at, unsupported) = (m.values.len(), false)
+    let params = r.u32()?
+    for _ in 0..params {
+        let ty = m.value_type(mut r)?
+        m.values.push(ty)
+    }
+    let results = r.u32()?
+    for _ in 0..results {
+        let ty = m.value_type(mut r)?
+        m.values.push(ty)
+    }
+    for i in at..m.values.len() { if !m.values[i].is_known() { unsupported = true } }
+    m.types.push(FuncType { kind: .Func, at: at.to_u32(), params, results, unsupported, parent, open })
+}
+
+priv fn Module.read_field(m: Module, mut r: Reader) -> FieldType fails { Fault } {
+    if r.is_empty() { fail Fault.Truncated }
+    let storage: Storage = match r.bytes[r.at] { 0x78 => .Byte, 0x77 => .Half, _ => .Whole }
+    let ty: Ty = .I32
+    if storage == .Whole { ty = m.value_type(mut r)? } else { r.at += 1 }
+    let mutable = r.byte()?
+    if mutable > 1 { fail Fault.Type }
+    FieldType { ty, storage, mutable: mutable == 1 }
+}
+
+/// Appends what makes type `i` what it is. Types of the group that starts with `first` count by their place in it.
+priv fn Module.describe_type(m: Module, i: u64, first: u64, mut words: Vec<u64>) {
+    let t = m.types[i]
+    let kind = match t.kind { .Func => 0u64, .Struct => 1, .Array => 2 }
+    words.push(kind | (if t.open { 4u64 } else { 0 }) | t.params.to_u64() << 32)
+    words.push(if t.parent == NO_TYPE { 0 } else { relative(t.parent, first) + 1 } | t.results.to_u64() << 34)
+    if t.kind == .Func {
+        for n in 0..t.params + t.results { words.push(word_of(m.values[t.at + n], first)) }
+    } else {
+        for n in 0..t.params {
+            let f = m.fields[t.at + n]
+            let storage = match f.storage { .Whole => 0u64, .Byte => 1, .Half => 2 }
+            words.push(word_of(f.ty, first) | storage << 40 | (if f.mutable { 1u64 } else { 0 }) << 42)
+        }
+    }
+}
+
+priv fn relative(index: u32, first: u64) -> u64 { if index < GENERAL && index.to_u64() >= first { index.to_u64() - first | 1 << 33 } else { index.to_u64() } }
+
+priv fn word_of(ty: Ty, first: u64) -> u64 {
+    match ty {
+        .Ref(code) => 16 + (relative(code >> 1, first) << 1 | (code & 1).to_u64())
+        _ => ty.index()
+    }
+}
+
+/// Whether a type may be below the one it names.
+priv fn Module.check_parent(m: Module, t: FuncType) fails { Fault } {
+    if t.parent == NO_TYPE { return }
+    let p = m.types[t.parent]
+    if !p.open || p.kind != t.kind { fail Fault.Subtype }
+    if t.kind == .Func {
+        if t.params != p.params || t.results != p.results { fail Fault.Subtype }
+        for i in 0..t.params { if !m.fits(m.values[p.at + i], m.values[t.at + i]) { fail Fault.Subtype } }
+        for i in t.params..t.params + t.results { if !m.fits(m.values[t.at + i], m.values[p.at + i]) { fail Fault.Subtype } }
+        return
+    }
+    if t.params < p.params { fail Fault.Subtype }
+    for i in 0..p.params {
+        let (mine, above) = (m.fields[t.at + i], m.fields[p.at + i])
+        let same = mine.storage == above.storage && mine.mutable == above.mutable
+        if !same || !m.fits(mine.ty, above.ty) || mine.mutable && !m.fits(above.ty, mine.ty) { fail Fault.Subtype }
+    }
+}
+
+/// The type of functions with this index.
+fn Module.signature(m: Module, index: u32) -> FuncType fails { Fault } {
+    if index >= m.types.len() { fail Fault.Index }
+    if m.types[index].kind != .Func { fail Fault.Type }
+    m.types[index]
+}
+
+// ---- instructions ----
+
+const REF_EQ: u8 = 0xd3
+const REF_AS_NON_NULL: u8 = 0xd4
+const BR_ON_NULL: u8 = 0xd5
+const BR_ON_NON_NULL: u8 = 0xd6
+const CALL_REF: u8 = 0x14
+const RETURN_CALL_REF: u8 = 0x15
+
+fn Validator.reference(mut v: Validator, m: Module, mut r: Reader, op: u8, func: u32) fails { Fault } {
+    match op {
+        REF_EQ => for _ in 0..2 { v.take(m, reference(EQ, true))? }
+        REF_AS_NON_NULL => {
+            let ty = v.pop_reference()?
+            v.insists = true
+            v.stack.push(ty.some())
+        }
+        BR_ON_NULL => {
+            let types = v.label(r.u32()?)?
+            let ty = v.pop_reference()?
+            v.pop_all(m, types)?
+            v.push_all(m, types)
+            v.stack.push(ty.some())
+        }
+        BR_ON_NON_NULL => {
+            let types = v.label(r.u32()?)?
+            if types.len == 0 || !m.values[types.end() - 1].is_reference() { fail Fault.Mismatch }
+            let ty = v.pop_reference()?
+            if !m.fits(ty.some(), m.values[types.end() - 1]) { fail Fault.Mismatch }
+            let others = Span { at: types.at, len: types.len - 1 }
+            v.pop_all(m, others)?
+            v.push_all(m, others)
+        }
+        // CALL_REF and RETURN_CALL_REF
+        _ => {
+            let index = r.u32()?
+            let t = m.signature(index)?
+            let to = m.canonical[index]
+            v.take(m, reference(to, true))?
+            v.by_reference = true
+            v.note_indirect(m, to * 2 + 1, op == RETURN_CALL_REF, func)
+            v.called(m, t, op == RETURN_CALL_REF)?
+        }
+    }
+    if op == REF_EQ { v.stack.push(.I32) }
+}
+
+/// Any reference, or `Any` where there may be whatever is asked for.
+fn Validator.pop_reference(mut v: Validator) -> Ty fails { Fault } {
+    let ty = v.pop_any()?
+    if !ty.is_reference() && ty != .Any { fail Fault.Mismatch }
+    ty
+}
+
+/// A `call_indirect` or `call_ref` of this kind.
+fn Validator.note_indirect(mut v: Validator, m: Module, way: u32, is_last: bool, func: u32) {
+    if !v.scanning { return }
+    if !v.indirect.contains(way) { v.indirect.push(way) }
+    if !m.tags.is_empty() { if is_last { v.expose(.Indirect(way), func) } else { v.risk(.Indirect(way), func) } }
+    if is_last { v.tails.push(Tail { from: func, to: way, indirect: true }) }
+}
+
+/// Whether what follows can be reached.
+fn Lower.reference(mut w: Lower, m: Module, mut r: Reader, op: u8) -> bool fails { Unsupported, Fault } {
+    match op {
+        REF_EQ => w.binary(I32_EQ, .I32, false)
+        REF_AS_NON_NULL => w.some()
+        BR_ON_NULL => {
+            let depth = r.u32()?
+            let value = w.kept_top()
+            w.push(w.is_null(value), .I32, value.deps, 1)
+            w.br_if(depth)
+            w.stack.push(Operand { ty: value.ty.some(), ..value })
+        }
+        BR_ON_NON_NULL => {
+            let depth = r.u32()?
+            let value = w.kept_top()
+            w.stack.push(value)
+            w.push(w.is_null(value), .I32, value.deps, 1)
+            w.unary(I32_EQZ, .I32, false)
+            w.br_if(depth)
+            let _ = w.pop()
+        }
+        _ => {
+            let ty = m.canonical[r.u32()?]
+            if op == RETURN_CALL_REF {
+                w.indirect_tail_call(m, ty, Indirect { way: ty * 2 + 1, index: w.pop().id })?
+                return false
+            }
+            w.call(m, ty, 0, .Some(Indirect { way: ty * 2 + 1, index: w.pop().id }), false)?
+        }
+    }
+    true
+}
+
+const I32_EQZ: u32 = 0x45
+const I32_EQ: u32 = 0x46
+const I64_EQZ: u32 = 0x50
+
+/// The reference on top, now in a slot, as it is used more than once.
+priv fn Lower.kept_top(mut w: Lower) -> Operand {
+    w.spill(w.stack.len() - 1)
+    w.pop()
+}
+
+/// Whether the reference is null.
+fn Lower.is_null(mut w: Lower, value: Operand) -> Node {
+    if value.ty.place() == 5 { return Node { kind: I32_EQZ, a: w.ir.node(Node { kind: TAG_OF, a: value.id.raw }).raw } }
+    Node { kind: if value.ty.place() == 1 { I64_EQZ } else { I32_EQZ }, a: value.id.raw }
+}
+
+/// Traps if the reference on top is null.
+fn Lower.some(mut w: Lower) {
+    let ty = w.stack[w.stack.len() - 1].ty
+    let (to, may_be_null) = ty.target()
+    if !may_be_null { return }
+    let value = w.pop()
+    w.push(Node { kind: SOME, a: value.id.raw, b: ty.place().to_u32() }, reference(to, false), Deps { memory: true, ..value.deps }, value.depth + 1)
+}

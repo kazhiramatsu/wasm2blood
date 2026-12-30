@@ -1,9 +1,9 @@
 namespace wasm2blood
 
-/// A value type. `Exn` is an `exnref` that is never null, and `OtherRef` stands for all reference types of newer proposals. Only the
-/// validator needs that and `Any`.
+/// A value type. `Exn` is an `exnref` that is never null, `Ref` any other reference, see references.blood, and `OtherRef` stands for the
+/// reference types of newer proposals. Only the validator needs that and `Any`.
 @derive(Copy, Eq)
-pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, ExnRef, Exn, OtherRef, Any }
+pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, ExnRef, Exn, OtherRef, Any, Ref(u32) }
 
 /// The types of variables, by [[Ty.place]].
 const TYPES: [Ty; 6] = [.I32, .I64, .F32, .F64, .V128, .ExnRef]
@@ -26,6 +26,7 @@ fn Ty.index(t: Ty) -> u64 {
         .Exn => 8
         .OtherRef => 9
         .Any => 10
+        .Ref(code) => 11 + code.to_u64()
     }
 }
 
@@ -37,26 +38,30 @@ fn Ty.place(t: Ty) -> u64 {
         .FuncRef => 0
         .ExnRef | .Exn => 5
         .ExternRef | .OtherRef | .Any => 1
+        .Ref(code) => match code >> 1 { EXTERN | NO_EXTERN => 1, NO_EXN => 5, _ => 0 }
         _ => t.index()
     }
 }
 
 /// Whether it can be translated.
 @inline
-fn Ty.is_known(t: Ty) -> bool { t.index() < 9 }
+fn Ty.is_known(t: Ty) -> bool { !(t is .OtherRef | .Any) }
 
-/// Whether a value of type `t` may go where `want` is asked for. How newer reference types relate to others is not
-/// checked: a function that uses one is never translated.
 @inline
-fn Ty.fits(t: Ty, want: Ty) -> bool {
-    t == want || t == .Any || t == .Exn && want == .ExnRef || t == .OtherRef && want.is_reference() || want == .OtherRef && t.is_reference()
+fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .ExnRef | .Exn | .OtherRef | .Ref(_) }
+
+@inline
+fn Ty.is_exception(t: Ty) -> bool { t is .ExnRef | .Exn || t is .Ref(code) && code >> 1 == NO_EXN }
+
+/// Whether a variable of this type has a value from the start.
+@inline
+fn Ty.has_default(t: Ty) -> bool {
+    match t {
+        .Exn => false
+        .Ref(code) => code & 1 != 0
+        _ => true
+    }
 }
-
-@inline
-fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .ExnRef | .Exn | .OtherRef }
-
-@inline
-fn Ty.is_exception(t: Ty) -> bool { t is .ExnRef | .Exn }
 
 /// The type in Blood. Functions with other references only trap, so there anything will do.
 fn Ty.name(t: Ty) -> str { TYPE_NAMES[t.place()] }
@@ -114,6 +119,8 @@ pub enum Fault {
     NoMemory
     Declared
     DataCount
+    Subtype
+    Unset
 }
 
 fn Fault.text(f: Fault) -> str {
@@ -130,6 +137,8 @@ fn Fault.text(f: Fault) -> str {
         .Count => "function and code section have inconsistent lengths"
         .Constant => "constant expression required"
         .Duplicate => "duplicate export name"
+        .Subtype => "a type does not match the one it extends"
+        .Unset => "uninitialized local"
         .Start => "start function has parameters or results"
         .Opcode => "unknown opcode"
         .Mismatch => "type mismatch"

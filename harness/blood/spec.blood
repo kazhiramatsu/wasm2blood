@@ -251,15 +251,19 @@ priv fn argument(c: Constant) -> Option<str> {
         "f64" => .Some(", std.f64.from_bits(std.u64.black_box(${low}u64))")
         "externref" => .Some(", ${low}u64.to_i64()")
         // The only one that a script can give.
-        "funcref" => if low == 0 { .Some(", 0i32") } else { .None }
+        "funcref" | "nullfuncref" | "anyref" | "nullref" => if low == 0 { .Some(", 0i32") } else { .None }
         "exnref" => if low == 0 { .Some(", PACKAGE.NO_EXCEPTION") } else { .None }
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }
 }
 
-const KINDS: [(str, u8); 8] = [
+const KINDS: [(str, u8); 17] = [
     ("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF), ("exnref", EXNREF)
+    ("nullfuncref", FUNCREF), ("nullexternref", EXTERNREF), ("nullexnref", EXNREF), ("anyref", ANYREF), ("eqref", ANYREF), ("i31ref", ANYREF)
+    ("structref", ANYREF), ("arrayref", ANYREF), ("nullref", ANYREF)
 ]
+
+priv fn is_reference(ty: u8) -> bool { ty == FUNCREF || ty == EXTERNREF || ty == EXNREF || ty == ANYREF }
 
 /// What a call has to give, or nothing if that cannot be compared.
 priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
@@ -268,7 +272,7 @@ priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
     let all: Vec<Vec<Pattern>> = []
     for n in 0..results.len() {
         let ty = expected[n].ty()
-        if !KINDS.any({ k => k.0 == ty && k.1 == results[n] }) { return .None }
+        if !(ty == "refnull" && is_reference(results[n])) && !KINDS.any({ k => k.0 == ty && k.1 == results[n] }) { return .None }
         all.push(expected[n].patterns()?)
     }
     .Some(.Bits(all))
@@ -276,7 +280,7 @@ priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
 
 /// The bits of a result as a number of type u64. Vectors have two.
 priv fn as_bits(value: str, ty: u8) -> str {
-    if ty == FUNCREF { return "(if $value == 0 { 0u64 } else { 1u64 })" }
+    if ty == FUNCREF || ty == ANYREF { return "(if $value == 0 { 0u64 } else { 1u64 })" }
     if ty == EXNREF { return "(if $value.tag == 0 { 0u64 } else { 1u64 })" }
     let how = match ty { I32 => ".to_u32().to_u64()", I64 | EXTERNREF => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => "" }
     "$value$how"

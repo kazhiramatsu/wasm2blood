@@ -3,7 +3,7 @@ namespace wasm2blood
 // Constant expressions, and what a module imports besides functions. The value of such an import is only known when an instance is
 // made, and so is that of an expression with one.
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum Init {
     /// The raw bits.
     Known(Bits)
@@ -52,14 +52,14 @@ fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault
                     _ => Term { ty: global.ty, bits: Bits { low: 0 }, known: false }
                 }
             }
-            0xd0 => Term { ty: r.heap_type(m.types.len())?, bits: Bits { low: 0 }, known: true }
+            0xd0 => Term { ty: m.heap_type(mut r)?, bits: Bits { low: 0 }, known: true }
             0xd2 => {
                 let func = r.u32()?
                 if func >= m.funcs.len() { fail Fault.Index }
                 m.referenced.push(func)
                 m.targets.push(func)
                 m.declare(func)
-                Term { ty: .FuncRef, bits: Bits { low: func.to_u64() + 1 }, known: true }
+                Term { ty: reference(m.funcs[func], false), bits: Bits { low: func.to_u64() + 1 }, known: true }
             }
             0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => {
                 if below.is_empty() { fail Fault.StackEmpty }
@@ -80,18 +80,17 @@ fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Init fails { Fault
         top = .Some(next)
     }
     let .Some(result) = top else { fail Fault.Mismatch }
-    if !below.is_empty() || !result.ty.fits(want) { fail Fault.Mismatch }
+    if !below.is_empty() || !m.fits(result.ty, want) { fail Fault.Mismatch }
     if result.known { .Known(result.bits) } else { .Code(Span { at: start.to_u32(), len: (r.at - start).to_u32() }) }
 }
 
 fn literal(ty: Ty, bits: Bits) -> str {
+    if ty.is_reference() { return match ty.place() { 1 => "${bits.low}u64.to_i64()", 5 => "NO_EXCEPTION", _ => "${bits.low}u32.to_i32()" } }
     match ty {
-        .I64 | .ExternRef => "${bits.low}u64.to_i64()"
+        .I64 => "${bits.low}u64.to_i64()"
         .F32 => "std.f32.from_bits(${bits.low}u32)"
         .F64 => "std.f64.from_bits(${bits.low}u64)"
         .V128 => "v128_const(${bits.low}u64, ${bits.high}u64)"
-        // Only null is a constant.
-        .ExnRef | .Exn => "NO_EXCEPTION"
         _ => "${bits.low}u32.to_i32()"
     }
 }

@@ -1,11 +1,11 @@
 --- a/converter/module.blood
 +++ b/converter/module.blood
-@@ -460,7 +460,7 @@
+@@ -508,7 +508,7 @@ fn Module.fill_table(mut m: Module) {
  /// Decides which tables there are while the module runs, once all functions are read.
  fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
      m.kept = Vec.filled(m.tables.len(), false)
 -    m.fixed = m.tables.is_empty() || !c.written[0]
 +    m.fixed = m.tables.is_empty() || c.written.len() > 0
-     // Segments whose place is not known yet.
-     for s in m.elements {
-         if s.mode != .Active || s.base is .None { continue }
+     // One that is not empty at the start has more entries than its segments say.
+     if !m.tables.is_empty() && m.tables[0].init != .Known(Bits { low: 0 }) {
+         m.kept[0] = true

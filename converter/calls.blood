@@ -17,6 +17,9 @@ pub struct Calls {
     vectors: bool = false
     atomics: bool = false
     doubles: bool = false
+    /// Whether there are calls of references.
+    by_reference: bool = false
+    insists: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
     /// See [[Validator]].
@@ -80,6 +83,8 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     if more.vectors { c.vectors = true }
     if more.atomics { c.atomics = true }
     if more.doubles { c.doubles = true }
+    if more.insists { c.insists = true }
+    if more.by_reference { c.by_reference = true }
     if more.inits { c.inits = true }
     if more.exceptions { c.exceptions = true }
     c.throwing.append_copy(more.throwing)
@@ -192,8 +197,8 @@ fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, shields: Vec<
             if !is_shielded(shields, shield, Shield { from: func, to, indirect: true }) { edges.push(Caller { to: count + m.way(to), from: func }) }
         }
     }
-    for e in m.table { if live[e.func] { edges.push(Caller { to: e.func, from: count + m.funcs[e.func] * 2 }) } }
-    if m.keeps { for func in m.targets { if live[func] { edges.push(Caller { to: func, from: count + m.funcs[func] * 2 + 1 }) } } }
+    for e in m.table { if live[e.func] { m.write_ways(e.func, count, mut edges) } }
+    for func in m.targets { if live[func] { m.write_ways(func, count + 1, mut edges) } }
 
     // The callers of each, in one list.
     let nodes = m.funcs.len() + m.types.len() * 2
@@ -358,4 +363,14 @@ fn roots(m: Module) -> Vec<u32> {
     if m.start is .Some(func) { all.push(func) }
     all.append_copy(m.referenced)
     all
+}
+
+/// Kinds of indirect calls that `func` may be the target of: those for its type, and for all that this one extends. They are numbered
+/// from `first` on.
+priv fn Module.write_ways(m: Module, func: u32, first: u32, mut edges: Vec<Caller>) {
+    let ty = m.funcs[func]
+    while ty != NO_TYPE {
+        edges.push(Caller { to: func, from: first + ty * 2 })
+        ty = m.types[ty].parent
+    }
 }
