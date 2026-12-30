@@ -1,7 +1,7 @@
 namespace wasm2blood
 
-// Atomic instructions. A package runs in one thread at a time, as Blood has nothing for a memory that several of them use at once.
-// So loads and stores are the ordinary ones, and all others are functions of the runtime.
+// With --shared every access uses the same lock, including ordinary loads and stores.
+// Without it, the instance has its memory to itself.
 
 const NOTIFY: u32 = 0
 const WAIT32: u32 = 1
@@ -65,6 +65,7 @@ priv fn Validator.exact_argument(mut v: Validator, m: Module, mut r: Reader, log
 fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } {
     let op = r.u32()?
     if op == FENCE {
+        // The lock already puts every pair of shared accesses in order.
         let _ = r.byte()?
         return true
     }
@@ -80,6 +81,7 @@ fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } 
         return true
     }
     let (kind, width) = ((op - FIRST_ACCESS) / 7, WIDTHS[(op - FIRST_ACCESS) % 7])
+    if w.shared { w.spill_top(if kind == 0 { 1 } else if kind == COMPARE { 3 } else { 2 }) }
     if kind == 0 {
         let address = w.pop()
         let (id, near) = w.place(m, w.aligned(m, address.id, (offset, memory, width.log)), memory, offset)
@@ -134,6 +136,22 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
     let address = ir.item(operands, 0)
     let kind = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) / 7 }
     let width = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) % 7 }
+    if e.shared && n.c < FIRST_ACCESS {
+        // Wait must sleep outside the lock. The runtime registers the waiter
+        // under the lock and checks the address there, just like notify.
+        e.put(if n.c == NOTIFY { "shared_notify" } else if n.c == WAIT32 { "shared_wait32" } else { "shared_wait64" })
+        e.put("(g.shared, ")
+        e.value(ir, address)
+        e.put(", ")
+        e.number(n.a)
+        for i in 1..ir.count(operands) {
+            e.put(", ")
+            e.value(ir, ir.item(operands, i))
+        }
+        e.put(")")
+        return
+    }
+    e.open_memory()
     e.put(if kind == COMPARE { EXCHANGES[width] } else if kind > 0 { CHANGES[width] } else if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" })
     if e.strict { e.put("_in") }
     e.put(if kind > 0 { "(mut " } else { "(" })

@@ -17,6 +17,7 @@ pub struct Options {
     family: Option<Family>
     allow_unsupported: bool
     strict: bool
+    shared: bool = false
     /// Write SIMD for x64 rather than ARM.
     x64: bool
     state_machines: bool
@@ -144,6 +145,10 @@ priv fn invalid(m: Module, wasm: [u8], found: Vec<Option<Damaged>>) fails { Erro
 priv struct Choice { allocator: Allocator, family: Family, note: str }
 
 priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> Choice fails { Error } {
+    if options.shared {
+        if options.allocator == .Fast || options.family.is_some() { fail Error { message: "--shared keeps the module's own malloc" } }
+        return Choice { allocator: .Original, family: Family {}, note: "shared memory" }
+    }
     if options.allocator == .Original { return Choice { allocator: .Original, family: Family {}, note: "requested" } }
     if m.heap {
         // Their memories are not where the arena would be.
@@ -199,7 +204,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data_files = split_data(m, wasm, mut data)
     let imports = import_names(m, wasm)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, x64: options.x64
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
@@ -265,9 +270,9 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let shift = if p.module.heap { 1u32 } else { 0 }
-    let lower = Lower { strict: p.strict, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
+    let lower = Lower { strict: p.strict, shared: p.shared, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
     let emit = Emit {
-        out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone(), throws: p.asks.throws.clone()
+        out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, state_machines: p.state_machines, comparing: p.comparing.clone(), throws: p.asks.throws.clone()
         exception_words: p.module.exception_words, collects: p.asks.collects.clone(), shift
     }
     while queue.take() is .Some(index) {
@@ -395,6 +400,16 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     m.settle_objects(calls)
     m.settle_tables(calls)?
     m.check_wasi(wasm)?
+    if options.shared {
+        if m.memories.len() != 1 || m.wide || !m.memories[0].shared {
+            fail Error { message: "--shared needs exactly one memory, declared shared with 32-bit addresses" }
+        }
+        for i in 0..m.imported() {
+            if wasi_call(m, wasm, i).is_some() || answer_allocator(m, wasm, i).is_some() {
+                fail Error { message: "--shared does not support WASI or wasmify callbacks" }
+            }
+        }
+    }
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
     let plan = make_plan(move m, wasm, calls, options, move choice)

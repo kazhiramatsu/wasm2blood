@@ -79,6 +79,7 @@ priv struct Case { depth: u32, value: u32 }
 pub struct Lower {
     ir: Arena = Arena {}
     strict: bool = false
+    shared: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
     /// Some instruction may read a local with a floating-point number that nothing has been assigned to.
@@ -219,7 +220,9 @@ fn Lower.zero(mut w: Lower, ty: Ty) -> NodeId {
 fn Lower.push(mut w: Lower, node: Node, ty: Ty, deps: Deps, depth: u8) {
     let id = w.ir.node(node)
     w.stack.push(Operand { id, ty, deps, depth, constant: false })
-    if depth > MAX_EXPR_DEPTH { w.spill(w.stack.len() - 1) }
+    // Another thread can change shared bytes or grow the memory between any two
+    // instructions. Never delay a read, even if its only consumer is a drop.
+    if depth > MAX_EXPR_DEPTH || w.shared && deps.memory { w.spill(w.stack.len() - 1) }
 }
 
 @inline
@@ -701,11 +704,13 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
         w.unary(kind, s.out, may_trap(op))
     } else if op >= 0x28 && op <= 0x35 {
         let (offset, memory) = r.place()?
+        if w.shared { w.spill_top(1) }
         let address = w.pop()
         let (id, near) = w.place(m, address.id, memory, offset)
         w.push(Node { kind, a: near, b: id.raw }, LOADED[op - 0x28], Deps { memory: true, ..address.deps }, address.depth + 1)
     } else if op >= 0x36 && op <= 0x3e {
         let (offset, memory) = r.place()?
+        if w.shared { w.spill_top(2) }
         w.before_change(memory)
         let value = w.pop().id
         let (address, near) = w.place(m, w.pop().id, memory, offset)
@@ -950,6 +955,7 @@ priv fn Lower.grown(mut w: Lower, grow: Node, wide: bool) {
 
 priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
     let op = r.u32()?
+    if w.shared && (op == 8 || op == 10 || op == 11) { w.spill_top(3) }
     if op <= 7 {
         w.unary(0xd0 + op, if op < 4 { .I32 } else { .I64 }, false)
         return
@@ -1049,6 +1055,7 @@ priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported
     let .Some(op) = vector_number(r.u32()?, w.strict) else { fail Unsupported { why: .Opcode } }
     let s = SHAPES[op]
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
+    if w.shared && accesses { w.spill_top(s.count.to_u32()) }
     let (offset, memory) = if accesses { r.place()? } else { (0u64, 0u32) }
     let node = Node { kind: VECTOR + op }
     if s.form is .Lane | .LoadLane | .StoreLane { node.kind |= r.byte()?.to_u32() << 16 }
