@@ -87,6 +87,38 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "inspect-100" => {
+            t.build_converter()?
+            if !line.words.contains("--again") { t.make_random(100, 157)? }
+            let scripts = read_tests(t.programs("fuzz"), [])?
+            let hits = 0u64
+            let selected: Vec<Test> = []
+            for one in scripts {
+                let steps: Vec<Step> = []
+                for step in one.steps {
+                    if step.kind == "module" { hits += 1 }
+                    if hits != 157 { continue }
+                    if one.binary(step) is .Some(path) {
+                        say("source $path in ${one.name}")
+                        write_text(t.programs("defect.wat"), output(t.wasm_tools(["print", path.clone()])?)?)?
+                        write_bytes(t.programs("defect.wasm"), read_bytes(path)?)?
+                    }
+                    steps.push(step.clone())
+                }
+                if !steps.is_empty() {
+                    write_text(t.programs("defect.json"), std.json.encode(Script { commands: steps.clone() }))?
+                    selected.push(Test { steps, ..one.clone() })
+                }
+            }
+            assert selected.len() == 1
+            let dir = t.programs("m156")
+            make_dir(dir)?
+            let path = t.programs("defect.wasm")
+            let options: Vec<str> = ["--name", "m156", "--keep-malloc", "--allow-unsupported", "-j", "1", "--strict", "--restructure"]
+            let which = if line.words.contains("--previous") { "previous" } else { "flat" }
+            run(program(t.converter(), [path.clone(), "-o", "$dir/$which", "--state-machines"]).with(options))?
+            run(program(t.converter(), [path.clone(), "-o", "$dir/tree"]).with(options))?
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
