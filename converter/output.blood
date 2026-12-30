@@ -88,7 +88,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
 priv fn write_exceptions(mut out: std.bytes.Bytes, m: Module) {
     out.push_str("\n/// An exception: the number of its tag, and its values as raw bits. In a reference that is null, all of that is 0.\n@derive(Copy) pub struct Exception { tag: i32")
     for i in 0..m.exception_words { out.push_str(", x$i: i64") }
-    out.push_str(" }\n\nconst NO_EXCEPTION: Exception = Exception { tag: 0i32")
+    out.push_str(" }\n\npub const NO_EXCEPTION: Exception = Exception { tag: 0i32")
     for i in 0..m.exception_words { out.push_str(", x$i: 0i64") }
     out.push_str(" }\n\n/// A function comes back with this if there is an exception, which is in `G.thrown`.\npriv enum Thrown { Thrown }\n")
 }

@@ -91,6 +91,8 @@ pub struct Module {
     tag_exports: Vec<TagExport> = []
     /// How many numbers of 64 bits the values of an exception take at most.
     exception_words: u32 = 0
+    /// Whether every exception has the first tag.
+    is_only_tag: bool = false
     pages: u64 = 0
     max_pages: Option<u64> = .None
     /// The filled entries of the first table at the start, by index.
@@ -207,6 +209,8 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
     if m.memories > 1 { fail Error { message: "several memories are not supported" } }
+    m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
+    if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
     m
 }
 
@@ -342,9 +346,6 @@ priv fn Module.import_tag(mut m: Module, wasm: [u8], name: Import) {
     }
     m.tag_imports.push(name)
 }
-
-/// Whether there is no other tag, so that every exception has this one.
-fn Module.is_only_tag(m: Module) -> bool { m.tags.len() == 1 && m.tag_imports.is_empty() }
 
 fn Module.tag_values(m: Module, tag: u32) -> Span { m.types[m.tags[tag].ty].params_span() }
 

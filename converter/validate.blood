@@ -281,7 +281,7 @@ priv fn Validator.try_table(mut v: Validator, m: Module, mut r: Reader) fails { 
         if kind > 3 { fail Fault.Control }
         let (tag, values) = if kind < 2 {
             let tag = v.tag(m, mut r)?
-            (if m.is_only_tag() { ALL_TAGS } else { m.tags[tag].id }, m.tag_values(tag))
+            (if m.is_only_tag { ALL_TAGS } else { m.tags[tag].id }, m.tag_values(tag))
         } else {
             (ALL_TAGS, NOTHING)
         }

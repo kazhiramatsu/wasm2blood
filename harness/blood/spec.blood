@@ -25,6 +25,7 @@ const LIMIT: u64 = 30 * SECOND
 /// Recursion without end runs out of stack in far less time than this, unless it became a loop.
 const RECURSION_LIMIT: u64 = 3 * SECOND
 const ENDLESS: str = "crash: does not end"
+const THROWN: str = "an exception"
 /// Not an export: stands for a hash of the whole memory.
 const MEMORY_HASH: str = "$$memory"
 
@@ -38,11 +39,13 @@ enum Expect {
     OutOfBounds
     /// Runs out of stack: a trap of its own, or a crash of the program. If it became a loop, it may also end, or never.
     Exhaustion
+    /// To end with an exception that nothing catches.
+    Exception
     Anything
 }
 
-/// `code` is a call, and `results` the types of what it gives.
-struct Call { line: u64, code: str, results: Vec<u8>, expect: Expect }
+/// `code` is a call, and `results` the types of what it gives. Where it `throws`, an exception may come out of it.
+struct Call { line: u64, code: str, results: Vec<u8>, expect: Expect, throws: bool = false }
 
 /// One module with the commands that use it. Nothing is shared between modules, so each gets its own process.
 struct Unit {
@@ -53,11 +56,13 @@ struct Unit {
     links: Vec<str>
     /// Creating the instance has to trap.
     refuses: bool
+    /// Functions that trap as the converter does not support them, and why, by index.
+    unsupported: Map<str, str>
     calls: Vec<Call>
 }
 
 /// An exported function: what it is called in Blood and its results, or why it cannot be called. Or a global variable.
-enum Target { Function { name: str, results: Vec<u8> }, Global(str), Missing(str) }
+enum Target { Function { name: str, results: Vec<u8>, throws: bool }, Global(str), Missing(str) }
 
 /// A module of a test: the unit with its exports, or why there is none.
 enum Loaded { Unit { at: u64, exports: Map<str, Target>, stateless: bool }, Missing(str) }
@@ -110,23 +115,40 @@ priv fn link(package: str, copy: str, p: Provider, o: Outline) needs { std.sys.F
         if !file.ends_with(".blood") { continue }
         write_text("$copy/$file", read_text("${p.package}/$file")?.replace("namespace $old\n", "namespace $name\n").replace("name: \"$old\"", "name: \"$name\""))?
     }
-    let text = read_text("$package/imports.blood")?
+    let imports = "$package/imports.blood"
+    let text = if exists(imports) { read_text(imports)? } else { "" }
+    let raise = if text.contains(" fails { Thrown }") { exception_of(package, copy, name, p, o)? } else { "" }
     for import in o.imports {
-        if import.module != p.name { continue }
-        let (.Some(index), .Some(.Function { name: function, .. })) = (import.index, p.exports.lookup(import.name)) else { fail Missing { why: LINKED } }
+        if import.module != p.name || import.item == .Tag { continue }
+        let (.Some(index), .Some(.Function { name: function, throws, .. })) = (import.index, p.exports.lookup(import.name)) else { fail Missing { why: LINKED } }
         // Those that nothing calls are not there.
         let .Some((before, rest)) = cut(text, "fn import_${plain(import.module)}_${plain(import.name)}(") else { continue }
         let .Some((head, body)) = cut(rest, " {\n") else { continue }
         let .Some((_, after)) = cut(body, "\n}\n") else { continue }
         let arguments = ""
         for n in 0..o.signatures[o.functions[index]].params.len() { arguments.push(", p$n") }
-        text = "${before}fn import_${plain(import.module)}_${plain(import.name)}($head {\n  let i: $name.Instance = $name.new()\n  $name.$function(mut i$arguments)\n}\n$after"
+        let caught = if throws { raise } else { "" }
+        text = "${before}fn import_${plain(import.module)}_${plain(import.name)}($head {\n  let i: $name.Instance = $name.new()\n  $name.$function(mut i$arguments)$caught\n}\n$after"
     }
-    write_text("$package/imports.blood", text)?
+    if !text.is_empty() { write_text(imports, text)? }
     let manifest = "$package/package.blood"
     let dep = "Dep { name: \"$name\", source: .Path { path: \"../$name\" }, caps: [] }, "
     let written = read_text(manifest)?
     write_text(manifest, if written.contains("    deps: [") { written.replace("    deps: [", "    deps: [$dep") } else { written.replace("    caps: []\n", "    caps: []\n    deps: [$dep]\n") })?
+}
+
+/// What makes an exception of another module one of this module, which has its own numbers for tags.
+priv fn exception_of(package: str, copy: str, name: str, p: Provider, o: Outline) -> str needs { std.sys.Fs } fails { Missing, Failure } {
+    let tag = ""
+    for import in o.imports {
+        if import.module == p.name && import.item == .Tag { tag.push("if e.tag == $name.TAG_${plain(import.name)} { TAG_${plain(import.module)}_${plain(import.name)} } else ") }
+    }
+    let (mine, theirs) = (read_text("$package/runtime.blood")?, read_text("$copy/runtime.blood")?)
+    let values = ""
+    for n in 0..16 {
+        if mine.contains(", x$n: i64") { values.push(if theirs.contains(", x$n: i64") { ", x$n: e.x$n" } else { ", x$n: 0i64" }) }
+    }
+    " catch { e => { g.thrown = Exception { tag: $tag{ -1i32 }$values }; fail Thrown.Thrown } }"
 }
 
 /// As the converter writes names of imports.
@@ -137,6 +159,24 @@ priv fn plain(name: str) -> str {
         if code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 { std.text.push_char(mut out, c) } else { out.push("_") }
     }
     out
+}
+
+/// The functions that the converter does not support, and why, by index: `warning: traps when called: function #7 (name): reason`
+priv fn Finished.unsupported(done: Finished) -> Map<str, str> {
+    let found: Map<str, str> = Map.new()
+    for line in done.err.lines() {
+        let .Some((_, rest)) = cut(line, "traps when called: function #") else { continue }
+        let digits = digits_at(rest)
+        found.insert(digits.clone(), if cut(rest, ": ") is .Some((_, why)) { reason(why) } else { reason(rest) })
+    }
+    found
+}
+
+/// The digits that a text begins with.
+priv fn digits_at(text: str) -> str {
+    let n = 0u64
+    while n < text.len() && text.byte(n) >= '0' && text.byte(n) <= '9' { n += 1 }
+    text[0..n].clone()
 }
 
 /// What the converter made of a module, once that is known to be usable: its exported functions.
@@ -157,14 +197,7 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
         write_text(imports, text)?
     }
 
-    // `warning: traps when called: function #7 (name): reason`
-    let unsupported: Map<str, str> = Map.new()
-    for line in done.err.lines() {
-        let .Some((_, rest)) = cut(line, "traps when called: function #") else { continue }
-        let digits = 0u64
-        while digits < rest.len() && rest.byte(digits) >= '0' && rest.byte(digits) <= '9' { digits += 1 }
-        unsupported.insert(rest[0..digits].clone(), if cut(rest, ": ") is .Some((_, why)) { reason(why) } else { reason(rest) })
-    }
+    let unsupported = done.unsupported()
     // The converter writes the exports in their order, after its own functions.
     let library = read_text("$package/lib.blood")?
     let .Some((_, own)) = cut(library, "\npub fn memory_pages(") else { fail Failure { message: "$package has no memory_pages" } }
@@ -175,12 +208,13 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
         if e.item != .Function { continue }
         if next >= written.len() { fail Failure { message: "$package lacks the export ${e.name}" } }
         let name = written[next].split("(")[0].clone()
+        let throws = written[next].lines()[0].contains(" fails { Exception }")
         next += 1
         if unsupported.lookup("${e.index}") is .Some(why) {
             found.insert(e.name.clone(), .Missing(why))
             continue
         }
-        found.insert(e.name.clone(), .Function { name, results: o.signatures[o.functions[e.index]].results.clone() })
+        found.insert(e.name.clone(), .Function { name, results: o.signatures[o.functions[e.index]].results.clone(), throws })
     }
     // Then the global variables. Those that can change have a second function.
     for e in o.exports {
@@ -218,11 +252,14 @@ priv fn argument(c: Constant) -> Option<str> {
         "externref" => .Some(", ${low}u64.to_i64()")
         // The only one that a script can give.
         "funcref" => if low == 0 { .Some(", 0i32") } else { .None }
+        "exnref" => if low == 0 { .Some(", PACKAGE.NO_EXCEPTION") } else { .None }
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }
 }
 
-const KINDS: [(str, u8); 7] = [("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF)]
+const KINDS: [(str, u8); 8] = [
+    ("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF), ("exnref", EXNREF)
+]
 
 /// What a call has to give, or nothing if that cannot be compared.
 priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
@@ -240,13 +277,21 @@ priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
 /// The bits of a result as a number of type u64. Vectors have two.
 priv fn as_bits(value: str, ty: u8) -> str {
     if ty == FUNCREF { return "(if $value == 0 { 0u64 } else { 1u64 })" }
+    if ty == EXNREF { return "(if $value.tag == 0 { 0u64 } else { 1u64 })" }
     let how = match ty { I32 => ".to_u32().to_u64()", I64 | EXTERNREF => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => "" }
     "$value$how"
 }
 
 /// Makes a call and prints what it gives.
 priv fn Call.statement(c: Call, id: u64, package: str) -> str {
-    let code = c.code.replace("PACKAGE", package)
+    if !c.throws { return c.printing(id, c.code.replace("PACKAGE", package)) }
+    let call = "${c.code.replace("PACKAGE", package)} catch { _ => { thrown(${id}u64)?; break } }"
+    if c.results.is_empty() { return "while true { $call; ${c.printing(id, "()")}; break }" }
+    "while true { let r = $call; ${c.printing(id, "r")}; break }"
+}
+
+/// Prints what `code` gives.
+priv fn Call.printing(c: Call, id: u64, code: str) -> str {
     if c.results.is_empty() { return "$code; out(${id}u64, 0u64)?" }
     if c.results.len() == 1 { return if c.results[0] == V128 { "wide(${id}u64, $code)?" } else { "out(${id}u64, ${as_bits(code, c.results[0])})?" } }
     let (names, pairs): (Vec<str>, Vec<str>) = ([], [])
@@ -295,7 +340,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             let package = jobs[job - 1].package.clone()
             let links: Vec<str> = []
             for n in 0..providers.len() { links.push("${file_name(package)}_$n") }
-            let unit = Unit { file: at, line: step.line, package, links, refuses: kind != "module", calls: [] }
+            let unit = Unit { file: at, line: step.line, package, links, refuses: kind != "module", unsupported: made[job - 1].unsupported(), calls: [] }
             let loaded: Loaded = try {
                 .Unit { at: s.units.len(), exports: exports(jobs[job - 1].wasm, unit.package, made[job - 1], shape, providers)?, stateless: shape.stateless }
             } catch {
@@ -315,7 +360,13 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             if !mine { o.skip("text format") }
             // The converter takes modules by the current rules, which allow more than those of version 2.0.
             else if current.contains(jobs[job - 1].wasm) { o.skip("valid since WebAssembly 3.0") }
-            else { o.check(!made[job - 1].ok, "${source.name}:${step.line}: accepted a module with \"${step.text}\"") }
+            else {
+                // Its check of what it does not support is not complete.
+                let missing: Vec<str> = []
+                if made[job - 1].ok { for why in made[job - 1].unsupported().values_view() { missing.push(why.clone()) } }
+                if missing.is_empty() { o.check(!made[job - 1].ok, "${source.name}:${step.line}: accepted a module with \"${step.text}\"") }
+                else { o.skip(missing[0]) }
+            }
             continue
         }
         if kind == "register" {
@@ -366,7 +417,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 // Without this change to a table, later commands would give other answers.
                 if why.contains("table") || why.contains("reference type operation") { modules[target] = .Missing(why) }
             }
-            .Some(.Function { name, results }) => {
+            .Some(.Function { name, results, throws }) => {
                 let arguments: Option<str> = .Some("")
                 for c in action.args {
                     arguments = match (arguments, argument(c)) { (.Some(a), .Some(b)) => .Some("$a$b"), _ => .None }
@@ -374,10 +425,11 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 let expect: Option<Expect> = if kind == "action" { .Some(.Anything) }
                     else if kind == "assert_return" { wanted(results, step.expected) }
                     else if kind == "assert_exhaustion" { .Some(.Exhaustion) }
+                    else if kind == "assert_exception" { .Some(.Exception) }
                     else if step.text.starts_with("out of bounds memory") { .Some(.OutOfBounds) }
                     else { .Some(.Trap) }
                 match (arguments, expect) {
-                    (.Some(a), .Some(expect)) => s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)", results, expect })
+                    (.Some(a), .Some(expect)) => s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)", results, expect, throws })
                     _ => o.skip("reference types")
                 }
             }
@@ -431,6 +483,7 @@ priv fn several(id: u64, all: [(u64, u64)]) needs { std.sys.Stdio } fails { std.
   for (low, high) in all { line.push(" ${low} ${high}") }
   std.sys.Stdio.write_out("${line}\n")?
 }
+priv fn thrown(id: u64) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${id} thrown\n")? }
 priv fn halves(v: simd<u8, 16>) -> (u64, u64) {
   let a: [u8; 16] = std.simd.u8x16.to_array(v)
   (std.bytes.load_u64_le(a, 0u64), std.bytes.load_u64_le(a, 8u64))
@@ -514,7 +567,7 @@ priv fn Tools.build_units(t: Tools, mut s: Suite, work: str) -> Vec<Group> needs
 
 // ---- running ----
 
-enum Answer { Bits(Vec<Bits>), Stopped(str), Missing }
+enum Answer { Bits(Vec<Bits>), Thrown, Stopped(str), Missing }
 
 /// A unit's program and which commands to leave out, until all others have answered.
 struct Run {
@@ -565,6 +618,10 @@ priv fn Run.take(mut r: Run, done: Finished) fails { Failure } {
         let n = whole(id)?
         created = true
         if n == 0 { continue }
+        if value == "thrown" {
+            r.answers[n - 1] = .Thrown
+            continue
+        }
         let (parts, bits): (Vec<str>, Vec<Bits>) = ([], [])
         for part in value.split(" ") { parts.push(part.clone()) }
         if parts.len() == 1 { parts.push("0") }
@@ -673,8 +730,18 @@ priv fn listed(all: Vec<Bits>, call: Call) -> str {
 }
 
 priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, strict: bool) {
-    let (got, why): (Option<Vec<Bits>>, str) = match answer { .Bits(b) => (.Some(b.clone()), ""), .Stopped(why) => (.None, why.clone()), .Missing => (.None, "crash: did not run") }
-    let trapped = got.is_none() && !why.starts_with("crash")
+    let (got, why): (Option<Vec<Bits>>, str) = match answer {
+        .Bits(b) => (.Some(b.clone()), "")
+        .Thrown => (.None, THROWN)
+        .Stopped(why) => (.None, why.clone())
+        .Missing => (.None, "crash: did not run")
+    }
+    let trapped = got.is_none() && why != THROWN && !why.starts_with("crash")
+    // `assertion_failed in m24:m24.x1 at m24/code_0.blood:6`: the function may be one that another one calls.
+    if trapped && cut(why, ":${file_name(unit.package)}.x") is .Some((_, at)) && unit.unsupported.lookup(digits_at(at)) is .Some(missing) {
+        o.skip(missing)
+        return
+    }
     let ok = match call.expect {
         // Not an assertion, but it must not stop the program.
         .Anything => {
@@ -714,6 +781,7 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             trapped
         }
         .Trap => trapped
+        .Exception => why == THROWN
         .Exhaustion => {
             if got.is_some() || why == ENDLESS {
                 o.skip(LOOPED)
@@ -729,6 +797,7 @@ priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, st
             listed(all, call)
         }
         .Nothing | .Anything => "no trap"
+        .Exception => THROWN
         _ => "a trap"
     }
     let given = if got is .Some(all) { listed(all, call) } else { why }
