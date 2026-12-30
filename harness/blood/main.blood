@@ -87,6 +87,70 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-mask" => {
+            t.build_converter()?
+            for task in ["dot8", "abs_neg", "popcnt", "splat"] {
+                let dir = t.scratch("loop_${rest[0]}_$task")?
+                let module = if task == "dot8" { "simd" } else { "simd_ops" }
+                let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+                let lib = Library { module: module.clone(), options }
+                let body = if task == "dot8" { r#"
+  let i = simd.new()
+  simd.prepare(mut i)
+  let p = simd.output(mut i)
+  let count = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 3u64 }
+  let best = 0xffff_ffff_ffff_ffffu64
+  for _ in 0u64..count {
+    let start = std.perf.now_ns()
+    simd.dot8(mut i)
+    best = std.num.min(best, std.perf.now_ns() - start)
+  }
+  std.sys.Stdio.write_out("${best} ${fnv(simd.bytes(i, p, 262144i32))}\n")?
+"# } else { r#"
+  let i = MODULE.new()
+  let p = MODULE.output(mut i)
+  MODULE.LOOP(mut i, 0i32)
+  let count = if std.sys.Env.arg(0u64).is_some() { 300i32 } else { 20000i32 }
+  let start = std.perf.now_ns()
+  MODULE.LOOP(mut i, count)
+  let elapsed = std.perf.now_ns() - start
+  std.sys.Stdio.write_out("${elapsed} ${fnv(MODULE.bytes(i, p, 8192i32))}\n")?
+"# }
+                let _ = t.build_app(dir, lib, "", body.replace("MODULE", module).replace("LOOP", task), ", std.sys.Env")?
+            }
+        }
+        "compare-mask" => {
+            t.build_usage()?
+            for task in ["dot8", "abs_neg", "popcnt", "splat"] {
+                let expected = ""
+                let count = false
+                for round in 0u64..11u64 {
+                    for index in 0u64..2u64 {
+                        let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                        let u = t.measure(t.bench("tests/loop_${name}_$task/app/app"))?
+                        let values = u.out.trim().split(" ")
+                        if expected.is_empty() { expected = values[1].clone() }
+                        assert expected == values[1]
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { count = true; "unavailable" }
+                        say("$task $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                    }
+                }
+                if count && std.os.host_arch_raw() is .Some(.X86_64) {
+                    let few = ""
+                    for name in ["before", "after"] {
+                        let app = t.programs("tests/loop_${name}_$task/app/app")
+                        let report = t.programs("$name.callgrind")
+                        let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone(), "short"]))?
+                        let answer = out.trim().split(" ")[1].clone()
+                        if few.is_empty() { few = answer.clone() }
+                        assert few == answer
+                        for row in read_text(report)?.lines() {
+                            if row.starts_with("summary:") { say("count $task $name $row") }
+                        }
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
