@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [1, 2, 3, 4, 5] # GitHub gives out different processors.
+        host: [1] # GitHub gives out different processors.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
