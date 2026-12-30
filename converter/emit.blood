@@ -65,7 +65,7 @@ pub struct Emit {
     /// Accesses compare with the current size of the memory.
     strict: bool
     shared: bool = false
-    /// This run of scalar instructions already holds the shared memory lock.
+    /// This run of instructions already holds the shared memory lock.
     priv held: bool = false
     /// Groups available by number of accesses, up to GROUP_LENGTH.
     priv groups: [u32; 65] = [0u32; 65]
@@ -750,7 +750,7 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.arithmetic(ir, id, n)
     } else if op >= 0x28 && op <= 0x35 {
         e.put(LOADS[op - 0x28])
-        e.put(if e.held { "_held(" } else if e.strict { "_in(" } else { "(" })
+        e.start_load()
         e.address(ir, node_id(n.b), n.a)
         e.end_access(ir, node_id(n.b))
     } else if op >= VECTOR {
@@ -1015,8 +1015,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
     e.put(VECTOR_NAMES[n.kind & 255])
     if accesses {
-        e.put(if e.strict { "_in(" } else { "(" })
-        if !e.shared && (s.form is .Store | .StoreLane) { e.put("mut ") }
+        if s.form is .Store | .StoreLane { e.start_store() } else { e.start_load() }
         e.address(ir, node_id(n.b), n.a)
         if s.count > 1 {
             e.put(", ")
@@ -1048,11 +1047,8 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
         e.put(", ")
         e.number(n.kind >> 16)
     }
-    if accesses && e.strict && !e.shared {
-        e.put(", ")
-        e.pages(ir.memory_of(node_id(n.b)))
-    }
-    e.put(if quiet != 0 { "))" } else { ")" })
+    if accesses { e.end_access(ir, node_id(n.b)) }
+    else { e.put(if quiet != 0 { "))" } else { ")" }) }
 }
 
 /// Whether `n` takes a lane of at most 32 bits out of a vector.
@@ -1254,8 +1250,12 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
     e.put(")")
 }
 
-/// Within a group the lock already lends the bytes. A single shared store
-/// takes a handle instead and locks only after evaluation of its operands.
+/// Within a group the lock already lends the bytes. A single shared access
+/// takes a handle and locks only after evaluation of its operands.
+fn Emit.start_load(mut e: Emit) {
+    e.put(if e.held { "_held(" } else if e.strict { "_in(" } else { "(" })
+}
+
 fn Emit.start_store(mut e: Emit) {
     e.put(if e.held { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
 }
@@ -1428,63 +1428,92 @@ priv fn Emit.limit_groups(mut e: Emit) {
 }
 
 /// Only local computations that cannot call a function or need the lock.
-priv fn scalar_operand(ir: Arena, id: NodeId) -> bool {
+priv fn local_operand(ir: Arena, id: NodeId) -> bool {
     let n = ir.get(id)
     if n.kind >= 0x45 && n.kind <= 0xc4 {
-        return scalar_operand(ir, node_id(n.a)) && (SIGNATURES[n.kind].count != 2 || scalar_operand(ir, node_id(n.b)))
+        return local_operand(ir, node_id(n.a)) && (SIGNATURES[n.kind].count != 2 || local_operand(ir, node_id(n.b)))
+    }
+    if n.kind >= VECTOR {
+        let s = shape_at(n.kind)
+        if s.form is .Load | .Store | .LoadLane | .StoreLane { return false }
+        let operands = s.operands()
+        return (operands & 1 == 0 || local_operand(ir, node_id(n.a))) &&
+            (operands & 2 == 0 || local_operand(ir, node_id(n.b))) &&
+            (operands & 4 == 0 || local_operand(ir, node_id(n.c)))
     }
     match n.kind {
         LOCAL | SLOT | I32 | I64 | F32 | F64 => true
-        ALIGN | IN_MEMORY | FAR => scalar_operand(ir, node_id(n.a))
+        ALIGN | IN_MEMORY | FAR => local_operand(ir, node_id(n.a))
         _ => false
     }
 }
 
-/// End just past the last scalar access, before any call, branch, wait or
+/// A load, store or atomic update. Waiting and notifying must take the lock themselves.
+priv fn group_access(ir: Arena, v: Node) -> bool {
+    if v.kind >= 0x28 && v.kind <= 0x3e {
+        return local_operand(ir, node_id(v.b)) && (v.kind < 0x36 || local_operand(ir, node_id(v.c)))
+    }
+    if v.kind >= VECTOR {
+        let s = shape_at(v.kind)
+        return (s.form is .Load | .Store | .LoadLane | .StoreLane) &&
+            local_operand(ir, node_id(v.b)) && (s.count == 1 || local_operand(ir, node_id(v.c)))
+    }
+    if v.kind != ATOMIC || v.c < FIRST_ACCESS { return false }
+    let operands = list_id(v.b)
+    for i in 0..ir.count(operands) { if !local_operand(ir, ir.item(operands, i)) { return false } }
+    true
+}
+
+/// End just past the last access, before any call, branch, wait or
 /// operation on the page count. Lower spills operands of shared accesses.
 priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
     let (stop, accesses) = (first, 0u32)
     let end = first + std.num.min(ir.count(list) - first, GROUP_LENGTH)
     for i in first..end {
         let n = ir.get(ir.item(list, i))
-        if n.kind >= 0x36 && n.kind <= 0x3e {
-            if !scalar_operand(ir, node_id(n.b)) || !scalar_operand(ir, node_id(n.c)) { break }
-            stop = i + 1
-            accesses += 1
-        } else if n.kind == SET_SLOT || n.kind == SET_LOCAL {
+        if n.kind == SET_SLOT || n.kind == SET_LOCAL {
             let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
-            let v = ir.get(value)
-            if v.kind >= 0x28 && v.kind <= 0x35 && scalar_operand(ir, node_id(v.b)) { stop = i + 1; accesses += 1 }
-            else if first == i || !scalar_operand(ir, value) { break }
-        } else { break }
+            if !group_access(ir, ir.get(value)) {
+                if first == i || !local_operand(ir, value) { break }
+                continue
+            }
+        } else if !group_access(ir, n) { break }
+        stop = i + 1
+        accesses += 1
     }
     (stop, accesses)
+}
+
+/// A group cannot leave the current state. Return the index of the first
+/// statement left to write, unchanged if there is no group here.
+priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
+    if e.cost + GROUP_COST > MAX_COST { return first }
+    let (stop, accesses) = lock_until(ir, list, first)
+    if accesses < 2 { return first }
+    let lock = e.groups[accesses] > 0
+    if lock {
+        e.groups[accesses] -= 1
+        e.line()
+        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+        e.open(GROUP_COST)
+        e.held = true
+    }
+    for j in first..stop { e.stmt(ir, ir.item(list, j)) }
+    if lock {
+        e.held = false
+        e.close(GROUP_COST)
+        e.put(" }")
+    }
+    stop
 }
 
 priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = false) {
     let i = 0u32
     while i < ir.count(list) {
         if e.max_cost > e.give_up { return }
-        if e.shared && e.cost + GROUP_COST <= MAX_COST {
-            let (stop, accesses) = lock_until(ir, list, i)
-            if accesses >= 2 {
-                let lock = e.groups[accesses] > 0
-                if lock {
-                    e.groups[accesses] -= 1
-                    e.line()
-                    e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
-                    e.open(GROUP_COST)
-                    e.held = true
-                }
-                for j in i..stop { e.stmt(ir, ir.item(list, j)) }
-                if lock {
-                    e.held = false
-                    e.close(GROUP_COST)
-                    e.put(" }")
-                }
-                i = stop
-                continue
-            }
+        if e.shared {
+            let stop = e.group(ir, list, i)
+            if stop > i { i = stop; continue }
         }
         let id = ir.item(list, i)
         if function_end && i + 1 == ir.count(list) && ir.get(id).kind == RETURN {
@@ -1840,6 +1869,14 @@ priv fn Emit.state_machine(mut e: Emit, ir: Arena, body: ListId, returns: bool) 
         match task {
             .Items { list, index } => {
                 if index == ir.count(list) { continue }
+                if e.shared {
+                    let stop = e.group(ir, list, index)
+                    if stop > index {
+                        e.ended = false
+                        e.tasks.push(.Items { list, index: stop })
+                        continue
+                    }
+                }
                 e.tasks.push(.Items { list, index: index + 1 })
                 e.flat_stmt(ir, ir.item(list, index))
             }
