@@ -49,12 +49,13 @@ fn Tools.bench(t: Tools, path: str) -> Program { program(t.programs(path), []).i
 struct Engine { name: str, program: Program }
 
 fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fails { Failure } {
-    let all: Vec<Engine> = [Engine { name: "blood", program: t.bench("blood/app/bench") }]
-    let is_new = THROWING.to_vec().contains(workload) || TAILS.to_vec().contains(workload) || WIDE.to_vec().contains(workload) || OBJECTS.to_vec().contains(workload)
+    let objects = OBJECTS.to_vec().contains(workload)
+    let all: Vec<Engine> = [Engine { name: "blood", program: t.bench(if objects { "blood-gc/app/bench" } else { "blood/app/bench" }) }]
+    let is_new = THROWING.to_vec().contains(workload) || TAILS.to_vec().contains(workload) || WIDE.to_vec().contains(workload) || objects
     if !is_new { for mode in go_modes() { all.push(Engine { name: mode.name.clone(), program: t.bench("${mode.name}/bench") }) } }
     if !is_new && t.wavm().is_some() { all.push(Engine { name: "wavm", program: t.bench("wavm-bench") }) }
     for name in RUNTIMES {
-        if name == "wasmer" && (WIDE.to_vec().contains(workload) || OBJECTS.to_vec().contains(workload)) { continue }
+        if name == "wasmer" && (WIDE.to_vec().contains(workload) || objects) { continue }
         if t.runtime(name)?.is_some() { all.push(Engine { name: name.clone(), program: t.bench("$name-bench") }) }
     }
     if !WITHOUT_SOURCE.to_vec().contains(workload) {
@@ -78,18 +79,24 @@ fn Tools.build_programs(t: Tools) needs { Machine } fails { Failure } {
     t.build_usage()?
     t.build_native()?
     t.write_data(t.programs("data"), t.programs("native/zstd"))?
-    t.build_blood()?
+    t.build_blood(false)?
+    t.build_blood(true)?
     t.build_go()?
     t.build_wavm()?
     for name in RUNTIMES { if t.runtime(name)? is .Some(dir) { t.build_runtime(name, dir)? } }
 }
 
-priv fn Tools.build_blood(t: Tools) needs { Machine } fails { Failure } {
-    let dir = t.programs("blood")
+priv fn uses_objects(module: str) -> bool { module == "objects" || module == "box2d" }
+
+/// Keep the Java program and the collector out of the executable measured against
+/// wasm2go. Even unused code in that executable contributes to its peak memory.
+priv fn Tools.build_blood(t: Tools, objects: bool) needs { Machine } fails { Failure } {
+    let dir = t.programs(if objects { "blood-gc" } else { "blood" })
     make_dir("$dir/app")?
     let (members, deps) = ("", "")
     let suited: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
     for p in packages() {
+        if uses_objects(p.module) != objects { continue }
         let imports = "$dir/${p.name}/imports.blood"
         remove(imports)?
         run(program(t.converter(), [t.module(p.module), "-o", "$dir/${p.name}"]).with(p.options).with(suited))?
@@ -99,7 +106,7 @@ priv fn Tools.build_blood(t: Tools) needs { Machine } fails { Failure } {
     }
     write_text("$dir/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
     write_text("$dir/app/package.blood", "Package {\n    name: \"bench\"\n    version: \"0.1.0\"\n    entry: \"bench.main\"\n    deps: [$deps]\n}\n")?
-    write_text("$dir/app/main.blood", bench_source(read_text(t.at("harness/programs/bench.blood"))?))?
+    write_text("$dir/app/main.blood", bench_source(read_text(t.at("harness/programs/bench.blood"))?, objects))?
     run(t.blood(["build", "bench.main", "--symbols", "-o", "bench"]).in_dir("$dir/app"))?
 }
 
@@ -117,9 +124,13 @@ priv fn sqlite_imports(stubs: str) -> str fails { Failure } {
 }
 
 /// Expands the templates in `bench.blood`: a block from `// KIND …` to `// END` is repeated for each package.
-priv fn bench_source(template: str) -> str {
+priv fn bench_source(template: str, objects: bool) -> str {
     let (out, calls, block, kind) = ("", "", "", "")
+    let skip = false
     for line in template.lines() {
+        if line == "// MAIN ONLY" { skip = objects; continue }
+        if line == "// BOTH" { skip = false; continue }
+        if skip { continue }
         if kind.is_empty() {
             for k in ["HASH", "ZSTD", "CJSON", "HEAP", "PROGRAMS", "LOOPS"] { if line.starts_with("// $k ") { kind = k.clone() } }
             if kind.is_empty() { out.push("$line\n") }
@@ -146,6 +157,7 @@ priv fn bench_source(template: str) -> str {
             }
         } else if kind == "PROGRAMS" {
             for (module, names) in [("simd", SIMD.to_vec()), ("errors", THROWING.to_vec()), ("tails", TAILS.to_vec()), ("wide", WIDE.to_vec()), ("objects", OBJECTS[0..3].to_vec()), ("box2d", ["box2d"])] {
+                if uses_objects(module) != objects { continue }
                 // Whatever the program throws, it catches.
                 let caught = if module == "errors" { " catch { _ => { assert false } }" } else { "" }
                 let runs = ""
@@ -175,6 +187,19 @@ priv fn bench_source(template: str) -> str {
         block = ""
     }
     out.replace("  // DISPATCH\n", calls)
+}
+
+test "each workload has a single benchmark executable" {
+    provide { Machine } {
+        let template = read_text(tools().at("harness/programs/bench.blood"))?
+        for objects in [false, true] {
+            let source = bench_source(template, objects)
+            for p in packages() {
+                let included = uses_objects(p.module) == objects
+                assert source.contains("${p.name}.new(") == included
+            }
+        }
+    }
 }
 
 priv fn Tools.build_go(t: Tools) needs { Machine } fails { Failure } {
