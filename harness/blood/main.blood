@@ -65,6 +65,18 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "browser" => {
+            t.build_converter()?
+            let dir = t.at("target/browser")
+            warn("Translating browser module")
+            run(program(t.converter(), ["$dir/sample.wasm", "-o", "$dir/sample"]))?
+            let build = t.prepare_workspace(dir, ["sample"], "namespace app\npub fn main() { let _i = sample.new() }\n")?
+            t.build_usage()?
+            warn("Building the application")
+            let built = t.measure(build)?
+            warn("Built with ${built.peak_mb} MB")
+            warn("Built the application")
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
