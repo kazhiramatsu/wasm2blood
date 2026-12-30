@@ -120,7 +120,9 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         if p.shared_with is .None {
             // A client can create a fresh memory with different limits. Check
             // each module's own limits when it actually attaches in new_in.
-            out.push_str("priv const SHARED_LIMIT: i32 = ${p.module.reserved() >> 16}i32\npriv const SHARED_WIDE: bool = $wide\n")
+            let limit = if wide { TOO_MANY_PAGES } else { 65536u64 }
+            let grow = if wide { MAX_PAGES } else { limit }
+            out.push_str("priv const SHARED_LIMIT: i32 = ${limit}i32\npriv const SHARED_GROW_LIMIT: i32 = ${grow}i32\npriv const SHARED_WIDE: bool = $wide\n")
             write_copies(mut out, SHARING, wide, ["address", "at"])
         }
         write_copies(mut out, ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["at", "len"])
@@ -785,7 +787,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         if p.shared_with is .None {
             reserve_after(mut names, SHARING, "fn ")
             reserve_after(mut names, SHARING, "struct ")
-            for name in ["SHARED_LIMIT", "SHARED_WIDE"] { let _ = names.insert(hash_of(name)) }
+            for name in ["SHARED_LIMIT", "SHARED_GROW_LIMIT", "SHARED_WIDE"] { let _ = names.insert(hash_of(name)) }
         }
         reserve_after(mut names, ATTACHMENT, "fn ")
         if wasi { reserve_after(mut names, WASI_SHARED, "priv fn ") }
