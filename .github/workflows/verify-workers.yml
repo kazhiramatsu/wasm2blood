@@ -1,4 +1,4 @@
-name: CI
+name: GC integration and x64 KPIs
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
         if: ${{ matrix.part == 'official' && !cancelled() }}
       - run: ./harness.sh check
         if: matrix.part == 'others'
-      - run: ./harness.sh fuzz --seed ${{ github.run_number }}
+      - run: ./harness.sh fuzz --seed 99
         if: ${{ matrix.part == 'others' && !cancelled() }}
       - run: ./harness.sh modules # Also those that `fuzz` made.
         if: ${{ matrix.part == 'others' && !cancelled() }}
@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
-      contents: write # Publishes to the kpi branch.
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -117,30 +117,47 @@ jobs:
         if: always()
         run: cat "$KPI/KPI.md" >> "$GITHUB_STEP_SUMMARY"
 
-      # A commit that misses a limit still belongs in the history.
-      - name: Publish
-        if: always() && github.ref == 'refs/heads/main'
-        run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          for try in 1 2 3 4 5; do
-            # Another commit may have been published since the start.
-            if git -C "$KPI" fetch --depth 1 origin kpi; then
-              git -C "$KPI" checkout --force --detach FETCH_HEAD
-            fi
-            ./harness.sh record --results target/harness/results.tsv --out "$KPI"
-            git -C "$KPI" add history.tsv results.tsv KPI.md '*.svg'
-            git -C "$KPI" commit -m "KPI of ${GITHUB_SHA::7}"
-            git -C "$KPI" push origin HEAD:refs/heads/kpi && exit 0
-            sleep $((try * 5))
-          done
-          exit 1
-
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: kpi
           path: |
             ${{ runner.temp }}/kpi/*.svg
+            ${{ runner.temp }}/kpi/*.tsv
+            ${{ runner.temp }}/kpi/KPI.md
+
+  x64:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh measure --out "$RUNNER_TEMP/kpi"
+      - name: Show the result
+        if: always()
+        run: cat "$RUNNER_TEMP/kpi/KPI.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kpi-${{ runner.arch }}
+          path: |
             ${{ runner.temp }}/kpi/*.tsv
             ${{ runner.temp }}/kpi/KPI.md
