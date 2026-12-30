@@ -96,3 +96,19 @@
       (local.get $b)))
 )
 (assert_return (invoke "chain" (i64.const 19) (v128.const f32x4 0 -0 nan:0x1 7)) (v128.const f32x4 -0 0 1 7))
+
+;; A comparison mask can feed a scalar select after extracting a lane.
+;; Neither a tie nor an unordered comparison selects the input.
+(module
+  (func (export "below_zero") (param $x f32) (result f32)
+    (select (local.get $x) (f32.const 0)
+      (i32x4.extract_lane 2 (f32x4.lt (f32x4.splat (local.get $x)) (v128.const f32x4 0 0 0 0)))))
+  (func (export "above_zero") (param $x f64) (result f64)
+    (select (local.get $x) (f64.const -0)
+      (i32.wrap_i64 (i64x2.extract_lane 1 (f64x2.gt (f64x2.splat (local.get $x)) (f64x2.splat (f64.const -0))))))))
+(assert_return (invoke "below_zero" (f32.const -0)) (f32.const 0))
+(assert_return (invoke "below_zero" (f32.const nan:0x1)) (f32.const 0))
+(assert_return (invoke "below_zero" (f32.const -0x1p-149)) (f32.const -0x1p-149))
+(assert_return (invoke "above_zero" (f64.const 0)) (f64.const -0))
+(assert_return (invoke "above_zero" (f64.const nan:0x1)) (f64.const -0))
+(assert_return (invoke "above_zero" (f64.const 0x1p-1074)) (f64.const 0x1p-1074))
