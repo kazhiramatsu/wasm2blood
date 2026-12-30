@@ -1,0 +1,30 @@
+name: Check the x86 code for splat, abs and popcount with and without host CPU selection
+on: [push]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Account for the cost of each SIMD loop on the same processor
+        run: |
+          for op in popcnt abs_neg splat; do
+            ./harness.sh build-loop before "$op"
+            BLOOD_CPU=native ./harness.sh build-loop after "$op"
+            ./harness.sh compare-loop "$op"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: code-${{ matrix.profile }}
+          path: target/harness/tests/loop_*/*.asm

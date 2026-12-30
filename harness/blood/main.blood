@@ -65,6 +65,61 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-loop" => {
+            t.build_converter()?
+            let dir = t.scratch("loop_${rest[0]}_${rest[1]}")?
+            let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+            let lib = Library { module: "simd_ops", options }
+            let body = r#"
+  let i = simd_ops.new()
+  let p = simd_ops.output(mut i)
+  simd_ops.LOOP(mut i, 0i32)
+  let start = std.perf.now_ns()
+  simd_ops.LOOP(mut i, 20000i32)
+  let elapsed = std.perf.now_ns() - start
+  std.sys.Stdio.write_out("${elapsed} ${fnv(simd_ops.bytes(i, p, 8192i32))}\n")?
+"#
+            let app = t.build_app(dir, lib, "", body.replace("LOOP", rest[1]), "")?
+            let code = output(program("objdump", ["-d", "--no-show-raw-insn", "-Mintel", app]))?
+            write_text("$dir/hot.asm", code)?
+            let print = 0u64
+            for line in code.lines() {
+                if line.contains("vpopcntb") || line.contains("vpabsb") || line.contains("vpshufb") || line.contains("vpbroadcastb") {
+                    if print == 0 { print = 36 }
+                }
+                if print > 0 { say(line); print -= 1 }
+            }
+        }
+        "compare-loop" => {
+            t.build_usage()?
+            let expected = ""
+            for round in 0u64..11u64 {
+                for index in 0u64..2u64 {
+                    let name = if (index + round) % 2 == 0 { "before" } else { "after" }
+                    let u = t.measure(t.bench("tests/loop_${name}_${rest[0]}/app/app"))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
+        "count-loop" => {
+            let expected = ""
+            for name in ["before", "after"] {
+                let app = t.programs("tests/loop_${name}_${rest[0]}/app/app")
+                let report = t.programs("$name.callgrind")
+                let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone()]))?
+                let answer = out.trim().split(" ")[1].clone()
+                if expected.is_empty() { expected = answer.clone() }
+                assert expected == answer
+                for row in read_text(report)?.lines() {
+                    if row.starts_with("events: ") || row.starts_with("summary: ") { say("$name $row") }
+                }
+                say("$name answer $answer")
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
