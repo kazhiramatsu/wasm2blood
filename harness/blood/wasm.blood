@@ -9,9 +9,13 @@ pub enum Item { Function, Table, Memory, Global, Tag }
 
 pub struct Export { name: str, item: Item, index: u64 }
 
+/// `index` is its place among the functions, if it is one.
+pub struct Import { module: str, name: str, index: Option<u64> }
+
 pub struct Outline {
-    /// The modules that something is imported from, with repetitions.
-    imports: Vec<str>
+    imports: Vec<Import>
+    /// Nothing that a call does can be seen by a later one.
+    stateless: bool
     signatures: Vec<Signature>
     /// The type of each function, those imported first.
     functions: Vec<u64>
@@ -23,6 +27,8 @@ const I64: u8 = 0x7e
 const F32: u8 = 0x7d
 const F64: u8 = 0x7c
 const V128: u8 = 0x7b
+const FUNCREF: u8 = 0x70
+const EXTERNREF: u8 = 0x6f
 
 struct Bytes { bytes: Vec<u8>, at: u64 }
 
@@ -73,12 +79,14 @@ priv fn item(kind: u8) -> Item fails { Failure } {
 }
 
 fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
-    let o = Outline { imports: [], signatures: [], functions: [], exports: [] }
+    let o = Outline { imports: [], stateless: true, signatures: [], functions: [], exports: [] }
     let b = Bytes { bytes: wasm.clone(), at: 8 }
     while b.at < b.bytes.len() {
         let id = b.byte()?
         let size = b.count()?
         let end = b.at + size
+        // Imports, tables, memories, globals and a function that runs at the start.
+        if id == 2 || id == 4 || id == 5 || id == 6 || id == 8 { o.stateless = false }
         if id == 1 {
             for _ in 0..b.count()? {
                 // Later proposals have other types, which end this list.
@@ -88,10 +96,12 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
             }
         } else if id == 2 {
             for _ in 0..b.count()? {
-                o.imports.push(b.name()?)
-                let _ = b.name()?
+                let import = Import { module: b.name()?, name: b.name()?, index: .None }
                 match item(b.byte()?)? {
-                    .Function => o.functions.push(b.count()?)
+                    .Function => {
+                        import.index = .Some(o.functions.len())
+                        o.functions.push(b.count()?)
+                    }
                     .Table => {
                         let _ = b.byte()?
                         b.limits()?
@@ -102,6 +112,7 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
                         let _ = b.count()?
                     }
                 }
+                o.imports.push(move import)
             }
         } else if id == 3 {
             for _ in 0..b.count()? { o.functions.push(b.count()?) }

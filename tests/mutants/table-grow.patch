@@ -1,0 +1,11 @@
+--- a/runtime/tables.blood
++++ b/runtime/tables.blood
+@@ -9,7 +9,7 @@
+   if size + n.to_u32().to_u64() > max { return -1i32 }
+   t.reserve(n.to_u32().to_u64())
+   for _ in 0u32..n.to_u32() { t.push(value) }
+-  size.to_i32()
++  t.len().to_i32()
+ }
+ priv fn table_fill<T: Copy>(mut t: [T], i: i32, value: T, n: i32) {
+   let at: u64 = i.to_u32().to_u64()

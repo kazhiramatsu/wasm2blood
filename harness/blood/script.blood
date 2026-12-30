@@ -66,6 +66,7 @@ priv fn expected(kind: str, text: str) -> Option<(u64, u64)> {
 
 /// Nothing if it is no number and no vector.
 fn Constant.pattern(c: Constant) -> Option<Pattern> {
+    if c.kind == "funcref" || c.kind == "externref" { return c.reference() }
     let .Some(value) = c.value else { return .None }
     if c.kind != "v128" {
         let (mask, want) = expected(c.kind, value.as_str()?)?
@@ -88,6 +89,15 @@ fn Constant.pattern(c: Constant) -> Option<Pattern> {
         at += size
     }
     if at == 128 { .Some(all) } else { .None }
+}
+
+/// References. Of a function only counts whether it is one. The numbers that the tests give to things of the host become one more,
+/// as 0 is null.
+priv fn Constant.reference(c: Constant) -> Option<Pattern> {
+    let text = "any"
+    if c.value is .Some(value) { text = value.as_str()? }
+    let number = if text == "null" { 0u64 } else if c.kind == "funcref" { 1 } else { 1 + (std.num.parse_u64(text) catch { _ => return .None }) }
+    .Some(Pattern { mask: Bits { low: 0xffff_ffff_ffff_ffff }, want: Bits { low: number } })
 }
 
 /// A test file by name, with its modules in `dir`.
@@ -116,14 +126,15 @@ fn Test.binary(t: Test, step: Step) -> Option<str> {
 }
 
 /// Makes these files from the official tests, and says which of the modules that are meant to be invalid are valid by now.
-fn Tools.official_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
+/// The part of the target folder is for one `mode` only, if that is not empty: so several can run at the same time.
+fn Tools.official_tests(t: Tools, only: Vec<str>, mode: str) -> Vec<Test> needs { Machine } fails { Failure } {
     let from = t.official()
-    t.scripts([from.clone(), "$from/simd"], t.programs("official"), only)?
+    t.scripts([from.clone(), "$from/simd"], t.programs("official$mode"), only)?
 }
 
 /// Those of this repository.
-fn Tools.own_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
-    t.scripts([t.at("tests/scripts")], t.programs("scripts"), only)?
+fn Tools.own_tests(t: Tools, only: Vec<str>, mode: str) -> Vec<Test> needs { Machine } fails { Failure } {
+    t.scripts([t.at("tests/scripts")], t.programs("scripts$mode"), only)?
 }
 
 priv fn Tools.scripts(t: Tools, from: Vec<str>, to: str, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {

@@ -43,6 +43,8 @@ struct Unit {
     file: u64
     line: u64
     package: str
+    /// Packages next to it that it needs.
+    links: Vec<str>
     /// Creating the instance has to trap.
     refuses: bool
     calls: Vec<Call>
@@ -52,7 +54,7 @@ struct Unit {
 enum Target { Function { name: str, results: Vec<u8> }, Missing(str) }
 
 /// A module of a test: the unit with its exports, or why there is none.
-enum Loaded { Unit { at: u64, exports: Map<str, Target> }, Missing(str) }
+enum Loaded { Unit { at: u64, exports: Map<str, Target>, stateless: bool }, Missing(str) }
 
 pub struct Outcome {
     passed: u64 = 0
@@ -91,11 +93,52 @@ priv fn reason(message: str) -> str {
     out
 }
 
+/// A module that others import functions from.
+struct Provider { name: str, package: str, exports: Map<str, Target> }
+
+/// Gives a package its own copy of another one to call the functions of. That is only right for modules without a state: each call
+/// gets a new instance.
+priv fn link(package: str, copy: str, p: Provider, o: Outline) needs { std.sys.Fs } fails { Missing, Failure } {
+    let (old, name) = (file_name(p.package), file_name(copy))
+    make_dir(copy)?
+    for file in names(p.package) {
+        if !file.ends_with(".blood") { continue }
+        write_text("$copy/$file", read_text("${p.package}/$file")?.replace("namespace $old\n", "namespace $name\n").replace("name: \"$old\"", "name: \"$name\""))?
+    }
+    let text = read_text("$package/imports.blood")?
+    for import in o.imports {
+        if import.module != p.name { continue }
+        let (.Some(index), .Some(.Function { name: function, .. })) = (import.index, p.exports.lookup(import.name)) else { fail Missing { why: LINKED } }
+        // Those that nothing calls are not there.
+        let .Some((before, rest)) = cut(text, "fn import_${plain(import.module)}_${plain(import.name)}(") else { continue }
+        let .Some((head, body)) = cut(rest, " {\n") else { continue }
+        let .Some((_, after)) = cut(body, "\n}\n") else { continue }
+        let arguments = ""
+        for n in 0..o.signatures[o.functions[index]].params.len() { arguments.push(", p$n") }
+        text = "${before}fn import_${plain(import.module)}_${plain(import.name)}($head {\n  let i: $name.Instance = $name.new()\n  $name.$function(mut i$arguments)\n}\n$after"
+    }
+    write_text("$package/imports.blood", text)?
+    let manifest = "$package/package.blood"
+    let dep = "Dep { name: \"$name\", source: .Path { path: \"../$name\" }, caps: [] }, "
+    let written = read_text(manifest)?
+    write_text(manifest, if written.contains("    deps: [") { written.replace("    deps: [", "    deps: [$dep") } else { written.replace("    caps: []\n", "    caps: []\n    deps: [$dep]\n") })?
+}
+
+/// As the converter writes names of imports.
+priv fn plain(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let code: u32 = c
+        if code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 { std.text.push_char(mut out, c) } else { out.push("_") }
+    }
+    out
+}
+
 /// What the converter made of a module, once that is known to be usable: its exported functions.
-priv fn exports(wasm: str, package: str, done: Finished) -> Map<str, Target> needs { std.sys.Fs } fails { Missing, Failure } {
+priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: Vec<Provider>) -> Map<str, Target> needs { std.sys.Fs } fails { Missing, Failure } {
     if !done.ok { fail Missing { why: reason(done.err.replace("error: ", "")) } }
-    let o = outline(read_bytes(wasm)?)?
-    for module in o.imports { if module != "spectest" { fail Missing { why: LINKED } } }
+    for import in o.imports { if import.module != "spectest" && !providers.any({ p => p.name == import.module }) { fail Missing { why: LINKED } } }
+    for n in 0..providers.len() { link(package, "${package}_$n", providers[n], o)? }
     // The test host's functions do nothing.
     let imports = "$package/imports.blood"
     if exists(imports) { write_text(imports, read_text(imports)?.replace("  assert false\n", ""))? }
@@ -149,6 +192,9 @@ priv fn argument(c: Constant) -> Option<str> {
         "i64" => .Some(", std.u64.black_box(${low}u64).to_i64()")
         "f32" => .Some(", std.f32.from_bits(std.u32.black_box(${low}u32))")
         "f64" => .Some(", std.f64.from_bits(std.u64.black_box(${low}u64))")
+        "externref" => .Some(", ${low}u64.to_i64()")
+        // The only one that a script can give.
+        "funcref" => if low == 0 { .Some(", 0i32") } else { .None }
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }
 }
@@ -159,7 +205,7 @@ priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
     if results.is_empty() { return .Some(.Nothing) }
     let all: Vec<Pattern> = []
     for n in 0..results.len() {
-        let kind = match results[n] { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", V128 => "v128", _ => return .None }
+        let kind = match results[n] { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", V128 => "v128", FUNCREF => "funcref", EXTERNREF => "externref", _ => return .None }
         if expected[n].kind != kind { return .None }
         all.push(expected[n].pattern()?)
     }
@@ -168,7 +214,8 @@ priv fn wanted(results: Vec<u8>, expected: Vec<Constant>) -> Option<Expect> {
 
 /// The bits of a result as a number of type u64. Vectors have two.
 priv fn as_bits(value: str, ty: u8) -> str {
-    let how = match ty { I32 => ".to_u32().to_u64()", I64 => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => "" }
+    if ty == FUNCREF { return "(if $value == 0 { 0u64 } else { 1u64 })" }
+    let how = match ty { I32 => ".to_u32().to_u64()", I64 | EXTERNREF => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => "" }
     "$value$how"
 }
 
@@ -208,11 +255,24 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 continue
             }
             // Modules that others import from change in ways that a translated package cannot follow.
-            let imports: Vec<str> = try { outline(read_bytes(jobs[job - 1].wasm)?)?.imports.clone() } catch { _ => [] }
-            for module in imports { if registered.lookup(module) is .Some(target) { modules[target] = .Missing(LINKED) } }
-            let unit = Unit { file: at, line: step.line, package: jobs[job - 1].package.clone(), refuses: kind != "module", calls: [] }
+            let shape = try { outline(read_bytes(jobs[job - 1].wasm)?)? } catch { _ => Outline { imports: [], stateless: false, signatures: [], functions: [], exports: [] } }
+            let providers: Vec<Provider> = []
+            for import in shape.imports {
+                let .Some(target) = registered.lookup(import.module) else { continue }
+                if modules[target] is .Unit { at, exports, stateless: true } {
+                    if !providers.any({ p => p.name == import.module }) {
+                        providers.push(Provider { name: import.module.clone(), package: s.units[at].package.clone(), exports: exports.clone() })
+                    }
+                } else {
+                    modules[target] = .Missing(LINKED)
+                }
+            }
+            let package = jobs[job - 1].package.clone()
+            let links: Vec<str> = []
+            for n in 0..providers.len() { links.push("${file_name(package)}_$n") }
+            let unit = Unit { file: at, line: step.line, package, links, refuses: kind != "module", calls: [] }
             let loaded: Loaded = try {
-                .Unit { at: s.units.len(), exports: exports(jobs[job - 1].wasm, unit.package, made[job - 1])? }
+                .Unit { at: s.units.len(), exports: exports(jobs[job - 1].wasm, unit.package, made[job - 1], shape, providers)?, stateless: shape.stateless }
             } catch {
                 Missing { why } => .Missing(why)
                 Failure { message } => fail Failure { message }
@@ -260,7 +320,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 o.skip(why)
                 continue
             }
-            .Unit { at, exports } => (at, exports.lookup(action.field))
+            .Unit { at, exports, .. } => (at, exports.lookup(action.field))
         }
         if action.field == MEMORY_HASH {
             if wanted([I64], step.expected) is .Some(expect) {
@@ -307,8 +367,12 @@ priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fai
     for n in 0..g.units.len() {
         let unit = s.units[g.units[n]].clone()
         let package = file_name(unit.package)
-        rename("${from[n]}/$package", "${g.dir}/$package")?
-        members.push("\"$package\", ")
+        let all = unit.links.clone()
+        all.push(package.clone())
+        for name in all {
+            rename("${from[n]}/$name", "${g.dir}/$name")?
+            members.push("\"$name\", ")
+        }
         deps.push("Dep { name: \"$package\", source: .Path { path: \"../$package\" }, caps: [] }, ")
         calls.push("  if unit == ${n}u64 {\n    let i: $package.Instance = $package.new()\n    out(0u64, 0u64)?\n")
         for at in 0..unit.calls.len() {

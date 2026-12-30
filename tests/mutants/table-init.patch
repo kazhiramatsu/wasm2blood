@@ -1,0 +1,11 @@
+--- a/runtime/tables.blood
++++ b/runtime/tables.blood
+@@ -19,7 +19,7 @@
+ priv fn table_init<T: Copy>(mut t: [T], all: [T], size: i32, d: i32, s: i32, n: i32) {
+   let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+   assert at + count <= size.to_u32().to_u64()
+-  let _n: u64 = std.slice.copy_from(mut t[to..to + count], all[at..at + count])
++  let _n: u64 = std.slice.copy_from(mut t[to..to + count], all[0u64..count])
+ }
+ priv fn table_copy<T: Copy>(mut t: [T], from: [T], d: i32, s: i32, n: i32) {
+   let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())

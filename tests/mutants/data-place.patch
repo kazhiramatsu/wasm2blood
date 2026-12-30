@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -768,7 +768,7 @@
+         let _ = r.u32()?
+         let operands = w.popped(3)
+         w.spill_memory(w.stack.len())
+-        w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if data.passive { segment } else { DROPPED }, c: data.at }, 0)
++        w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if data.passive { segment } else { DROPPED }, c: 0 }, 0)
+         return
+     }
+     if op > 11 {

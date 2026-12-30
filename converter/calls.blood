@@ -1,7 +1,7 @@
 namespace wasm2blood
 
-/// Which functions call which. The calls of a function are a run of words: how many functions it calls directly, how many
-/// types it calls through the table, the functions, the types.
+/// Which functions call which. The calls of a function are a run of words: how many functions it calls directly, how many kinds of
+/// indirect calls it has, the functions, the kinds; see [[Module.way]].
 ///
 /// One thread fills this for the functions that it reads, and then all of them are merged.
 pub struct Calls {
@@ -17,6 +17,11 @@ pub struct Calls {
     vectors: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
+    /// See [[Validator]].
+    written: Vec<bool> = []
+    read: Vec<bool> = []
+    /// Functions that have `ref.func`, with repetitions.
+    references: Vec<u32> = []
     /// The lanes of the shuffles, with repetitions.
     shuffles: Vec<Bits> = []
 }
@@ -48,6 +53,12 @@ fn Calls.record(mut c: Calls, direct: Vec<u32>, indirect: Vec<u32>) {
     c.words.append_copy(indirect)
 }
 
+/// For a module without functions, which no thread has read.
+fn Calls.no_tables(mut c: Calls, count: u64) {
+    c.written = Vec.filled(count, false)
+    c.read = Vec.filled(count, false)
+}
+
 /// Appends what the next thread found.
 fn Calls.merge(mut c: Calls, more: Calls) {
     // Their word 0 is unused as well.
@@ -59,6 +70,16 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.comparing.append_copy(more.comparing)
     if more.vectors { c.vectors = true }
     if more.inits { c.inits = true }
+    if c.written.is_empty() {
+        c.written.append_copy(more.written)
+        c.read.append_copy(more.read)
+    } else {
+        for i in 0..more.written.len() {
+            if more.written[i] { c.written[i] = true }
+            if more.read[i] { c.read[i] = true }
+        }
+    }
+    c.references.append_copy(more.references)
     c.shuffles.append_copy(more.shuffles)
     if c.sites.is_empty() { c.sites.append_copy(more.sites) } else { for i in 0..more.sites.len() { c.sites[i] += more.sites[i] } }
 }
@@ -88,14 +109,15 @@ fn take_last(mut queue: Vec<u32>) -> u32 {
 /// What has to be translated.
 pub struct Live {
     funcs: Vec<bool>
-    /// Canonical types that need a `call_indirect` dispatcher.
+    /// Kinds of indirect calls that need a dispatcher.
     indirect: Vec<u32>
 }
 
-/// Functions that can run. A table entry only counts once a live function calls through the table with its type.
+/// Functions that can run. One in a table only counts once a live function has an indirect call of its type.
 fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
     let seen: Vec<bool> = Vec.filled(m.funcs.len(), false)
-    let types: Vec<u32> = []
+    let ways: Vec<u32> = []
+    let choices: Vec<Entry> = []
     let queue: Vec<u32> = []
     for e in m.exports { queue.push(e.func) }
     if m.start is .Some(func) { queue.push(func) }
@@ -108,14 +130,15 @@ fn find_live(g: Calls, m: Module, cut: Vec<u32>) -> Live {
         let direct = g.at(start)
         for i in 0..direct { queue.push(g.at(start + 2 + i)) }
         for i in 0..g.at(start + 1) {
-            let ty = g.at(start + 2 + direct + i)
-            if types.contains(ty) { continue }
-            types.push(ty)
-            for e in m.table { if m.funcs[e.func] == ty { queue.push(e.func) } }
+            let way = m.way(g.at(start + 2 + direct + i))
+            if ways.contains(way) { continue }
+            ways.push(way)
+            m.choices(way, mut choices)
+            for e in choices { queue.push(e.func) }
         }
     }
-    types.sort_unstable()
-    Live { funcs: seen, indirect: types }
+    ways.sort_unstable()
+    Live { funcs: seen, indirect: ways }
 }
 
 /// Functions that something calls through `f`: the interface of the package, and functions with very many calls. These are
@@ -132,11 +155,11 @@ fn find_through_f(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bo
     chosen
 }
 
-/// Live functions, and canonical types of indirect calls, that may come to one of `targets`. The calls of the functions in
+/// Live functions, and kinds of indirect calls, that may come to one of `targets`. The calls of the functions in
 /// `cut` do not count.
 fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets: Vec<u32>) -> Reached {
-    if targets.is_empty() { return Reached { funcs: [], types: [] } }
-    // Types are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what the table has of it.
+    if targets.is_empty() { return Reached { funcs: [], ways: [] } }
+    // Indirect calls are numbered behind the functions: one is "called" by `call_indirect`, and "calls" what may be its target.
     let count = m.funcs.len().to_u32()
     let edges: Vec<Caller> = []
     for func in m.imported()..count {
@@ -144,12 +167,13 @@ fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets:
         if !live[func] || start == 0 || cut.contains(func) { continue }
         let direct = g.at(start)
         for i in 0..direct { edges.push(Caller { to: g.at(start + 2 + i), from: func }) }
-        for i in 0..g.at(start + 1) { edges.push(Caller { to: count + g.at(start + 2 + direct + i), from: func }) }
+        for i in 0..g.at(start + 1) { edges.push(Caller { to: count + m.way(g.at(start + 2 + direct + i)), from: func }) }
     }
-    for e in m.table { if live[e.func] { edges.push(Caller { to: e.func, from: count + m.funcs[e.func] }) } }
+    for e in m.table { if live[e.func] { edges.push(Caller { to: e.func, from: count + m.funcs[e.func] * 2 }) } }
+    if m.keeps { for func in m.targets { if live[func] { edges.push(Caller { to: func, from: count + m.funcs[func] * 2 + 1 }) } } }
 
     // The callers of each, in one list.
-    let nodes = m.funcs.len() + m.types.len()
+    let nodes = m.funcs.len() + m.types.len() * 2
     let ends: Vec<u32> = Vec.filled(nodes + 1, 0)
     for e in edges { ends[e.to + 1] += 1 }
     for i in 1..nodes + 1 { ends[i] += ends[i - 1] }
@@ -167,11 +191,11 @@ fn leading_to(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>, move targets:
         seen[at] = true
         for i in ends[at]..ends[at + 1] { queue.push(callers[i]) }
     }
-    Reached { funcs: seen[..count].to_vec(), types: seen[count..].to_vec() }
+    Reached { funcs: seen[..count].to_vec(), ways: seen[count..].to_vec() }
 }
 
-/// Functions, and canonical types of indirect calls. Both lists are empty if there are none.
-pub struct Reached { funcs: Vec<bool>, types: Vec<bool> }
+/// Functions, and kinds of indirect calls. Both lists are empty if there are none.
+pub struct Reached { funcs: Vec<bool>, ways: Vec<bool> }
 
 @derive(Copy)
 priv struct Caller { to: u32, from: u32 }
@@ -229,7 +253,7 @@ fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<boo
     chosen
 }
 
-/// The canonical types whose dispatchers are to be kept out of line for the same reason: those from which small functions
+/// The indirect calls whose dispatchers are to be kept out of line for the same reason: those from which small functions
 /// alone lead to another call through the table, which might be one of the same type.
 fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bool> {
     let small: Vec<bool> = Vec.filled(m.funcs.len(), false)
@@ -239,7 +263,7 @@ fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> V
         let start = g.start(func)
         if small[func] && start != 0 && g.at(start + 1) != 0 { targets.push(func) }
     }
-    leading_to(g, m, small, cut, move targets).types
+    leading_to(g, m, small, cut, move targets).ways
 }
 
 /// Bytes that a function to inline has at most, together with all that is inlined into it.

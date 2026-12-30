@@ -21,19 +21,21 @@ priv fn smith(mut r: Random, seed: str, out: str) -> Vec<str> {
     let all: Vec<str> = ["smith", seed.clone(), "-o", out.clone(), "--ensure-termination", "--fuel", LAPS]
     // What the converter does not do.
     for off in [
-        "exceptions", "gc", "memory64", "reference-types", "relaxed-simd", "tail-call", "threads"
+        "exceptions", "gc", "memory64", "relaxed-simd", "tail-call", "threads"
         "wide-arithmetic", "extended-const", "custom-page-sizes", "shared-everything-threads"
     ] {
         all.push("--$off-enabled")
         all.push("false")
     }
     // Half of the modules avoid traps, to get further. Which NaN an operation gives is up to the engine.
+    let references = r.below(2) == 0
     let numbers = [
+        ("--reference-types-enabled", "$references"), ("--max-tables", if references { "3" } else { "1" }), ("--table-max-size-required", "true")
         ("--simd-enabled", "${r.below(3) > 0}")
-        ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${r.below(3) == 0}"), ("--canonicalize-nans", "true")
+        ("--disallow-traps", "${r.below(2) == 0}"), ("--bulk-memory-enabled", "${references || r.below(3) == 0}"), ("--canonicalize-nans", "true")
         ("--export-everything", "true"), ("--allow-start-export", "${r.below(4) == 0}"), ("--memory-max-size-required", "true")
         ("--max-imports", "0"), ("--min-funcs", "1"), ("--max-funcs", "${1 + r.below(12)}"), ("--max-instructions", "${20 + r.below(400)}")
-        ("--max-nesting-depth", "${4 + r.below(20)}"), ("--min-memories", "1"), ("--max-memories", "1"), ("--max-tables", "1")
+        ("--max-nesting-depth", "${4 + r.below(20)}"), ("--min-memories", "1"), ("--max-memories", "1")
         ("--max-memory32-bytes", "393216"), ("--max-data-segments", "4"), ("--max-table-elements", "40"), ("--max-type-size", "100")
     ]
     for (name, value) in numbers {
@@ -49,6 +51,8 @@ priv fn random_value(mut r: Random, ty: u8) -> Constant {
     let bits = if edge { EDGES[r.below(10)] } else { r.bits() }
     let odd = ODD[r.below(12)]
     if ty == V128 { return constant("v128", "$bits,${if edge { odd } else { r.bits() }}") }
+    if ty == FUNCREF { return constant("funcref", "null") }
+    if ty == EXTERNREF { return constant("externref", if bits % 3 == 0 { "null" } else { "${bits % 1000}" }) }
     let (kind, value) = match ty {
         I32 => ("i32", bits & 0xffff_ffff)
         I64 => ("i64", bits)

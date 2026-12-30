@@ -138,7 +138,7 @@ priv fn Lower.push_slot(mut w: Lower, slot: u32, ty: Ty) {
 }
 
 @inline
-priv fn slot_node(slot: u32, ty: Ty) -> Node { Node { kind: SLOT, a: slot, b: ty.index().to_u32() } }
+priv fn slot_node(slot: u32, ty: Ty) -> Node { Node { kind: SLOT, a: slot, b: ty.place().to_u32() } }
 
 @inline
 priv fn Lower.pop(mut w: Lower) -> Operand {
@@ -176,7 +176,7 @@ priv fn Lower.free_slot(mut w: Lower, slot: u32) {
 /// Emits `slot = value`.
 priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
     w.free_slot(slot)
-    w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.index().to_u32(), c: value.raw }, 0)
+    w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.place().to_u32(), c: value.raw }, 0)
 }
 
 priv fn Lower.spill(mut w: Lower, at: u64) {
@@ -295,7 +295,7 @@ priv fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
     let all = w.ir.list(carried + 1)
     for i in 0..carried {
         let o = w.stack[(first + i).to_u64()]
-        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + i, b: o.ty.index().to_u32(), c: o.id.raw })
+        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + i, b: o.ty.place().to_u32(), c: o.id.raw })
         w.ir.set_item(all, i, set)
     }
     w.ir.set_item(all, carried, br)
@@ -486,7 +486,11 @@ priv fn Lower.br_if(mut w: Lower, depth: u32) {
 }
 
 /// A call of `callee`, or through the table if there is an `index`.
-priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<NodeId>) fails { Unsupported } {
+/// How an indirect call is made; see [[Module.way]].
+@derive(Copy)
+priv struct Indirect { way: u32, index: NodeId }
+
+priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<Indirect>) fails { Unsupported } {
     let t = m.types[ty]
     if t.unsupported { fail Unsupported { why: .Signature } }
     let first = w.stack.len() - t.params.to_u64()
@@ -494,8 +498,8 @@ priv fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, index: Option<
     let args = w.ir.list(t.params)
     for i in 0..t.params { w.ir.set_item(args, i, w.stack[first + i.to_u64()].id) }
     w.stack.truncate(first)
-    let call = w.ir.node(match index {
-        .Some(at) => Node { kind: CALL_INDIRECT, a: ty, b: at.raw, c: args.raw }
+    let call = w.ir.node(match indirect {
+        .Some(by) => Node { kind: CALL_INDIRECT, a: by.way, b: by.index.raw, c: args.raw }
         .None => Node { kind: CALL, a: callee, b: args.raw }
     })
     let results = m.results(t)
@@ -659,9 +663,10 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x11 => {
                 let ty = m.canonical[r.u32()?]
-                let _ = r.u32()?
-                let index = w.pop().id
-                w.call(m, ty, 0, .Some(index))?
+                let table = r.u32()?
+                let by = Indirect { way: ty * 2, index: w.pop().id }
+                if table > 0 || !m.fixed { by = Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: by.index.raw, c: table }) } }
+                w.call(m, ty, 0, .Some(by))?
             }
             0x1a => {
                 // Only a dropped expression that may trap still has to run.
@@ -684,6 +689,26 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 w.spill_memory(w.stack.len())
                 w.stmt(Node { kind: SET_GLOBAL, a: global, b: value.raw }, 0)
             }
+            0x25 => {
+                let table = r.u32()?
+                let index = w.pop()
+                w.push(Node { kind: TABLE_GET, a: index.id.raw, c: table }, m.tables[table].ty, Deps { memory: true, ..index.deps }, index.depth + 1)
+            }
+            0x26 => {
+                let table = r.u32()?
+                // The operands too: Blood takes nothing out of a table while it hands the table on to be changed.
+                w.spill_memory(w.stack.len())
+                let value = w.pop().id
+                let index = w.pop().id
+                w.stmt(Node { kind: TABLE_SET, a: index.raw, b: value.raw, c: table }, 0)
+            }
+            0xd0 => {
+                let ty = r.heap_type(m.types.len())?
+                if !ty.is_known() { fail Unsupported { why: .ValueType } }
+                w.push_constant(Node { kind: if ty == .ExternRef { I64 } else { I32 } }, ty)
+            }
+            0xd1 => w.unary(if w.stack[w.stack.len() - 1].ty == .ExternRef { 0x50 } else { 0x45 }, .I32, false)
+            0xd2 => w.push_constant(Node { kind: I32, a: r.u32()? + 1 }, .FuncRef)
             0x3f => {
                 let _ = r.u32()?
                 w.push(Node { kind: MEM_SIZE }, .I32, Deps { memory: true }, 0)
@@ -746,13 +771,53 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
         w.stmt(Node { kind: MEM_INIT, a: operands.raw, b: if data.passive { segment } else { DROPPED }, c: data.at }, 0)
         return
     }
-    if op > 11 { fail Unsupported { why: .Bulk } }
+    if op > 11 {
+        w.table(m, mut r, op)?
+        return
+    }
     for _ in op..12 { let _ = r.u32()? }
     let n = w.pop().id
     let b = w.pop().id
     let a = w.pop().id
     w.spill_memory(w.stack.len())
     w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
+}
+
+/// Instructions for whole tables.
+priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Unsupported, Fault } {
+    let first = r.u32()?
+    match op {
+        12 => {
+            let table = r.u32()?
+            let s = m.elements[first]
+            let left = s.mode == .Passive && s.items.len > 0
+            w.table_statement(TABLE_INIT, table, if left { first } else { DROPPED })
+        }
+        13 => {
+            let s = m.elements[first]
+            // The others are gone from the start.
+            if m.keeps && s.mode == .Passive && s.items.len > 0 { w.stmt(Node { kind: ELEM_DROP, a: first }, 0) }
+        }
+        14 => w.table_statement(TABLE_COPY, first, r.u32()?)
+        15 => {
+            w.spill_memory(w.stack.len())
+            let operands = w.popped(2)
+            let slot = w.stack.len().to_u32()
+            let grow = w.ir.node(Node { kind: TABLE_GROW, a: operands.raw, b: m.tables[first].max.to_u32(), c: first })
+            w.set_slot(slot, .I32, grow)
+            w.push_slot(slot, .I32)
+        }
+        16 => w.push(Node { kind: TABLE_SIZE, c: first }, .I32, Deps { memory: true }, 0)
+        17 => w.table_statement(TABLE_FILL, first, 0)
+        _ => fail Unsupported { why: .Bulk }
+    }
+}
+
+/// One with three operands.
+priv fn Lower.table_statement(mut w: Lower, kind: u32, table: u32, other: u32) {
+    w.spill_memory(w.stack.len())
+    let operands = w.popped(3)
+    w.stmt(Node { kind, a: operands.raw, b: table, c: other }, 0)
 }
 
 /// The last `count` operands as a list, taken from the stack.
@@ -857,9 +922,10 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
         return
     }
     match op {
-        0x00 | 0x01 | 0x05 | 0x0b | 0x0f | 0x1a | 0x1b => ()
+        0x00 | 0x01 | 0x05 | 0x0b | 0x0f | 0x1a | 0x1b | 0xd1 => ()
         0x02 | 0x03 | 0x04 | 0x41 | 0x42 => { let _ = r.signed(64)? }
-        0x0c | 0x0d | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x3f | 0x40 => { let _ = r.u32()? }
+        0x0c | 0x0d | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2 => { let _ = r.u32()? }
+        0xd0 => { if !r.heap_type(0xffff_ffff)?.is_known() { fail Unsupported { why: .ValueType } } }
         0x0e => { for _ in 0..r.u32()?.to_u64() + 1 { let _ = r.u32()? } }
         0x11 => {
             let _ = r.u32()?
@@ -871,8 +937,8 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
         0xfc => {
             let more = r.u32()?
             if more > 7 {
-                if more > 11 { fail Unsupported { why: .Bulk } }
-                for _ in 0..(if more == 8 || more == 10 { 2u32 } else { 1 }) { let _ = r.u32()? }
+                if more > 17 { fail Unsupported { why: .Bulk } }
+                for _ in 0..(if more == 8 || more == 10 || more == 12 || more == 14 { 2u32 } else { 1 }) { let _ = r.u32()? }
             }
         }
         0xfd => {

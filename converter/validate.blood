@@ -86,7 +86,7 @@ pub struct Validator {
     priv stack: Vec<Ty> = []
     priv blocks: Vec<Block> = []
     priv locals: Vec<Ty> = []
-    /// Functions that the last body calls, each once, and the canonical types of its indirect calls.
+    /// Functions that the last body calls, each once, and the kinds of its indirect calls; see [[Module.way]].
     callees: Vec<u32> = []
     indirect: Vec<u32> = []
     /// How many direct calls the last body has.
@@ -101,6 +101,12 @@ pub struct Validator {
     vectors: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
+    /// For each table whether any instruction so far may change it, and whether any other reads it: all but `call_indirect` through
+    /// the first one.
+    written: Vec<bool> = []
+    read: Vec<bool> = []
+    /// Functions that have `ref.func` so far, with repetitions.
+    references: Vec<u32> = []
     /// The lanes of every shuffle so far, with repetitions.
     shuffles: Vec<Bits> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
@@ -123,6 +129,10 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.calls = 0
     v.compares = false
     v.scanning = true
+    if v.written.len() != m.tables.len() {
+        v.written = Vec.filled(m.tables.len(), false)
+        v.read = Vec.filled(m.tables.len(), false)
+    }
     if v.seen.len() != m.funcs.len() {
         v.seen = Vec.filled(m.funcs.len(), 0u32)
         v.sites = Vec.filled(m.funcs.len(), 0u32)
@@ -277,10 +287,10 @@ fn memory_index(m: Module, mut r: Reader) fails { Fault } {
     if r.u32()? >= m.memories { fail Fault.NoMemory }
 }
 
-fn table_index(m: Module, mut r: Reader) -> Ty fails { Fault } {
+fn table_index(m: Module, mut r: Reader) -> u32 fails { Fault } {
     let index = r.u32()?
     if index >= m.tables.len() { fail Fault.Index }
-    m.tables[index]
+    index
 }
 
 /// Instructions with immediates or with effects on control. Returns false if this version does not know the opcode.
@@ -336,9 +346,11 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0x11 => {
             let index = r.u32()?
             if index >= m.types.len() { fail Fault.Index }
-            if !table_index(m, mut r)?.fits(.FuncRef) { fail Fault.Mismatch }
-            let canonical = m.canonical[index]
-            if v.scanning && !v.indirect.contains(canonical) { v.indirect.push(canonical) }
+            let table = table_index(m, mut r)?
+            if !m.tables[table].ty.fits(.FuncRef) { fail Fault.Mismatch }
+            if v.scanning && table > 0 { v.read[table] = true }
+            let call = m.canonical[index] * 2 + (if table > 0 { 1u32 } else { 0 })
+            if v.scanning && !v.indirect.contains(call) { v.indirect.push(call) }
             let t = m.types[index]
             v.pop(.I32)?
             v.pop_all(m, t.params_span())?
@@ -383,15 +395,15 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             }
         }
         0x25 => {
-            let ty = table_index(m, mut r)?
-            v.scanning = false
+            let table = table_index(m, mut r)?
+            v.read[table] = true
             v.pop(.I32)?
-            v.stack.push(ty)
+            v.stack.push(m.tables[table].ty)
         }
         0x26 => {
-            let ty = table_index(m, mut r)?
-            v.scanning = false
-            v.pop(ty)?
+            let table = table_index(m, mut r)?
+            v.written[table] = true
+            v.pop(m.tables[table].ty)?
             v.pop(.I32)?
         }
         0x3f => {
@@ -420,20 +432,20 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             v.stack.push(.F64)
         }
         0xd0 => {
-            v.scanning = false
-            v.stack.push(r.heap_type(m.types.len())?)
+            let ty = r.heap_type(m.types.len())?
+            if !ty.is_known() { v.scanning = false }
+            v.stack.push(ty)
         }
         0xd1 => {
-            v.scanning = false
             let ty = v.pop_any()?
             if !ty.is_reference() && ty != .Any { fail Fault.Mismatch }
             v.stack.push(.I32)
         }
         0xd2 => {
-            v.scanning = false
             let index = r.u32()?
             if index >= m.funcs.len() { fail Fault.Index }
             if m.declared.is_empty() || !m.declared[index] { fail Fault.Declared }
+            v.references.push(index)
             v.stack.push(.FuncRef)
         }
         0xfc => return v.prefixed(m, mut r)?
@@ -494,7 +506,6 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         v.pop_numbers(3)?
         return true
     }
-    if op > 9 { v.scanning = false }
     match op {
         8 | 9 => {
             let segment = r.u32()?
@@ -508,32 +519,38 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         }
         12 => {
             let segment = r.u32()?
-            let ty = table_index(m, mut r)?
+            let table = table_index(m, mut r)?
             if segment >= m.elements.len() { fail Fault.Index }
-            if !m.elements[segment].fits(ty) { fail Fault.Mismatch }
+            if !m.elements[segment].ty.fits(m.tables[table].ty) { fail Fault.Mismatch }
+            v.written[table] = true
             v.pop_numbers(3)?
         }
         13 => { if r.u32()? >= m.elements.len() { fail Fault.Index } }
         14 => {
             let to = table_index(m, mut r)?
             let from = table_index(m, mut r)?
-            if !from.fits(to) { fail Fault.Mismatch }
+            if !m.tables[from].ty.fits(m.tables[to].ty) { fail Fault.Mismatch }
+            v.written[to] = true
+            v.read[from] = true
             v.pop_numbers(3)?
         }
         15 => {
-            let ty = table_index(m, mut r)?
+            let table = table_index(m, mut r)?
+            v.written[table] = true
             v.pop(.I32)?
-            v.pop(ty)?
+            v.pop(m.tables[table].ty)?
             v.stack.push(.I32)
         }
         16 => {
-            let _ = table_index(m, mut r)?
+            let table = table_index(m, mut r)?
+            v.read[table] = true
             v.stack.push(.I32)
         }
         17 => {
-            let ty = table_index(m, mut r)?
+            let table = table_index(m, mut r)?
+            v.written[table] = true
             v.pop(.I32)?
-            v.pop(ty)?
+            v.pop(m.tables[table].ty)?
             v.pop(.I32)?
         }
         _ => fail Fault.Opcode

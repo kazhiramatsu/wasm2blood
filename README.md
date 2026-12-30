@@ -53,6 +53,15 @@ When you build your program, `blood build --release --lto thin` is worth a try. 
 
 `wasm2blood --help` lists all options.
 
+### References
+
+WebAssembly has references to functions and to things of the host. In Blood, both are plain numbers, and 0 is null:
+
+- An `externref` is an `i64`. The module can only keep it, pass it on and compare it with null, so what a number stands for is up to you: an index into a `Vec` of your own, for example.
+- A `funcref` is an `i32`. Your program can keep one that it got from the module and hand it back, but has no use for it otherwise.
+
+Tables are part of the instance. The first table usually never changes, and then a call through it is a `match` over its entries, which Blood compiles into a jump. Calls through all other tables take one more step: the entry says which function to call.
+
 ### WASI
 
 A module cannot touch anything outside of its memory by itself. If it uses WASI, the package has a service named `Wasi`, and every function that may come to it says `needs { Wasi }`. Callers provide a layer:
@@ -194,11 +203,11 @@ wasm2blood translates the whole first version of WebAssembly, except for importe
 | Sign extension | Wasm 2.0 | ✅ works | |
 | Saturating conversions | Wasm 2.0 | ✅ works | |
 | SIMD | Wasm 2.0 | ✅ works | all 236 instructions for `v128`, see [SIMD](#simd) |
-| Bulk memory | Wasm 2.0 | 🟡 partly | `memory.copy` and `memory.fill`, but no passive segments and nothing for tables |
+| Bulk memory | Wasm 2.0 | ✅ works | |
 | Multiple results | Wasm 2.0 | ✅ works | of functions and blocks, also parameters of blocks |
-| Reference types | Wasm 2.0 | next | also several tables in a module |
-| Imported memories, tables and globals | Wasm 1.0 | later | needed for dynamic linking |
-| Extended constant expressions | Wasm 3.0 | later | needed for dynamic linking |
+| Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
+| Imported memories, tables and globals | Wasm 1.0 | next | needed for dynamic linking |
+| Extended constant expressions | Wasm 3.0 | next | needed for dynamic linking |
 | Relaxed SIMD | Wasm 3.0 | later | among others, multiplication and addition in one step |
 | Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
 | Threads | own proposal | later | shared memory and atomic instructions |

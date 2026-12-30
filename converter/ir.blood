@@ -54,6 +54,13 @@ const MEM_INIT: u32 = 0xe9
 const DROPPED: u32 = 0xffff_ffff
 /// `a`: segment.
 const DATA_DROP: u32 = 0xea
+const ELEM_DROP: u32 = 0xeb
+/// `a`: list of the operands, `b`: table, `c`: segment, or `DROPPED` if nothing of it is left, or for copies the table to copy from.
+const TABLE_INIT: u32 = 0xec
+const TABLE_COPY: u32 = 0xed
+const TABLE_FILL: u32 = 0xee
+/// `a`: index, `b`: value, `c`: table.
+const TABLE_SET: u32 = 0x26
 
 // Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
 // truncation), holds its operands.
@@ -62,7 +69,7 @@ const DATA_DROP: u32 = 0xea
 // `a` and moves them on by one. A `v128.const` holds a list of its bits in `a`, a shuffle one of its lanes in `c`, four to an item.
 /// `a`: function, `b`: list.
 const CALL: u32 = 0x10
-/// `a`: type, `b`: index, `c`: list.
+/// `a`: kind of call, see [[Module.way]], `b`: index or reference, `c`: list.
 const CALL_INDIRECT: u32 = 0x11
 /// `a`: condition, `b` and `c`: values.
 const SELECT: u32 = 0x1b
@@ -72,6 +79,12 @@ const GLOBAL: u32 = 0x23
 const MEM_SIZE: u32 = 0x3f
 /// `a`: pages.
 const MEM_GROW: u32 = 0x40
+/// `a`: index, `c`: table.
+const TABLE_GET: u32 = 0x25
+/// `c`: table.
+const TABLE_SIZE: u32 = 0xef
+/// `a`: list of value and count, `b`: how large it may get, `c`: table.
+const TABLE_GROW: u32 = 0xf0
 /// `a` and `b`: the bits.
 const I32: u32 = 0x41
 const I64: u32 = 0x42

@@ -10,6 +10,8 @@ const FUEL: i64 = 3000
 const GLOBALS: u64 = 5
 /// Random bytes at the start of the memory, where most addresses point.
 const DATA: u64 = 4200
+/// Bytes in each of the two passive segments.
+const PASSIVE: u64 = 64
 /// Function indices of the helpers: two that make every NaN the same one, one that changes globals and memory, two that make every
 /// NaN in the lanes of a vector the same one, and one that makes a number from a vector.
 const CANON32: u8 = 0
@@ -18,7 +20,13 @@ const TOUCH: u8 = 2
 const LANES32: u8 = 3
 const LANES64: u8 = 4
 const FOLD: u8 = 5
-const FIRST: u64 = 6
+/// Four that call nothing, so that tables may change what is called: three from i32 to i32, and one from i64 to i64.
+const LEAVES: u8 = 6
+/// Makes a number of all that the second table has.
+const SHOW: u8 = 10
+const FIRST: u64 = 11
+/// Where that goes after each call from outside: behind what other instructions reach, but it counts as a part of the memory.
+const SHOWN: i64 = 65000
 
 // The opcodes of instructions for vectors, by what they take besides a vector and what they give.
 const VECTORS: [u8; 120] = [
@@ -79,6 +87,9 @@ struct Body {
     budget: u64
     /// Short values, so that more statements fit in, and most of them nest others.
     branchy: bool
+    /// 0 if there is only one table, which never changes. Otherwise there is one more of functions and one of references to the host,
+    /// and passive segments. With 2, the first one changes too, but only behind the entries that are used.
+    tables: u64
 }
 
 fn random_module(mut random: Random) -> Vec<u8> {
@@ -86,10 +97,15 @@ fn random_module(mut random: Random) -> Vec<u8> {
     let kinds: Vec<Shape> = [
         Shape { params: [F32], result: F32 }, Shape { params: [F64], result: F64 }, Shape { params: [I32], result: I32 }
         Shape { params: [V128], result: V128 }, Shape { params: [V128], result: V128 }, Shape { params: [V128], result: I64 }
+        Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }, Shape { params: [I32], result: I32 }
+        Shape { params: [I64], result: I64 }, Shape { params: [], result: I32 }
     ]
     let bodies: Vec<Vec<u8>> = [canonical(F32), canonical(F64), touch(), same_lanes(F32), same_lanes(F64), fold()]
+    for leaf in leaves() { bodies.push(leaf.clone()) }
     // A third of the modules has no vectors: those are smaller and get further.
     let types = if random.below(3) == 0 { 4u64 } else { 5u64 }
+    let tables = random.below(3)
+    bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     for _ in 0..count {
         let params: Vec<u8> = []
         for _ in 0..random.below(5) { params.push(TYPES[random.below(types)]) }
@@ -110,7 +126,7 @@ fn random_module(mut random: Random) -> Vec<u8> {
         let callable = kinds.view_of()[0..FIRST + index].to_vec()
         let b = Body {
             out: [], random, kinds: callable, types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -127,6 +143,11 @@ fn random_module(mut random: Random) -> Vec<u8> {
         unsigned(mut out, FIRST + index)
         // The bits of a NaN are up to the engine. A function with several results sees to that itself.
         if kind.more.is_empty() && canon(kind.result) is .Some(c) { out.push_bytes([0x10, c]) }
+        if tables > 0 {
+            out.push(0x41)
+            signed(mut out, SHOWN)
+            out.push_bytes([0x10, SHOW, 0x36, 0, 0])
+        }
         out.push(0x0b)
         kinds.push(kind)
         bodies.push(out)
@@ -160,10 +181,26 @@ fn random_module(mut random: Random) -> Vec<u8> {
     for v in SPECIAL_32 { for n in 0u32..4 { data.push((v >> 8 * n & 255).to_u8()) } }
     for _ in data.len() - before..DATA { data.push(random.bits().to_u8()) }
 
+    let (all_tables, all_elements, all_data): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([[0x70, 0, 20]], [elements], [data])
+    if tables > 0 {
+        all_tables.push([0x70, 1, 12, 20])
+        all_tables.push([0x6f, 1, 6, 9])
+        let (a, b, c) = (LEAVES, LEAVES + 1, LEAVES + 2)
+        all_elements.push([2, 1, 0x41, 0, 0x0b, 0, 9, a, b, c, a, b, c, b, a, c])
+        // As expressions, with one that is null.
+        all_elements.push([5, 0x70, 6, 0xd2, b, 0x0b, 0xd2, c, 0x0b, 0xd0, 0x70, 0x0b, 0xd2, a, 0x0b, 0xd2, b, 0x0b, 0xd2, c, 0x0b])
+        all_elements.push([1, 0, 6, c, a, c, b, a, b])
+        for _ in 0..2 {
+            let passive: Vec<u8> = [1, PASSIVE.to_u8()]
+            for _ in 0..PASSIVE { passive.push(random.bits().to_u8()) }
+            all_data.push(passive)
+        }
+    }
+
     let out: Vec<u8> = [0, 'a', 's', 'm', 1, 0, 0, 0]
     section(mut out, 1, signatures)
     section(mut out, 3, functions)
-    section(mut out, 4, [[0x70, 0, 16]])
+    section(mut out, 4, all_tables)
     section(mut out, 5, [[1, 1, 3]])
     section(mut out, 6, [
         [I32, 1, 0x41, 0, 0x0b], [I32, 1, 0x41, 7, 0x0b], [I64, 1, 0x42, 9, 0x0b], [F32, 1, 0x43, 0, 0, 0x80, 0x3f, 0x0b]
@@ -171,9 +208,10 @@ fn random_module(mut random: Random) -> Vec<u8> {
         [V128, 1, 0xfd, 12, 1, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 248, 191, 0x0b]
     ])
     section(mut out, 7, exports)
-    section(mut out, 9, [elements])
+    section(mut out, 9, all_elements)
+    if tables > 0 { out.push_bytes([12, 1, 3]) }
     section(mut out, 10, code)
-    section(mut out, 11, [data])
+    section(mut out, 11, all_data)
     out
 }
 
@@ -225,6 +263,25 @@ priv fn touch() -> Vec<u8> {
         0x20, 0, 0x41, 0xff, 0x1f, 0x71, 0x20, 0, 0x41, 0xff, 0x1f, 0x71 // The address, twice.
         0x29, 0, 0, 0x42, 0x7f, 0x85, 0x37, 0, 0 // All bits the other way round.
         0x23, 1, 0x0b
+    ]
+}
+
+/// x * 3 + 1, x ^ 85, rotl(x, 5) and x + 77.
+priv fn leaves() -> Vec<Vec<u8>> {
+    [
+        [0, 0x20, 0, 0x41, 3, 0x6c, 0x41, 1, 0x6a, 0x0b], [0, 0x20, 0, 0x41, 0xd5, 0, 0x73, 0x0b], [0, 0x20, 0, 0x41, 5, 0x77, 0x0b]
+        [0, 0x20, 0, 0x42, 0xcd, 0, 0x7c, 0x0b]
+    ]
+}
+
+/// h = rotl(h, 5) + (null: 99, a function: what it makes of the index) for each entry of the second table.
+priv fn show() -> Vec<u8> {
+    [
+        1, 2, I32, 0x03, 0x40
+        0x20, 1, 0x41, 5, 0x77 // h
+        0x20, 0, 0x25, 1, 0xd1, 0x04, I32, 0x41, 0xe3, 0, 0x05, 0x20, 0, 0x20, 0, 0x11, LEAVES, 1, 0x0b
+        0x6a, 0x21, 1, 0x20, 0, 0x41, 1, 0x6a, 0x22, 0, 0xfc, 16, 1, 0x49, 0x0d, 0, 0x0b
+        0x20, 1, 0xfc, 16, 2, 0x6a, 0x0b
     ]
 }
 
@@ -486,6 +543,10 @@ const STORES: [(u8, u8, u64); 9] = [
 priv fn Body.statement(mut b: Body, depth: u64) {
     if b.below(5) == 0 {
         b.probe()
+        return
+    }
+    if b.tables > 0 && b.below(6) == 0 {
+        b.table_statement()
         return
     }
     let nests = depth > 0 && b.branchy && b.below(2) == 0
@@ -790,6 +851,10 @@ priv fn Body.value(mut b: Body, ty: u8, most: u64) {
         return
     }
     let depth = deep - 1
+    if ty == I32 && b.tables > 0 && b.below(6) == 0 {
+        b.table_value(depth)
+        return
+    }
     if b.below(12) == 0 {
         b.disturbed(ty, depth)
         return
@@ -893,6 +958,113 @@ priv fn Body.disturbed(mut b: Body, ty: u8, depth: u64) {
         b.put(load)
     }
     b.put(add)
+}
+
+/// An i32 of which only these bits are left.
+priv fn Body.small(mut b: Body, mask: i64) {
+    b.value(I32, 1)
+    b.masked(mask)
+}
+
+/// A function that calls nothing. Few are null, as a call would trap.
+priv fn Body.leaf(mut b: Body) {
+    let what = b.below(24)
+    if what == 0 {
+        b.put([0xd0, 0x70])
+    } else if what <= 3 {
+        b.small(7)
+        b.put([0x25, 1])
+    } else {
+        b.put([0xd2, LEAVES + (what % 3).to_u8()])
+    }
+}
+
+/// Changes a table, or copies from a passive segment.
+priv fn Body.table_statement(mut b: Body) {
+    match b.below(14) {
+        0 | 1 => {
+            b.small(7)
+            b.leaf()
+            b.put([0x26, 1])
+        }
+        2 | 11 | 12 => {
+            // Within one table, where the two parts may overlap.
+            b.put([0x41, b.below(4).to_u8(), 0x41, b.below(4).to_u8(), 0x41, 3 + b.below(5).to_u8(), 0xfc, 14, 1, 1])
+        }
+        3 => {
+            b.small(7)
+            b.small(1)
+            b.put([0x41, LEAVES, 0x6a, 0x41, 2])
+            b.put([0xfc, 14, 1, 0])
+        }
+        4 | 5 => {
+            let segment = 2 + b.below(2).to_u8()
+            b.small(7)
+            b.small(3)
+            b.small(3)
+            b.put([0xfc, 12, segment, 1])
+        }
+        6 => {
+            b.small(7)
+            b.leaf()
+            b.small(3)
+            b.put([0xfc, 17, 1])
+        }
+        7 => {
+            b.leaf()
+            b.small(1)
+            b.put([0xfc, 15, 1, 0x1a])
+        }
+        8 | 9 => {
+            b.address()
+            b.small(31)
+            b.small(31)
+            b.put([0xfc, 8, 1 + b.below(2).to_u8(), 0])
+        }
+        10 => {
+            if b.tables < 2 { return }
+            b.small(3)
+            b.put([0x41, 16, 0x6a])
+            b.leaf()
+            b.put([0x26, 0])
+        }
+        _ => {
+            // Afterwards only copies of nothing are left, and all others trap.
+            if b.below(8) > 0 { return }
+            let segment = 2 + b.below(2).to_u8()
+            if b.below(2) == 0 { b.put([0xfc, 9, 1 + b.below(2).to_u8()]) } else { b.put([0xfc, 13, segment]) }
+        }
+    }
+}
+
+/// An i32 that shows what a table has.
+priv fn Body.table_value(mut b: Body, depth: u64) {
+    // The first table changes behind the entries that other calls use.
+    let (table, at): (u8, u8) = if b.tables == 2 && b.below(3) == 0 { (0, 16 + b.below(4).to_u8()) } else { (1, b.below(12).to_u8()) }
+    let leaf = LEAVES + b.below(3).to_u8()
+    match b.below(6) {
+        0 | 1 | 2 => {
+            // Calls the entry unless it is null.
+            b.put([0x41, at, 0x25, table, 0xd1, 0x04, I32])
+            b.labels.push(true)
+            b.int(at.to_i64())
+            b.out.push(0x05)
+            b.value(I32, depth)
+            b.put([0x41, at, 0x11, LEAVES, table])
+            b.end()
+        }
+        3 => b.put([0xfc, 16, b.below(3).to_u8()])
+        4 => {
+            // What was read before a change stays as it was.
+            b.put([0x41, at, 0x25, table, 0x41, at, 0xd0, 0x70, 0x26, table, 0xd1, 0x41, at, 0x25, table, 0xd1, 0x41, 1, 0x74, 0x6a])
+            b.put([0x41, at, 0xd2, leaf, 0x26, table])
+        }
+        _ => {
+            b.put([0xfc, 16, 2, 0xd0, 0x6f])
+            b.small(1)
+            b.put([0xfc, 15, 2, 0x41, 5, 0x74, 0x6a])
+        }
+    }
 }
 
 priv fn Body.call(mut b: Body, ty: u8, depth: u64) {

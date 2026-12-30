@@ -3,7 +3,7 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 9] = ["memory", "strict", "segments", "simd", "strict_simd", "heap", "fast", "wasi", "callbacks"]
+const TEXTS: [str; 10] = ["memory", "strict", "segments", "tables", "simd", "strict_simd", "heap", "fast", "wasi", "callbacks"]
 
 /// The source file with these constants.
 priv fn Tools.texts(t: Tools) -> str needs { std.sys.Fs } fails { Failure } {
@@ -143,7 +143,7 @@ fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fai
         remove(work)?
         make_dir(work)?
         modules = [t.sample("esbuild"), t.sample("sqlite")]
-        let _ = t.official_tests([])?
+        let _ = t.official_tests([], "")?
         for dir in [t.fixture(""), t.programs("official/"), t.programs("fuzz/")] {
             for name in names(dir) { if name.ends_with(".wasm") { modules.push("$dir$name") } }
         }

@@ -1,10 +1,10 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -634,7 +634,6 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails
+@@ -686,7 +686,6 @@
              0x24 => {
                  let global = r.u32()?
                  let value = w.pop().id
 -                w.spill_memory(w.stack.len())
                  w.stmt(Node { kind: SET_GLOBAL, a: global, b: value.raw }, 0)
              }
-             0x3f => {
+             0x25 => {

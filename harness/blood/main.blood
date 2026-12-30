@@ -8,7 +8,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   blood [--update]               is there a newer release of Blood? Pins it if asked to
   converter                      build the converter
   check                          types, lints and all tests but the following two
-  spec [FILE...]                 run the official WebAssembly tests and those in tests/scripts, or only the named files
+  spec [--mode MODE] [FILE...]   run the official WebAssembly tests and those in tests/scripts, or only the named files
   fuzz [--seed N] [--count N]    run random modules and compare with Wasmtime
        [--again] [--mode MODE]     the modules of the last run; only one way of translating
   modules [WASM...]              translate all test modules and thousands of damaged ones, or the given files:
@@ -67,8 +67,11 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "spec" => {
             t.require()?
             t.build_converter()?
-            let own = t.test_all("scripts", t.own_tests(rest)?, "")?
-            return if t.test_all("spec", t.official_tests(rest)?, "")? && own { 0 } else { 1 }
+            let mode = line.option("--mode") ?? ""
+            let files: Vec<str> = []
+            for word in rest { if word != "--mode" && word != mode { files.push(word.clone()) } }
+            let own = t.test_all("scripts", t.own_tests(files, mode)?, mode)?
+            return if t.test_all("spec", t.official_tests(files, mode)?, mode)? && own { 0 } else { 1 }
         }
         "fuzz" => {
             t.build_converter()?

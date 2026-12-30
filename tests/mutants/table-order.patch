@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -807,7 +807,7 @@
+             w.set_slot(slot, .I32, grow)
+             w.push_slot(slot, .I32)
+         }
+-        16 => w.push(Node { kind: TABLE_SIZE, c: first }, .I32, Deps { memory: true }, 0)
++        16 => w.push(Node { kind: TABLE_SIZE, c: first }, .I32, Deps {}, 0)
+         17 => w.table_statement(TABLE_FILL, first, 0)
+         _ => fail Unsupported { why: .Bulk }
+     }

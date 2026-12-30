@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -444,7 +444,7 @@
+         m.kept[i] = true
+         m.keeps = true
+     }
+-    m.fixed = m.tables.is_empty() || !c.written[0]
++    m.fixed = m.tables.is_empty() || c.written.len() > 0
+     if !m.keeps { return }
+     m.targets.append_copy(c.references)
+     for s in m.elements {

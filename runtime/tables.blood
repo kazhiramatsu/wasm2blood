@@ -1,0 +1,37 @@
+
+// Tables that change or that instructions read. A `funcref` is 0 for null, or the number of a function plus one. An `externref` is
+// 0 for null too, and all other numbers are up to the host. An index beyond the end traps.
+
+@inline(always) priv fn table_get<T: Copy>(t: [T], i: i32) -> T { t[i.to_u32().to_u64()] }
+@inline(always) priv fn table_set<T: Copy>(mut t: [T], i: i32, value: T) { t[i.to_u32().to_u64()] = value }
+priv fn table_grow<T: Copy>(mut t: Vec<T>, value: T, n: i32, max: u64) -> i32 {
+  let size: u64 = t.len()
+  if size + n.to_u32().to_u64() > max { return -1i32 }
+  t.reserve(n.to_u32().to_u64())
+  for _ in 0u32..n.to_u32() { t.push(value) }
+  size.to_i32()
+}
+priv fn table_fill<T: Copy>(mut t: [T], i: i32, value: T, n: i32) {
+  let at: u64 = i.to_u32().to_u64()
+  std.slice.fill(mut t[at..at + n.to_u32().to_u64()], value)
+}
+/// `size` items of the segment are left: none once it is dropped.
+priv fn table_init<T: Copy>(mut t: [T], all: [T], size: i32, d: i32, s: i32, n: i32) {
+  let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+  assert at + count <= size.to_u32().to_u64()
+  let _n: u64 = std.slice.copy_from(mut t[to..to + count], all[at..at + count])
+}
+priv fn table_copy<T: Copy>(mut t: [T], from: [T], d: i32, s: i32, n: i32) {
+  let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+  let _n: u64 = std.slice.copy_from(mut t[to..to + count], from[at..at + count])
+}
+/// The same within one table.
+priv fn table_move<T: Copy>(mut t: [T], d: i32, s: i32, n: i32) {
+  let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+  assert to + count <= t.len() && at + count <= t.len()
+  if to <= at {
+    for k in 0u64..count { t[to + k] = t[at + k] }
+  } else {
+    for k in 1u64..count + 1u64 { t[to + count - k] = t[at + count - k] }
+  }
+}

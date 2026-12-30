@@ -2,7 +2,7 @@ namespace wasm2blood
 
 // IR -> Blood source text.
 //
-// Generated names: `f{n}` functions, `ci{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
+// Generated names: `f{n}` functions, `ci{t}` and `cr{t}` indirect calls, `v{n}` locals, `s{n}{type}` slots, `p{n}` parameters.
 // `m` is linear memory and `g` holds the globals and allocator state; both are passed to every function, which measured
 // faster than reaching them through one struct.
 
@@ -288,7 +288,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
             if i > first { e.put(", ") }
             e.out.push_byte(v.name)
             e.number(v.index)
-            if v.name == 's' { e.put(TYPE_WORDS[v.ty.index()]) }
+            if v.name == 's' { e.put(TYPE_WORDS[v.ty.place()]) }
         }
         e.put(if several { ") = (" } else { " = " })
         for i in first..end {
@@ -378,6 +378,12 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         MEM_INIT => {
             e.uses_memory = true
             e.scan_list(ir, list_id(n.a))
+        }
+        TABLE_INIT | TABLE_COPY | TABLE_FILL | TABLE_GROW => e.scan_list(ir, list_id(n.a))
+        TABLE_GET => e.scan(ir, node_id(n.a))
+        TABLE_SET => {
+            e.scan(ir, node_id(n.a))
+            e.scan(ir, node_id(n.b))
         }
         CALL => {
             e.calls += 1
@@ -758,12 +764,34 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.args(ir, list_id(n.b), n.a)
         }
         CALL_INDIRECT => {
-            e.put("ci")
-            e.number(n.a)
+            e.put(if n.a & 1 == 0 { "ci" } else { "cr" })
+            e.number(n.a >> 1)
             e.context()
             e.put(", ")
             e.value(ir, node_id(n.b))
             e.args(ir, list_id(n.c), NO_FUNCTION)
+        }
+        TABLE_GET => {
+            e.put("table_get(g.t")
+            e.number(n.c)
+            e.put(", ")
+            e.value(ir, node_id(n.a))
+            e.put(")")
+        }
+        TABLE_SIZE => {
+            e.put("g.t")
+            e.number(n.c)
+            e.put(".len().to_i32()")
+        }
+        TABLE_GROW => {
+            e.put("table_grow(mut g.t")
+            e.number(n.c)
+            e.put(", ")
+            let operands = list_id(n.a)
+            e.infix(ir, ir.item(operands, 0), ", ", ir.item(operands, 1))
+            e.put(", ")
+            e.number(n.b)
+            e.put("u64)")
         }
         // Saturating truncation: Blood's conversions already saturate and map NaN to 0.
         0xd0 | 0xd2 => e.converted(ir, n, ".to_i32()")
@@ -1226,8 +1254,37 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             }
             e.put(if e.strict { ", g.pages)" } else { ")" })
         }
-        DATA_DROP => {
-            e.put("g.d")
+        TABLE_SET => {
+            e.put("table_set(mut g.t")
+            e.number(n.c)
+            e.put(", ")
+            e.infix(ir, node_id(n.a), ", ", node_id(n.b))
+            e.put(")")
+        }
+        TABLE_INIT | TABLE_COPY | TABLE_FILL => {
+            e.put(if n.kind == TABLE_INIT { "table_init(mut g.t" } else if n.kind == TABLE_FILL { "table_fill(mut g.t" } else if n.b == n.c { "table_move(mut g.t" } else { "table_copy(mut g.t" })
+            e.number(n.b)
+            if n.kind == TABLE_COPY && n.b != n.c {
+                e.put(", g.t")
+                e.number(n.c)
+            }
+            if n.kind == TABLE_INIT {
+                e.put(if n.c == DROPPED { ", [], 0i32" } else { ", ITEMS_" })
+                if n.c != DROPPED {
+                    e.number(n.c)
+                    e.put(", g.e")
+                    e.number(n.c)
+                }
+            }
+            let operands = list_id(n.a)
+            for i in 0u32..3 {
+                e.put(", ")
+                e.value(ir, ir.item(operands, i))
+            }
+            e.put(")")
+        }
+        DATA_DROP | ELEM_DROP => {
+            e.put(if n.kind == DATA_DROP { "g.d" } else { "g.e" })
             e.number(n.a)
             e.put(" = 0i32")
         }

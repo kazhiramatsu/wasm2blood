@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -665,7 +665,7 @@
+                 let ty = m.canonical[r.u32()?]
+                 let table = r.u32()?
+                 let by = Indirect { way: ty * 2, index: w.pop().id }
+-                if table > 0 || !m.fixed { by = Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: by.index.raw, c: table }) } }
++                if !m.fixed { by = Indirect { way: ty * 2 + 1, index: w.ir.node(Node { kind: TABLE_GET, a: by.index.raw, c: table }) } }
+                 w.call(m, ty, 0, .Some(by))?
+             }
+             0x1a => {

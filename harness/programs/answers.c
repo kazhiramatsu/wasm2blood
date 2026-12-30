@@ -67,6 +67,15 @@ int main(int argc, char **argv) {
     for (char *word; (word = strtok_r(NULL, " ", &more)); count++) {
       uint64_t bits = strtoull(word + 4, NULL, 10);
       wasmtime_val_t *v = &values[count];
+      if (strstr(word, "ref:")) {
+        // Something of the host is a number, and stands for itself plus one, as 0 is null. The only function that can be given is null.
+        char *text = strchr(word, ':') + 1;
+        v->kind = *word == 'f' ? WASMTIME_FUNCREF : WASMTIME_EXTERNREF;
+        if (*word == 'f') wasmtime_funcref_set_null(&v->of.funcref);
+        else if (!strcmp(text, "null")) wasmtime_externref_set_null(&v->of.externref);
+        else if (!wasmtime_externref_new(context, (void *)(strtoull(text, NULL, 10) + 1), NULL, &v->of.externref)) fail("no reference");
+        continue;
+      }
       if (!strncmp(word, "i32", 3)) v->kind = WASMTIME_I32, v->of.i32 = (int32_t)bits;
       else if (!strncmp(word, "i64", 3)) v->kind = WASMTIME_I64, v->of.i64 = (int64_t)bits;
       else if (!strncmp(word, "f32", 3)) v->kind = WASMTIME_F32, memcpy(&v->of.f32, &(uint32_t){bits}, 4);
@@ -100,6 +109,11 @@ int main(int argc, char **argv) {
         case WASMTIME_F32: memcpy(&half, &results[i].of.f32, 4); printf("f32:%" PRIu32, half); break;
         case WASMTIME_F64: memcpy(&whole, &results[i].of.f64, 8); printf("f64:%" PRIu64, whole); break;
         case WASMTIME_V128: memcpy(halves, &results[i].of.v128, 16); printf("v128:%" PRIu64 ",%" PRIu64, halves[0], halves[1]); break;
+        case WASMTIME_FUNCREF: printf("funcref:%s", wasmtime_funcref_is_null(&results[i].of.funcref) ? "null" : "any"); break;
+        case WASMTIME_EXTERNREF:
+          if (wasmtime_externref_is_null(&results[i].of.externref)) printf("externref:null");
+          else printf("externref:%" PRIu64, (uint64_t)wasmtime_externref_data(context, &results[i].of.externref) - 1);
+          break;
         default: fail("a result of another type");
       }
       putchar(i + 1 < given ? ' ' : '\n');

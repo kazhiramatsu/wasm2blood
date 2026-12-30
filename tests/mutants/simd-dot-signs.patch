@@ -1,6 +1,6 @@
 --- a/converter/emit.blood
 +++ b/converter/emit.blood
-@@ -1000,7 +1000,7 @@
+@@ -1032,7 +1032,7 @@
      let inner = x.kind & 255
      if op == DOT_I16X8 {
          let y = ir.get(node_id(n.b))

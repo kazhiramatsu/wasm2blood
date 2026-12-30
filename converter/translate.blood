@@ -107,6 +107,9 @@ priv fn read(m: Module, wasm: [u8], run: Span) -> Part {
     part.calls.sites.append_copy(v.sites)
     part.calls.vectors = v.vectors
     part.calls.inits = v.inits
+    part.calls.written.append_copy(v.written)
+    part.calls.read.append_copy(v.read)
+    part.calls.references.append_copy(v.references)
     part.calls.shuffles.append_copy(v.shuffles)
     part.allocations = std.perf.heap_allocs() - before
     part
@@ -330,6 +333,8 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
         calls.merge(part.calls)
     }
     invalid(m, wasm, found)?
+    if m.bodies.is_empty() { calls.no_tables(m.tables.len()) }
+    m.settle_tables(calls)?
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
     let plan = make_plan(move m, wasm, calls, options, move choice)

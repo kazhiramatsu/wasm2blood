@@ -32,7 +32,7 @@ pub struct Plan {
     live: Live
     /// Functions that must not be inlined; see [[break_circles]].
     outlined: Vec<bool>
-    /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
+    /// The same for dispatchers; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
     /// Functions to inline wherever they are called; see [[find_inlined]].
     inlined: Vec<bool>
@@ -73,6 +73,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str(MEMORY)
     if p.strict { out.push_str(STRICT) }
     if p.inits { out.push_str(SEGMENTS) }
+    if p.module.keeps { out.push_str(TABLES) }
     if p.vectors { out.push_str(SIMD) }
     if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
@@ -122,6 +123,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let passive = p.module.passive_size > 0
     if passive { out.push_str(", priv passive: Vec<u8>") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", priv d$i: i32") } }
+    for i in 0..p.module.tables.len() { if p.module.kept[i] { out.push_str(", priv t$i: Vec<${p.module.tables[i].ty.name()}>") } }
+    for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
@@ -138,11 +141,16 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if wasi { out.push_str(", random: 0u64") }
     if passive { out.push_str(", passive: std.Vec.zeroed_u8(${p.module.passive_size}u64)") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", d$i: ${p.module.data[i].bytes.len.to_i32()}i32") } }
+    for i in 0..p.module.tables.len() {
+        let table = p.module.tables[i]
+        if p.module.kept[i] { out.push_str(", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})") }
+    }
+    for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
     for i in 0..p.module.globals.len() {
         let global = p.module.globals[i]
         out.push_str(", g$i: ")
         match global.ty {
-            .I64 => out.push_str("${global.init.low}u64.to_i64()")
+            .I64 | .ExternRef => out.push_str("${global.init.low}u64.to_i64()")
             .F32 => out.push_str("std.f32.from_bits(${global.init.low}u32)")
             .F64 => out.push_str("std.f64.from_bits(${global.init.low}u64)")
             .V128 => out.push_str("v128_const(${global.init.low}u64, ${global.init.high}u64)")
@@ -151,6 +159,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     out.push_str(" }\n")
     for i in 0..p.data_files.len() { out.push_str(if i < p.active_files { "  data_$i(mut mem)\n" } else { "  data_$i(mut g.passive)\n" }) }
+    for i in 0..p.module.elements.len() {
+        let s = p.module.elements[i]
+        if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
+        out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, ${s.at}i32, 0i32, ${s.items.len}i32)\n")
+    }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
     if p.module.start is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
     if initializer is .Some(func) { out.push_str("  f$func(mut mem, mut g)\n") }
@@ -159,6 +172,24 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_exports(mut out, p, wasm, initializer)
     out.push_str("\n")
     write_dispatchers(mut out, p, wasm)
+    if p.module.keeps { write_items(mut out, p.module) }
+}
+
+/// Whether instructions may still copy from an element segment at the start.
+priv fn Module.is_kept(m: Module, segment: u64) -> bool { m.keeps && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
+
+/// The element segments that something is copied from.
+priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
+    for i in 0..m.elements.len() {
+        let s = m.elements[i]
+        if s.items.len == 0 || s.mode == .Declared || s.mode == .Active && !m.kept[s.table] { continue }
+        out.push_str("const ITEMS_$i: [${s.ty.name()}; ${s.items.len}] = [")
+        for n in 0..s.items.len {
+            if n > 0 { out.push_str(if n % 32 == 0 { ",\n  " } else { ", " }) }
+            out.push_u64(m.items[s.items.at + n].to_u64())
+        }
+        out.push_str("]\n")
+    }
 }
 
 const ACCESSORS: str = r"/// Copies bytes into linear memory.
@@ -194,13 +225,14 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 }
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
-    let taken = reserved_names(p.name)
+    let reserved = reserved_names(p.name)
+    let taken: Set<str> = Set.new()
     for export in p.module.exports {
         if initializer is .Some(func) && func == export.func { continue }
         let t = p.module.func_type(export.func)
         let ident = identifier(text_of(wasm, export.name))
         let copies: u32 = 1
-        while !taken.insert(ident.clone()) {
+        while reserved.contains(hash_of(ident)) || !taken.insert(ident.clone()) {
             if ident.len() < LONGEST {
                 ident.push("_")
             } else {
@@ -228,22 +260,26 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
 }
 
 /// `call_indirect` as a `match` over the table, which the compiler turns into a jump table. The index comes last, so that
-/// the arguments are already where the called function wants them.
+/// the arguments are already where the called function wants them. If the table changes, the `match` is over all functions that may
+/// get into one, and takes a reference in place of an index.
 priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
-    for canonical in p.live.indirect {
-        let t = p.module.types[canonical]
+    let choices: Vec<Entry> = []
+    for way in p.live.indirect {
+        let t = p.module.types[way >> 1]
         if t.unsupported { continue }
-        let asks = p.asks.ty(canonical)
+        let asks = p.asks.way(way)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, "ci", .Some(canonical), "mut m", ", index: i32", "", t, asks)
-        out.push_str(" xci$canonical(move m, mut g")
+        write_signature(mut out, p.module, if way & 1 == 0 { "ci" } else { "cr" }, .Some(way >> 1), "mut m", ", index: i32", "", t, asks)
+        out.push_str(if way & 1 == 0 { " xci" } else { " xcr" })
+        out.push_u64((way >> 1).to_u64())
+        out.push_str("(move m, mut g")
         write_arguments(mut out, t)
         out.push_str(", index) }\n")
-        if canonical < p.outlined_tables.len() && p.outlined_tables[canonical] { out.push_str("@inline(never) ") }
-        write_signature(mut out, p.module, "xci", .Some(canonical), "move w", "", ", index: i32", t, asks)
+        if way < p.outlined_tables.len() && p.outlined_tables[way] { out.push_str("@inline(never) ") }
+        write_signature(mut out, p.module, if way & 1 == 0 { "xci" } else { "xcr" }, .Some(way >> 1), "move w", "", ", index: i32", t, asks)
         out.push_str("\n  match index {\n")
-        for e in p.module.table {
-            if p.module.funcs[e.func] != canonical { continue }
+        p.module.choices(way, mut choices)
+        for e in choices {
             out.push_str("    ")
             out.push_u64(e.index.to_u64())
             out.push_str(if e.func < p.module.imported() { "i32 => f" } else { "i32 => x" })
@@ -405,34 +441,42 @@ fn write_shuffle_name(mut out: std.bytes.Bytes, lanes: Bits) {
     for i in 0u64..16u64 { out.push_byte(BASE32.byte(lanes.lane(i))) }
 }
 
-/// `f12`, `x12`, `ci3` and `xci3` are the names of generated functions, and those of shuffles have a part of 16 letters.
+/// `f12`, `x12`, `ci3`, `xci3`, `cr3`, `xcr3` and `data_0` are the names of generated functions, `ITEMS_0` is one of a constant, and
+/// the names of shuffles have a part of 16 letters.
 priv fn is_generated_name(ident: str) -> bool {
     if ident.starts_with("shuffle_") && ident.len() == 24 { return true }
-    let prefix: u64 = if ident.starts_with("xci") { 3 } else if ident.starts_with("ci") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
+    let prefix: u64 = if ident.starts_with("ITEMS_") { 6 } else if ident.starts_with("data_") { 5 } else if ident.starts_with("xci") || ident.starts_with("xcr") { 3 } else if ident.starts_with("ci") || ident.starts_with("cr") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
     if ident.len() == prefix { return false }
     for i in prefix..ident.len() { if !is_digit(ident.byte(i)) { return false } }
     true
 }
 
-/// Names that exports must not take: the public API and every runtime function.
-priv fn reserved_names(package: str) -> Set<str> {
-    let names: Set<str> = Set.new()
-    for text in [MEMORY, STRICT, SEGMENTS, SIMD, STRICT_SIMD, HEAP, FAST] {
+priv fn hash_of(name: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    hash
+}
+
+/// Hashes of the names that exports must not take: the public API and every runtime function. Another name with the same hash would
+/// only get a `_` that it does not need.
+priv fn reserved_names(package: str) -> Set<u64> {
+    let names: Set<u64> = Set.with_capacity(512)
+    for text in [MEMORY, STRICT, SEGMENTS, TABLES, SIMD, STRICT_SIMD, HEAP, FAST] {
         let first = true
         for part in text.split_views("fn ") {
-            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
+            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
             first = false
         }
     }
     for text in [WASI, CALLBACKS] {
         let first = true
         for part in text.split_views("priv fn ") {
-            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
+            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
             first = false
         }
     }
-    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(name.clone()) }
-    let _ = names.insert(package.clone())
+    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
+    let _ = names.insert(hash_of(package))
     names
 }
 

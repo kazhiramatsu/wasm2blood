@@ -4,8 +4,8 @@
      let all = w.ir.list(carried + 1)
      for i in 0..carried {
          let o = w.stack[(first + i).to_u64()]
--        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + i, b: o.ty.index().to_u32(), c: o.id.raw })
-+        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + (carried - 1 - i), b: o.ty.index().to_u32(), c: o.id.raw })
+-        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + i, b: o.ty.place().to_u32(), c: o.id.raw })
++        let set = w.ir.node(Node { kind: SET_SLOT, a: frame.base + (carried - 1 - i), b: o.ty.place().to_u32(), c: o.id.raw })
          w.ir.set_item(all, i, set)
      }
      w.ir.set_item(all, carried, br)

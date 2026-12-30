@@ -1,11 +1,10 @@
 namespace wasm2blood
 
-/// A value type. Only the first five can be translated; the validator needs the rest. `OtherRef` stands for all
-/// reference types of newer proposals.
+/// A value type. `OtherRef` stands for all reference types of newer proposals. Only the validator needs that and `Any`.
 @derive(Copy, Eq)
 pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, OtherRef, Any }
 
-/// The types that can be translated, by [[Ty.index]].
+/// The types of variables, by [[Ty.place]].
 const TYPES: [Ty; 5] = [.I32, .I64, .F32, .F64, .V128]
 const TYPE_NAMES: [str; 5] = ["i32", "i64", "f32", "f64", "simd<u8, 16>"]
 const TYPE_ZEROS: [str; 5] = ["0i32", "0i64", "0.0f32", "0.0f64", "std.simd.u8x16.splat(0u8)"]
@@ -27,8 +26,20 @@ fn Ty.index(t: Ty) -> u64 {
     }
 }
 
+/// How a value is stored: a `funcref` as an `i32`, 0 for null or the number of a function plus one, and an `externref` as an `i64`,
+/// 0 for null or whatever the host makes of it.
 @inline
-fn Ty.is_known(t: Ty) -> bool { t.index() < 5 }
+fn Ty.place(t: Ty) -> u64 {
+    match t {
+        .FuncRef => 0
+        .ExternRef | .OtherRef | .Any => 1
+        _ => t.index()
+    }
+}
+
+/// Whether it can be translated.
+@inline
+fn Ty.is_known(t: Ty) -> bool { t.index() < 7 }
 
 /// Whether a value of type `t` may go where `want` is asked for. How newer reference types relate to others is not
 /// checked: a function that uses one is never translated.
@@ -40,10 +51,10 @@ fn Ty.fits(t: Ty, want: Ty) -> bool {
 @inline
 fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .OtherRef }
 
-/// The type in Blood. Functions with references only trap, so there anything will do.
-fn Ty.name(t: Ty) -> str { TYPE_NAMES[if t.is_known() { t.index() } else { 1 }] }
+/// The type in Blood. Functions with other references only trap, so there anything will do.
+fn Ty.name(t: Ty) -> str { TYPE_NAMES[t.place()] }
 
-fn Ty.zero(t: Ty) -> str { TYPE_ZEROS[if t.is_known() { t.index() } else { 1 }] }
+fn Ty.zero(t: Ty) -> str { TYPE_ZEROS[t.place()] }
 
 /// The result of a function in Blood: `i32`, or `(i32, i64)` if there are several.
 fn write_types(mut out: std.bytes.Bytes, types: [Ty]) { write_all(mut out, types, { t => t.name() }) }
@@ -145,9 +156,9 @@ pub enum Reason {
 
 fn Reason.text(u: Reason) -> str {
     match u {
-        .Signature => "reference in the signature"
-        .ValueType => "reference type"
-        .Bulk => "bulk table or passive segment operation"
+        .Signature => "typed reference in the signature"
+        .ValueType => "typed reference"
+        .Bulk => "unknown opcode"
         .Memories => "several memories"
         .Exceptions => "exception handling"
         .TailCalls => "tail call or typed function reference"
@@ -163,7 +174,7 @@ fn Reason.text(u: Reason) -> str {
 fn Reason.from_opcode(op: u8) -> Reason {
     if op >= 0x06 && op <= 0x0a || op == 0x18 || op == 0x19 || op == 0x1f { return .Exceptions }
     if op >= 0x12 && op <= 0x15 { return .TailCalls }
-    if op == 0x25 || op == 0x26 || op >= 0xd0 && op <= 0xd6 { return .References }
+    if op >= 0xd3 && op <= 0xd6 { return .References }
     if op == 0xfb { return .GarbageCollection }
     if op == 0xfd { return .Simd }
     if op == 0xfe { return .Threads }

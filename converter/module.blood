@@ -31,6 +31,20 @@ fn Bits.lane(b: Bits, i: u64) -> u64 { (if i < 8 { b.low } else { b.high }) >> (
 @derive(Copy)
 pub struct Export { name: Span, func: u32 }
 
+/// What a table holds, how many it holds at the start, and at most.
+@derive(Copy)
+pub struct Table { ty: Ty, size: u64, max: u64 }
+
+/// More than this no table grows to, nor in other implementations.
+const MAX_TABLE: u64 = 10_000_000
+
+@derive(Copy, Eq)
+pub enum Mode { Active, Passive, Declared }
+
+/// `items` are functions plus one, or 0 for null. Active ones belong into `table` from `at` on.
+@derive(Copy)
+pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 0 }
+
 @derive(Copy)
 pub struct Entry { index: u32, func: u32 }
 
@@ -54,15 +68,23 @@ pub struct Module {
     imports: Vec<Import> = []
     globals: Vec<Global> = []
     bodies: Vec<Span> = []
-    tables: Vec<Ty> = []
-    table_size: u64 = 0
+    tables: Vec<Table> = []
     memories: u32 = 0
     tags: u32 = 0
     pages: u64 = 0
     max_pages: Option<u64> = .None
-    /// The filled entries, by index.
+    /// The filled entries of the first table at the start, by index.
     table: Vec<Entry> = []
-    elements: Vec<Ty> = []
+    elements: Vec<Segment> = []
+    /// The items of all of them.
+    items: Vec<u32> = []
+    /// Functions whose references instructions may put into a table, so that indirect calls may come to them. Sorted.
+    targets: Vec<u32> = []
+    /// Whether the first table stays as it is, so that calls through it can be a `match` over its entries.
+    fixed: bool = true
+    /// Tables that are needed while the module runs, and whether there are any.
+    kept: Vec<bool> = []
+    keeps: bool = false
     data: Vec<Data> = []
     /// The size of all passive ones.
     passive_size: u64 = 0
@@ -165,7 +187,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     }
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
-    if m.memories > 1 || m.tables.len() > 1 { fail Error { message: "several memories or tables are not supported" } }
+    if m.memories > 1 { fail Error { message: "several memories are not supported" } }
     m
 }
 
@@ -261,9 +283,8 @@ fn Module.read_tables(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if !ty.is_reference() { fail Fault.Type }
         let flags = r.byte()?
         if flags > 1 { fail Error { message: "64-bit and shared tables are not supported" } }
-        let (min, _) = r.limits(flags == 1, 0xffff_ffff)?
-        if m.tables.is_empty() { m.table_size = min }
-        m.tables.push(ty)
+        let (size, max) = r.limits(flags == 1, 0xffff_ffff)?
+        m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE) })
     }
 }
 
@@ -291,7 +312,7 @@ fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
 }
 
 /// The raw bits of a constant expression of type `want`.
-fn Module.constant(m: Module, mut r: Reader, want: Ty) -> Bits fails { Fault, Error } {
+fn Module.constant(mut m: Module, mut r: Reader, want: Ty) -> Bits fails { Fault, Error } {
     let op = r.byte()?
     let (ty, value): (Ty, Bits) = match op {
         0x41 => (.I32, Bits { low: r.signed(32)?.to_u32().to_u64() })
@@ -309,11 +330,20 @@ fn Module.constant(m: Module, mut r: Reader, want: Ty) -> Bits fails { Fault, Er
             if global.mutable { fail Fault.Constant }
             (global.ty, global.init)
         }
+        0xd0 => (r.heap_type(m.types.len())?, Bits { low: 0 })
+        0xd2 => {
+            let func = r.u32()?
+            if func >= m.funcs.len() { fail Fault.Index }
+            m.referenced.push(func)
+            m.targets.push(func)
+            m.declare(func)
+            (.FuncRef, Bits { low: func.to_u64() + 1 })
+        }
         0x0b => fail Fault.Mismatch
-        0xd0 | 0xd2 | 0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => fail Error { message: "unsupported constant expression" }
+        0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => fail Error { message: "unsupported constant expression" }
         _ => fail Fault.Constant
     }
-    if ty != want { fail Fault.Mismatch }
+    if !ty.fits(want) { fail Fault.Mismatch }
     if r.byte()? != 0x0b { fail Error { message: "unsupported constant expression" } }
     value
 }
@@ -359,41 +389,96 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let flags = r.u32()?
         if flags > 7 { fail Fault.Type }
-        if flags >= 4 { fail Error { message: "element segments with expressions are not supported" } }
-        let active = flags % 2 == 0
-        let at: Option<u64> = .None
-        if active {
-            let table = if flags == 2 { r.u32()? } else { 0u32 }
-            if table >= m.tables.len() { fail Fault.Index }
-            if !(m.tables[table] is .FuncRef) { fail Fault.Mismatch }
-            at = .Some(m.constant(mut r, .I32)?.low)
+        let s = Segment { ty: .FuncRef, mode: if flags & 1 == 0 { .Active } else if flags & 2 == 0 { .Passive } else { .Declared }, items: Span { at: 0, len: 0 } }
+        if s.mode == .Active {
+            if flags & 2 != 0 { s.table = r.u32()? }
+            if s.table >= m.tables.len() { fail Fault.Index }
+            s.at = m.constant(mut r, .I32)?.low.to_u32()
         }
-        if flags != 0 && r.byte()? != 0 { fail Fault.Type }
-        let count = r.u32()?
-        if at is .Some(first) && m.tables.len() == 1 && first + count.to_u64() > m.table_size {
-            fail Error { message: "an element segment does not fit in the table" }
+        let expressions = flags & 4 != 0
+        if flags & 3 != 0 {
+            if expressions {
+                s.ty = r.value_type(m.types.len())?
+                if !s.ty.is_reference() { fail Fault.Type }
+            } else if r.byte()? != 0 {
+                fail Fault.Type
+            }
         }
-        for i in 0..count {
+        if s.mode == .Active && !s.ty.fits(m.tables[s.table].ty) { fail Fault.Mismatch }
+        s.items = Span { at: m.items.len().to_u32(), len: r.u32()? }
+        for _ in 0..s.items.len {
+            if expressions {
+                let item = m.constant(mut r, s.ty)?.low.to_u32()
+                m.items.push(item)
+                continue
+            }
             let func = r.u32()?
             if func >= m.funcs.len() { fail Fault.Index }
             m.referenced.push(func)
             m.declare(func)
-            if at is .Some(first) { m.table.push(Entry { index: first.to_u32() + i, func }) }
+            m.items.push(func + 1)
         }
-        m.elements.push(.FuncRef)
+        if s.mode == .Active && s.at.to_u64() + s.items.len.to_u64() > m.tables[s.table].size {
+            fail Error { message: "an element segment does not fit in the table" }
+        }
+        m.elements.push(s)
+    }
+    m.fill_table()
+}
+
+/// What the first table has in it at the start.
+fn Module.fill_table(mut m: Module) {
+    for s in m.elements {
+        if s.mode != .Active || s.table != 0 || s.ty != .FuncRef { continue }
+        for i in 0..s.items.len { m.table.push(Entry { index: s.at + i, func: m.items[s.items.at + i].wrapping_sub(1) }) }
     }
     m.sort_table()
 }
 
-/// Orders the table's entries by index. Of several with the same index, the last one written counts.
+/// Decides which tables there are while the module runs, once all functions are read.
+fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
+    m.kept = Vec.filled(m.tables.len(), false)
+    for i in 0..m.tables.len() {
+        if !c.written[i] && !c.read[i] { continue }
+        if m.tables[i].size > MAX_TABLE { fail Error { message: "a table is too large" } }
+        m.kept[i] = true
+        m.keeps = true
+    }
+    m.fixed = m.tables.is_empty() || !c.written[0]
+    if !m.keeps { return }
+    m.targets.append_copy(c.references)
+    for s in m.elements {
+        if s.mode == .Declared || s.ty != .FuncRef { continue }
+        for i in 0..s.items.len { if m.items[s.items.at + i] != 0 { m.targets.push(m.items[s.items.at + i] - 1) } }
+    }
+    m.targets.sort_unstable()
+    m.targets.dedup()
+}
+
+/// Functions that a kind of indirect call may come to, with the numbers that stand for them; see [[Module.way]].
+fn Module.choices(m: Module, way: u32, mut found: Vec<Entry>) {
+    found.clear()
+    if way & 1 == 0 {
+        for e in m.table { if m.funcs[e.func] == way >> 1 { found.push(e) } }
+    } else {
+        for func in m.targets { if m.funcs[func] == way >> 1 { found.push(Entry { index: func + 1, func }) } }
+    }
+}
+
+/// Kinds of indirect calls have numbers: twice the canonical type for those with an index into the first table, and one more for
+/// those with a reference to a function. The former become the latter if the first table changes.
+@inline
+fn Module.way(m: Module, call: u32) -> u32 { if m.fixed { call } else { call | 1 } }
+
+/// Orders the table's entries by index. Of several with the same index, the last one written counts, even if that is null.
 fn Module.sort_table(mut m: Module) {
     let sorted = true
-    for i in 1..m.table.len() { if m.table[i].index <= m.table[i - 1].index { sorted = false } }
+    for i in 0..m.table.len() { if i > 0 && m.table[i].index <= m.table[i - 1].index || m.table[i].func == NO_FUNCTION { sorted = false } }
     if sorted { return }
     m.table.sort_by { a, b => a.index.cmp(b.index) }
     let kept: u64 = 0
     for i in 0..m.table.len() {
-        if i + 1 < m.table.len() && m.table[i + 1].index == m.table[i].index { continue }
+        if i + 1 < m.table.len() && m.table[i + 1].index == m.table[i].index || m.table[i].func == NO_FUNCTION { continue }
         m.table[kept] = m.table[i]
         kept += 1
     }

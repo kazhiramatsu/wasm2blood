@@ -1,0 +1,11 @@
+--- a/runtime/tables.blood
++++ b/runtime/tables.blood
+@@ -29,7 +29,7 @@
+ priv fn table_move<T: Copy>(mut t: [T], d: i32, s: i32, n: i32) {
+   let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+   assert to + count <= t.len() && at + count <= t.len()
+-  if to <= at {
++  if to <= at || at < to {
+     for k in 0u64..count { t[to + k] = t[at + k] }
+   } else {
+     for k in 1u64..count + 1u64 { t[to + count - k] = t[at + count - k] }
