@@ -1,0 +1,11 @@
+--- a/converter/lower.blood
++++ b/converter/lower.blood
+@@ -1113,7 +1113,7 @@
+     let load = w.ir.get(source)
+     if load.kind != VECTOR + V128_LOAD { return false }
+     // Hide the offset so LLVM cannot forward a constant from an earlier store.
+-    load.c = 1
++    load.c = 0
+     w.ir.set(source, load)
+     true
+ }

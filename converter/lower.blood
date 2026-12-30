@@ -1094,6 +1094,34 @@ fn Lower.popped(mut w: Lower, count: u32) -> ListId {
     list
 }
 
+/// Use a floating-point selection only when the left input cannot become a
+/// constant. Follow a chain of pmin and pmax back to a load, directly or
+/// through the last few locals. Stop at any other statement.
+priv fn Lower.loaded_lanes(mut w: Lower, id: NodeId) -> bool {
+    let n = w.ir.get(id)
+    if n.kind >= VECTOR && pseudo_minmax(n.kind & 255) { return n.c == 1 }
+    let source = id
+    if n.kind == LOCAL {
+        let end = w.stmts.len()
+        let start = w.frames[w.frames.len() - 1].first_stmt.to_u64()
+        for back in 0..std.num.min(end - start, 8u64) {
+            let set = w.ir.get(w.stmts[end - 1 - back].id)
+            if set.kind != SET_LOCAL || w.ir.get(node_id(set.b)).kind != VECTOR + V128_LOAD { break }
+            if set.a == n.a { source = node_id(set.b); break }
+        }
+    }
+    let load = w.ir.get(source)
+    if load.kind != VECTOR + V128_LOAD { return false }
+    // Hide the offset so LLVM cannot forward a constant from an earlier store.
+    load.c = 1
+    w.ir.set(source, load)
+    true
+}
+
+priv fn pseudo_minmax(op: u32) -> bool {
+    op == F32X4_PMIN || op == F32X4_PMIN + 1 || op == F64X2_PMIN || op == F64X2_PMIN + 1
+}
+
 priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
     let .Some(op) = vector_number(r.u32()?, w.strict) else { fail Unsupported { why: .Opcode } }
     let s = SHAPES[op]
@@ -1136,6 +1164,7 @@ priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported
         w.stmt(node, 0)
     } else {
         if op == V128_LOAD && !w.strict && !m.wide && memory + w.shift == 0 { w.join_stores(node) }
+        if w.x64 && !w.strict && pseudo_minmax(op) && w.loaded_lanes(node_id(node.a)) { node.c = 1 }
         w.push(node, s.out, deps, depth + 1)
     }
 }

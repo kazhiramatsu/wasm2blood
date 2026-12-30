@@ -69,3 +69,30 @@
 (assert_return (invoke "pmin64" (v128.const f64x2 nan:0x1 -0)) (v128.const f64x2 -0 0))
 (assert_return (invoke "choose32" (v128.const f32x4 0 -0 nan:0x1 7)) (v128.const f32x4 -0 0 1 7))
 (assert_return (invoke "choose64" (v128.const f64x2 nan:0x1 -0)) (v128.const f64x2 -0 0))
+
+;; Store forwarding and inlining can make a loaded vector constant.
+(module
+  (memory 1)
+  (func $a (result v128) (v128.const f32x4 -0 0 1 -1))
+  (func (export "forward") (param $p i32) (param $b v128) (result v128) (local $left v128)
+    (v128.store (local.get $p) (call $a))
+    (local.set $left (v128.load (local.get $p)))
+    (f32x4.pmax (local.get $left) (local.get $b)))
+  (func (export "combine") (param $p i32) (param $b v128) (result v128) (local $left v128)
+    (v128.store (local.get $p) (v128.const f64x2 -0 0))
+    (local.set $left (v128.load (local.get $p)))
+    (f64x2.pmin (local.get $left) (local.get $b)))
+)
+(assert_return (invoke "forward" (i32.const 23) (v128.const f32x4 0 -0 nan:0x1 7)) (v128.const f32x4 -0 0 1 7))
+(assert_return (invoke "combine" (i32.const 64) (v128.const f64x2 nan:0x1 -0)) (v128.const f64x2 -0 0))
+
+;; The same through a direct load, a nonzero offset and a chain of selections.
+(module
+  (memory i64 1 1)
+  (func (export "chain") (param $p i64) (param $b v128) (result v128)
+    (v128.store offset=7 (local.get $p) (v128.const f32x4 -0 0 1 -1))
+    (f32x4.pmin
+      (f32x4.pmax (v128.load offset=7 (local.get $p)) (local.get $b))
+      (local.get $b)))
+)
+(assert_return (invoke "chain" (i64.const 19) (v128.const f32x4 0 -0 nan:0x1 7)) (v128.const f32x4 -0 0 1 7))
