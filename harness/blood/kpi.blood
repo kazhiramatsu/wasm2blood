@@ -229,7 +229,7 @@ fn kpis() -> Vec<Kpi> {
         }
         Kpi {
             id: "loop.counted", title: "SIMD instructions that Blood does not hold up", kind: .Record, limit: .AtLeast(40.0), noise: 0.0
-            how: "Number of loops, of 40, that have to be at least as fast as in Wasmer and Wasmtime. Blood has no operation for the others; the report names them, and they are part of the means"
+            how: "Number of loops, of 40, that have to be at least as fast as in Wasmer and Wasmtime. Blood itself holds up the others; the report names them, and they are part of the means"
             value: .Counted
         }
         Kpi {

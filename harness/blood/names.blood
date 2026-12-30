@@ -18,7 +18,7 @@ const SKIPPED: [(str, str); 7] = [
     ("minmax_f64", "the same with lanes of 64 bits")
     ("nearest", "Blood has no rounding to the nearest even number, `frintn` on ARM, so it takes two additions and a selection")
     ("pairwise", "Blood has no addition of neighbouring lanes, `saddlp` and `uaddlp` on ARM, so it takes shifts and an addition")
-    ("dot", "Blood has no addition of neighbouring lanes, `addp` on ARM, so the products have to be sorted first")
+    ("dot", "Blood has no addition of neighbouring lanes, `addp` on ARM, and LLVM only finds it if another instruction hides the products")
     ("q15mulr", "Blood has no rounded and saturated product of lanes, `sqrdmulh` on ARM, so it takes products of twice the width")
     ("pminmax", "Blood leaves the order of instructions to LLVM, whose choice costs one more copy of a register in each round")
 ]
