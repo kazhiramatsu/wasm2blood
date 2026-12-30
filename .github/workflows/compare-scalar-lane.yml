@@ -1,0 +1,25 @@
+name: Test extracting a comparison mask before a scalar selection on ARM
+on: [push]
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Verify all five modes before introducing the old mistake
+        run: ./harness.sh spec zeros
+      - name: Require a wrong result when disabling the original correction
+        run: |
+          git apply tests/mutants/compare-lanes.patch
+          ./harness.sh spec zeros > wrong.log 2>&1 || :
+          git apply -R tests/mutants/compare-lanes.patch
+          tail -12 wrong.log
+          grep '^FAILED .* gave ' wrong.log | grep -v ' gave crash:' |head -14
+          test "$(grep '^FAILED .* gave ' wrong.log | grep -cv ' gave crash:' || :)" -gt 0
