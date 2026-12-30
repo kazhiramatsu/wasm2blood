@@ -28,7 +28,7 @@ The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
 "
 
 pub fn main() -> u8 {
-    provide { Machine, std.os.Libc } {
+    provide { Machine, std.os.Libc, std.tasks.PoolTasks } {
         try { dispatch(std.os.args())? } catch {
             Failure { message } => { warn("error: $message"); 1 }
         }
@@ -53,7 +53,7 @@ priv fn verdict(failed: Vec<str>) -> u8 needs { std.sys.Stdio } {
     if failed.is_empty() { 0 } else { 1 }
 }
 
-priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { Failure } {
+priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc, std.tasks.Tasks } fails { Failure } {
     let t = Tools { root: std.sys.Env.var("HARNESS_ROOT") ?? ".", width: std.num.min(std.os.cpu_count(), 8) }
     let command = if words.is_empty() { "" } else { words[0].clone() }
     let rest = if words.is_empty() { [] } else { words[1..words.len()].to_vec() }
@@ -65,6 +65,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "shared-probe" => shared_probe()
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
@@ -136,4 +137,103 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         }
     }
     0
+}
+priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
+priv linear struct SharedBytes { bytes: Vec<u8>, waiters: Vec<Registration> }
+pub linear struct SharedMemory { priv state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
+
+pub fn create_memory() -> SharedMemory {
+    SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(65536u64), waiters: [] }) }
+}
+
+pub fn SharedMemory.share(m: SharedMemory) -> SharedMemory { SharedMemory { state: m.state.share() } }
+
+priv fn forget_wait(move line: Registration) {
+    let Registration { at: _, id: _, gate } = move line
+    std.sync.Shared.release(move gate)
+}
+
+pub fn SharedMemory.release(move m: SharedMemory) {
+    let SharedMemory { state } = move m
+    std.sync.Shared.release_mutex_with(move state) { move locked =>
+        let SharedBytes { bytes: _, waiters } = move locked
+        std.Vec.drain_with(move waiters) { move w => forget_wait(move w) }
+    }
+}
+
+priv fn change_shared(m: SharedMemory, at: u64, value: u32) -> u32 {
+    m.state.with_mutex { mut ram =>
+        let old = std.bytes.load_u32_le(ram.bytes, at)
+        std.bytes.store_u32_le_slice(mut ram.bytes, at, old.wrapping_add(value))
+        old
+    }
+}
+
+priv fn wake_shared(m: SharedMemory, at: u64, count: u32) -> u32 {
+    m.state.with_mutex { mut ram =>
+        let n = 0u32
+        let i = 0u64
+        while i < ram.waiters.len() && n < count {
+            if ram.waiters[i].at == at {
+                if ram.waiters[i].gate.with({ gate =>
+                    if gate.try_wait() { false } else { gate.count_down(); true }
+                }) { n += 1 }
+            }
+            i += 1
+        }
+        n
+    }
+}
+
+priv fn wait_shared(m: SharedMemory, at: u64, expected: u32, ns: i64) -> i32 {
+    let id = std.sync.next_unique_id()
+    let signal = std.sync.Shared.new(std.sync.Latch.new(1))
+    let status = m.state.with_mutex { mut ram =>
+        if std.bytes.load_u32_le(ram.bytes, at) != expected { 1i32 }
+        else if ns == 0 { 2i32 }
+        else {
+            ram.waiters.push(Registration { at, id, gate: signal.share() })
+            0i32
+        }
+    }
+    if status == 0 {
+        signal.with { gate =>
+            if ns < 0 { gate.wait() }
+            else { let _ = gate.wait_timeout(std.time.Duration { ns }) }
+        }
+        status = m.state.with_mutex { mut ram =>
+            let i = 0u64
+            while i < ram.waiters.len() && ram.waiters[i].id != id { i += 1 }
+            if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
+            if signal.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
+        }
+    }
+    std.sync.Shared.release(move signal)
+    status
+}
+priv fn shared_probe() needs { std.tasks.Tasks, std.sys.Stdio } {
+    let memory = create_memory()
+    assert wait_shared(memory, 4, 1, -1) == 1
+    assert wait_shared(memory, 4, 0, 0) == 2
+    assert wait_shared(memory, 4, 0, 1000000) == 2
+    assert wake_shared(memory, 4, 1) == 0
+    let got = std.tasks.run_workers(2) { worker =>
+        let other = memory.share()
+        let _ = change_shared(other, 0, 1)
+        let result = 0i32
+        if worker == 0 {
+            result = wait_shared(other, 4, 0, 2000000000)
+        } else {
+            let start = std.sync.wait_clock_ns()
+            while std.sync.wait_clock_ns() - start < 3000000000u64 {
+                if wake_shared(other, 4, 1) == 1 { result = 1; break }
+            }
+        }
+        other.release()
+        result
+    }
+    let final = change_shared(memory, 0, 0)
+    memory.release()
+    say("Counter $final, wait ${got[0]}, notify ${got[1]}")
+    assert final == 2 && got[0] == 0 && got[1] == 1
 }
