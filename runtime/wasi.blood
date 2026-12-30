@@ -92,6 +92,7 @@ priv const WASI_FAULT: i32 = 21i32
 priv const WASI_IO: i32 = 29i32
 priv const WASI_SPIPE: i32 = 70i32
 priv const WASI_INVAL: i32 = 28i32
+priv const WASI_NOTSOCK: i32 = 57i32
 
 /// Whether `len` bytes from `at` on lie in a memory of `pages`.
 priv fn wasi_has(pages: i32, at: i32, len: u64) -> bool { at.to_u32().to_u64() + len <= pages.to_u32().to_u64() << 16 }
@@ -217,6 +218,8 @@ priv fn wasi_fd_read(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, ou
 priv fn wasi_fd_close(mut m: [u8], pages: i32, fd: i32) -> i32 { if fd.to_u32() < 3 { 0i32 } else { WASI_BADF } }
 
 priv fn wasi_fd_seek(mut m: [u8], pages: i32, fd: i32, offset: i64, whence: i32, out: i32) -> i32 { if fd.to_u32() < 3 { WASI_SPIPE } else { WASI_BADF } }
+
+priv fn wasi_sock_shutdown(mut m: [u8], pages: i32, fd: i32, how: i32) -> i32 { if fd.to_u32() < 3 { WASI_NOTSOCK } else { WASI_BADF } }
 
 /// What kind of file it is, how it was opened, and what may be done with it.
 priv fn wasi_fd_fdstat_get(mut m: [u8], pages: i32, fd: i32, out: i32) -> i32 needs { Wasi } {

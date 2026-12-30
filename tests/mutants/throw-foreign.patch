@@ -1,8 +1,8 @@
 --- a/converter/module.blood
 +++ b/converter/module.blood
-@@ -210,7 +210,7 @@
-     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
+@@ -212,7 +212,7 @@
      if m.memories > 1 { fail Error { message: "several memories are not supported" } }
+     m.has_files = m.opens_files(wasm)
      m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
 -    if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
 +    if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = true } } }

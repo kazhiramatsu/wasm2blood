@@ -380,6 +380,148 @@ read 77
     }
 }
 
+const FILE_HELPERS: str = r#"
+/// Names are put at 0 and 1000, lists of buffers at 2000, contents at 3000 and results at 4000.
+priv fn at(mut i: files.Instance, place: i32, name: str) -> i32 {
+  files.write_bytes(mut i, place, name)
+  name.len().to_i32()
+}
+priv fn number(i: files.Instance) -> i32 { std.bytes.load_u32_le(files.bytes(i, 4000i32, 4i32), 0u64).to_i32() }
+/// Opens a file for reading, or with `how` also for writing, and returns the descriptor or 1000 more than what is wrong.
+priv fn open(mut i: files.Instance, dir: i32, name: str, how: i32) -> i32 needs { files.Wasi, std.sys.Fs } {
+  let rights: i64 = if how & 9i32 != 0i32 { 66i64 } else { 2i64 }
+  let wrong: i32 = files.open(mut i, dir, 1i32, 0i32, at(mut i, 0i32, name), how, rights, rights, 0i32, 4000i32)
+  if wrong == 0i32 { number(i) } else { 1000i32 + wrong }
+}
+priv fn read(mut i: files.Instance, fd: i32) -> str needs { files.Wasi, std.sys.Fs } {
+  files.write_bytes(mut i, 2000i32, [184u8, 11u8, 0u8, 0u8, 232u8, 3u8, 0u8, 0u8])
+  let wrong: i32 = files.read(mut i, fd, 2000i32, 1i32, 4000i32)
+  if wrong != 0i32 { return "wrong $wrong" }
+  std.text.from_utf8_lossy(files.read_bytes(i, 3000i32, number(i)))
+}
+priv fn write(mut i: files.Instance, fd: i32, text: str) -> i32 needs { files.Wasi, std.sys.Fs } {
+  let len: i32 = at(mut i, 3000i32, text)
+  files.write_bytes(mut i, 2000i32, [184u8, 11u8, 0u8, 0u8, len.to_u8(), 0u8, 0u8, 0u8])
+  files.write(mut i, fd, 2000i32, 1i32, 4000i32)
+}
+"#
+
+/// Builds a program that uses `files.wat`.
+priv fn Tools.build_files_app(t: Tools, dir: str, body: str) -> str needs { Machine } fails { Failure } {
+    let _ = t.assemble("$dir/files", read_text(t.fixture("files.wat"))?)?
+    t.build_app(dir, library("files"), FILE_HELPERS, "  provide { files.Wasi.Nothing } {\n$body  }\n", "")?
+}
+
+test "files stay in their directories" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("files")?
+        for part in ["box/sub", "shelf"] { make_dir("$dir/$part")? }
+        for (name, text) in [("secret", "secret"), ("box/a", "a"), ("box/sub/b", "b"), ("shelf/c", "c")] { write_text("$dir/$name", text)? }
+        // Those that lead out, and three that do not.
+        for (name, target) in [
+            ("box/out", "../secret"), ("box/up", ".."), ("box/sub/far", "../../secret"), ("box/whole", "$dir/secret"), ("box/twice", "sub/far"), ("box/loop", "loop")
+            ("box/new", "../made"), ("box/in", "sub/b"), ("box/sub/back", "../a"), ("shelf/d", "c")
+        ] { std.sys.Fs.symlink(target, "$dir/$name") catch { e => fail problem(e) } }
+        let body = r#"
+    let i: files.Instance = files.new([files.Directory { name: "/", path: "DIR/box", writable: true }, files.Directory { name: "/shelf", path: "DIR/shelf" }])
+    for name in ["a", "in", "sub/back", "sub/../a", "./sub//../sub/./b", "sub/far", "out", "up/secret", "up/box/a", "whole", "twice", "loop", "../secret", "sub/../../secret", "/a", "DIR/secret", "none/../a", "a/../a", "a/", ""] {
+      let fd: i32 = open(mut i, 3i32, name, 0i32)
+      std.sys.Stdio.write_out("$name: ${if fd < 1000i32 { read(mut i, fd) } else { "$fd" }}\n")?
+      if fd < 1000i32 { let _ = files.close(mut i, fd) }
+    }
+    // Everything that changes something, with names that lead out.
+    for name in ["../made", "up/made", "new", "sub/../../made", "."] {
+      let all: Vec<i32> = [open(mut i, 3i32, name, 1i32) - 1000i32, open(mut i, 3i32, name, 9i32) - 1000i32]
+      let len: i32 = at(mut i, 0i32, name)
+      all.push(files.create_directory(mut i, 3i32, 0i32, len))
+      if name != "new" { all.push(files.unlink(mut i, 3i32, 0i32, len)) }
+      all.push(files.remove_directory(mut i, 3i32, 0i32, len))
+      let a: i32 = at(mut i, 1000i32, "a")
+      if name != "new" { all.push(files.rename(mut i, 3i32, 1000i32, a, 3i32, 0i32, len)) }
+      if name != "new" { all.push(files.rename(mut i, 3i32, 0i32, len, 3i32, 1000i32, at(mut i, 1000i32, "sub/moved"))) }
+      all.push(files.link(mut i, 3i32, 0i32, 1000i32, at(mut i, 1000i32, "a"), 3i32, 0i32, len))
+      all.push(files.symlink(mut i, 1000i32, a, 3i32, 0i32, len))
+      std.sys.Stdio.write_out("$name: $all\n")?
+    }
+    // Out of a directory that may only be read, and into it.
+    std.sys.Stdio.write_out("shelf: ${read(mut i, open(mut i, 4i32, "d", 0i32))} ${open(mut i, 4i32, "c", 8i32)} ${open(mut i, 4i32, "e", 1i32)}")?
+    let (c, a): (i32, i32) = (at(mut i, 0i32, "c"), at(mut i, 1000i32, "a"))
+    let changes: Vec<i32> = [
+      files.create_directory(mut i, 4i32, 1000i32, a), files.unlink(mut i, 4i32, 0i32, c), files.rename(mut i, 4i32, 0i32, c, 3i32, 0i32, c), files.rename(mut i, 3i32, 1000i32, a, 4i32, 1000i32, a)
+      files.link(mut i, 4i32, 0i32, 0i32, c, 3i32, 0i32, c), files.symlink(mut i, 0i32, c, 4i32, 1000i32, a), files.set_times(mut i, 4i32, 0i32, 0i32, c, 0i64, 0i64, 5i32)
+    ]
+    std.sys.Stdio.write_out(" $changes\n")?
+    let text: i32 = at(mut i, 0i32, "/etc/hosts")
+    std.sys.Stdio.write_out("absolute link: ${files.symlink(mut i, 0i32, text, 3i32, 1000i32, at(mut i, 1000i32, "hosts"))}\n")?
+    files.close_files(mut i)
+    std.sys.Stdio.write_out("closed: ${open(mut i, 3i32, "a", 0i32)}\n")?
+"#
+        let done = finish(program(t.build_files_app(dir, body.replace("DIR", dir))?, []))?
+        // 1063 and 63 say "not permitted", 69 "only for reading".
+        assert done.out.replace(dir, "DIR") == "a: a
+in: b
+sub/back: a
+sub/../a: a
+./sub//../sub/./b: b
+sub/far: 1063
+out: 1063
+up/secret: 1063
+up/box/a: 1063
+whole: 1063
+twice: 1063
+loop: 1032
+../secret: 1063
+sub/../../secret: 1063
+/a: 1063
+DIR/secret: 1063
+none/../a: 1044
+a/../a: 1054
+a/: 1054
+: 1044
+../made: [63, 63, 63, 63, 63, 63, 63, 63, 63]
+up/made: [63, 63, 63, 63, 63, 63, 63, 63, 63]
+new: [63, 63, 20, 54, 20, 20]
+sub/../../made: [63, 63, 63, 63, 63, 63, 63, 63, 63]
+.: [31, 31, 20, 31, 28, 28, 28, 20, 20]
+shelf: c 1069 1069 [69, 69, 69, 69, 69, 69, 69]
+absolute link: 63
+closed: 1008
+"
+        assert names(dir) == ["app", "box", "files", "files.wasm", "files.wat", "secret", "shelf", "workspace.blood"]
+        assert names("$dir/box") == ["a", "in", "loop", "new", "out", "sub", "twice", "up", "whole"] && names("$dir/shelf") == ["c", "d"]
+        assert read_text("$dir/secret")? == "secret" && read_text("$dir/shelf/c")? == "c" && read_text("$dir/box/a")? == "a"
+    }
+}
+
+test "files can be in memory" {
+    provide { Machine } {
+        let t = tools()
+        let body = r#"
+    provide { std.sys.MemFs() } {
+      std.sys.Fs.make_dir_all("data")?
+      let i: files.Instance = files.new([files.Directory { name: "/", path: "data", writable: true }])
+      let new: i32 = open(mut i, 3i32, "new", 9i32)
+      std.sys.Stdio.write_out("new $new ${write(mut i, new, "one ")} ${write(mut i, new, "two")}")?
+      std.sys.Stdio.write_out(" ${files.seek(mut i, new, -3i64, 2i32, 4000i32)} ${read(mut i, new)}")?
+      std.sys.Stdio.write_out(" ${files.seek(mut i, new, 2i64, 0i32, 4000i32)} ${write(mut i, new, "E")} ${files.seek(mut i, new, 0i64, 0i32, 4000i32)} ${read(mut i, new)}\n")?
+      let (len, more): (i32, i32) = (at(mut i, 0i32, "dir"), at(mut i, 1000i32, "dir/moved"))
+      let new_len: i32 = at(mut i, 100i32, "new")
+      std.sys.Stdio.write_out("${files.create_directory(mut i, 3i32, 0i32, len)} ${files.rename(mut i, 3i32, 100i32, new_len, 3i32, 1000i32, more)}")?
+      std.sys.Stdio.write_out(" ${files.remove_directory(mut i, 3i32, 0i32, len)} ${files.unlink(mut i, 3i32, 0i32, len)} ${files.close(mut i, new)} ${files.close(mut i, new)}\n")?
+      std.sys.Stdio.write_out("${std.sys.Fs.read_text("data/dir/moved") catch { _ => "none" }}\n")?
+      std.sys.Stdio.write_out("${files.readdir(mut i, 3i32, 3000i32, 1000i32, 0i64, 4000i32)} ${number(i)} ${std.text.from_utf8_lossy(files.read_bytes(i, 3075i32, 3i32))}\n")?
+    }
+"#
+        let done = finish(program(t.build_files_app(t.scratch("files_in_memory")?, body)?, []))?
+        assert done.out == "new 4 0 0 0 two 0 0 0 onE two
+0 0 55 31 0 8
+onE two
+0 78 dir
+"
+    }
+}
+
 test "callbacks go to the host" {
     provide { Machine } {
         let t = tools()

@@ -9,8 +9,8 @@ pub struct Error { message: str }
 /// The library with a memory of its own. Its objects live in there until they are freed.
 pub struct Library { priv wasm: WASM.Instance }
 
-pub fn Library.new() -> Library NEEDS {
-  let wasm = WASM.new()
+pub fn Library.new(ACCEPTS) -> Library NEEDS {
+  let wasm = WASM.new(PASSES)
   let _status = WASM.wasm_init(mut wasm)
   Library { wasm: wasm }
 }

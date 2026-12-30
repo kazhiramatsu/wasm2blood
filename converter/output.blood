@@ -139,7 +139,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32")
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
+    let files = wasi && p.module.has_files
     if wasi { out.push_str(", priv random: u64") }
+    if files { out.push_str(", priv files: Vec<WasiFile>") }
     let passive = p.module.passive_size > 0
     if passive { out.push_str(", priv passive: Vec<u8>") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", priv d$i: i32") } }
@@ -151,7 +153,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
     let initializer = initializer_of(p.module, wasm)
-    out.push_str("/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance")
+    out.push_str("/// Creates an instance with its data in place and its initializers run.")
+    out.push_str(if files { " It may use the files in `directories`.\npub fn new(directories: Vec<Directory> = []) -> Instance" } else { "\npub fn new() -> Instance" })
     let asks = Needs {}
     if p.module.start is .Some(func) { asks = asks.and(p.asks.func(func)) }
     if initializer is .Some(func) { asks = asks.and(p.asks.func(func)) }
@@ -163,6 +166,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(if p.module.host_memory { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
+    if files { out.push_str(", files: wasi_files(directories)") }
     if passive { out.push_str(", passive: std.Vec.zeroed_u8(${p.module.passive_size}u64)") }
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", d$i: ${p.module.data[i].bytes.len.to_i32()}i32") } }
     for i in 0..p.module.tables.len() {
@@ -546,14 +550,14 @@ priv fn reserved_names(package: str) -> Set<u64> {
             first = false
         }
     }
-    for text in [WASI, CALLBACKS] {
+    for text in [WASI, WASI_FILES, CALLBACKS] {
         let first = true
         for part in text.split_views("priv fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
             first = false
         }
     }
-    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
+    for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
     let _ = names.insert(hash_of(package))
     names
 }

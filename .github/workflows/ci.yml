@@ -31,6 +31,8 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh spec
         if: matrix.part == 'official'
+      - run: ./harness.sh wasi
+        if: ${{ matrix.part == 'official' && !cancelled() }}
       - run: ./harness.sh check
         if: matrix.part == 'others'
       - run: ./harness.sh fuzz --seed ${{ github.run_number }}

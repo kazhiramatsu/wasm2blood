@@ -124,7 +124,21 @@ provide { app.Wasi.Nothing } { app.run(mut i) }
 
 For anything in between, write a layer of your own: the service has nine functions and is at the top of `wasi.blood`. A layer that keeps something in a `let` of its own costs time, as each of these functions then gets one more parameter: about 5% for SQLite. The two layers above do not. Functions that do not come to WASI need no layer, so a library that only imports it for its error messages stays easy to call.
 
-There are no files yet: modules find no open directory, and all calls about files and sockets fail. The supported calls are `args_*`, `environ_*`, `clock_*`, `random_get`, `poll_oneoff` for sleeping, `sched_yield`, `proc_exit`, and reading and writing the three standard streams.
+Files are separate. If the module can open any, `new` takes the directories that it may use, and the functions that may come to them also say `needs { std.sys.Fs }`:
+
+```blood
+let i = app.new([app.Directory { name: "/", path: "site" }, app.Directory { name: "/tmp", path: scratch, writable: true }])
+provide { app.Wasi.Process } { app._start(mut i) }
+app.close_files(mut i)
+```
+
+- The module sees nothing else: `..`, absolute names and symbolic links that lead out of a directory are refused. It also cannot change anything in a directory without `writable: true`.
+- As files go through Blood's own service, `provide { std.sys.MemFs() }` keeps them in memory, for tests for example.
+- `close_files` closes what the module has left open. Without directories, there is nothing to close.
+- The converter looks at every name on the way before it opens a file. If **another program** replaces a directory by a symbolic link in between, the module can get out. So do not give it directories that somebody else can write to whom you do not trust.
+- The time of the last access is always 0, and `fd_allocate` only makes a file longer, without reserving space.
+
+Of WASI preview 1, only sockets and `proc_raise` are missing, and `poll_oneoff` waits for nothing but time: to it, files are always ready. All 72 programs of the [official tests](https://github.com/WebAssembly/wasi-testsuite) pass. Modules for WASI 0.2 and later are components, which wasm2blood does not read.
 
 ### Libraries wrapped by wasmify
 
@@ -144,7 +158,7 @@ let history = calculator.get_history(mut lib)?
 calculator.free(mut lib)
 ```
 
-- The options are `name` for the new package, `wasm` for the one that wasm2blood has made, and `wasi=false` if the module does not use WASI.
+- The options are `name` for the new package, `wasm` for the one that wasm2blood has made, `wasi=false` if the module does not use WASI, and `files=true` if it can open files. `Library.new` then takes the [directories](#wasi).
 - Objects live in the module until `free`. Nothing calls it for you.
 - `main` has to provide `library_wasm.Wasi` and, if the library has callbacks, `library.Callbacks` with a layer for each kind of them, such as `library.LoggerCallbacks`. `library.LoggerCallbacks.Nothing` is for programs that do not make any. `Logger.from_callback(mut lib, number)` then makes an object whose methods are yours. They cannot call the library, which is waiting for them.
 - The methods of base classes are there for derived classes, too, but only for the first base class of each. wasmify gives a method of the second one the address of the whole object, so that `set_price` might overwrite the name. For the same reason, do not use inherited methods if the derived class has virtual functions and the base class has none.
@@ -264,7 +278,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
 | Wide arithmetic | own proposal | later | products of 64-bit numbers with 128 bits |
 
-A test compares this table with what the converter does. WASI is not an extension, but has a gap as well: [there are no files yet](#wasi).
+A test compares this table with what the converter does. WASI is not an extension; [this](#wasi) is what works of it.
 
 If a module needs something that is not supported, wasm2blood stops and lists the functions concerned. With `--allow-unsupported`, it translates the rest, and those functions trap when called.
 
@@ -330,6 +344,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh setup          # download the pinned tools and sample modules into .tools
 ./harness.sh check          # types, lints and most tests
 ./harness.sh spec           # official WebAssembly tests (takes a few minutes)
+./harness.sh wasi           # official tests for WASI
 ./harness.sh fuzz           # random modules, compared with Wasmtime
 ./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
 ./harness.sh converter      # build the converter into target/converter
