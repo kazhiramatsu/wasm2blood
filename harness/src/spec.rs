@@ -34,13 +34,18 @@ pub struct Mode {
     strict: bool,
     restructure: bool,
     state_machines: bool,
+    low_memory_unused: u32,
 }
 
-pub const MODES: [Mode; 4] = [
-    Mode { name: "strict", strict: true, restructure: false, state_machines: false },
-    Mode { name: "normal", strict: false, restructure: false, state_machines: false },
-    Mode { name: "restructured", strict: true, restructure: true, state_machines: false },
-    Mode { name: "state_machines", strict: true, restructure: true, state_machines: true },
+const NORMAL: Mode = Mode { name: "normal", strict: false, restructure: false, state_machines: false, low_memory_unused: 0 };
+
+pub const MODES: [Mode; 5] = [
+    Mode { name: "strict", strict: true, ..NORMAL },
+    NORMAL,
+    Mode { name: "restructured", strict: true, restructure: true, ..NORMAL },
+    Mode { name: "state_machines", strict: true, restructure: true, state_machines: true, ..NORMAL },
+    // The random modules do use that memory, but none of their addresses wraps around.
+    Mode { name: "low_memory_unused", low_memory_unused: 65536, ..NORMAL },
 ];
 
 /// Where the numbers of the last run are.
@@ -364,6 +369,7 @@ fn options(mode: &Mode) -> Options {
         restructure: mode.restructure,
         state_machines: mode.state_machines,
         strict: mode.strict,
+        low_memory_unused: mode.low_memory_unused,
     }
 }
 

@@ -515,9 +515,57 @@ impl Body<'_> {
     }
 
     fn address(&mut self) {
-        self.value(I32, 2);
+        // Like a pointer with 32 bits, or one with 64 that is cut off.
+        let (ty, constant, and, shl, add) = if self.random.below(3) == 0 { (I64, 0x42, 0x83, 0x86, 0x7c) } else { (I32, 0x41, 0x71, 0x74, 0x6a) };
         let mask = if self.random.below(4) == 0 { 0x7fff } else { 0xfff };
-        self.masked(mask);
+        // Indices and offsets of fields, before the pointer or after it. The sum stays within the first 64 KiB.
+        let before = self.random.below(6) == 0;
+        if before {
+            self.index(ty, constant, and, shl);
+        }
+        self.value(ty, 2);
+        self.out.push(constant);
+        signed(&mut self.out, mask);
+        self.out.push(and);
+        if before {
+            self.out.push(add);
+        }
+        if self.random.below(3) == 0 {
+            self.index(ty, constant, and, shl);
+            self.out.push(add);
+        }
+        if self.random.below(3) == 0 {
+            let number = self.random.below(0x400) as i64;
+            let (number, op) = match self.random.below(4) {
+                0 => {
+                    // Not below 0.
+                    self.out.push(constant);
+                    signed(&mut self.out, 0x400);
+                    self.out.push(and + 1);
+                    (number, add + 1)
+                }
+                // Compilers write 64 as minus -64.
+                1 => (-number, add + 1),
+                _ => (number, add),
+            };
+            self.out.push(constant);
+            signed(&mut self.out, number);
+            self.out.push(op);
+        }
+        if ty == I64 {
+            self.out.push(0xa7);
+        }
+    }
+
+    /// A number below 1024.
+    fn index(&mut self, ty: u8, constant: u8, and: u8, shl: u8) {
+        let shift = self.random.below(4) as i64;
+        self.value(ty, 1);
+        self.out.push(constant);
+        signed(&mut self.out, 0x3ff >> shift);
+        self.out.extend([and, constant]);
+        signed(&mut self.out, shift);
+        self.out.push(shl);
     }
 
     /// Some addresses and offsets meet, so that loads see what was stored.

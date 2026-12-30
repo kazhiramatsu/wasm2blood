@@ -214,6 +214,8 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice, in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
+Compiled code often adds a small number to a pointer, such as the offset of a field. In Wasm the sum wraps around at 4 GiB, so it needs an instruction of its own. If a program keeps nothing at the start of its memory, no valid access depends on that, and `--low-memory-unused BYTES` lets wasm2blood make the addition part of the access. Emscripten and clang leave the first 1024 bytes free. Rust does not: it puts the stack there. If the program does use that memory, it may read or write the wrong place, so this is off by default. It matters most for programs that calculate with 64-bit addresses, as the Linux kernel in [blood-linux](https://github.com/kazhiramatsu/blood-linux) does.
+
 ### The reference in Rust
 
 `src/` contains the first version of the converter, written in Rust with the `wasmparser` library. It now serves as a reference: both versions have to write exactly the same files. CI checks this with the official tests, random modules, real libraries, and 4,000 modules with a few bytes changed. Two differences are known, and neither leads to wrong code:

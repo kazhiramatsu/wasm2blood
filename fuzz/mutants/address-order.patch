@@ -1,0 +1,13 @@
+diff --git a/src/emit.rs b/src/emit.rs
+index 870cb03..1303f67 100644
+--- a/src/emit.rs
++++ b/src/emit.rs
+@@ -577,7 +577,7 @@ impl<'f> Emit<'_, 'f, '_> {
+                 match (self.bound(b, left, 8), self.bound(a, left, 8)) {
+                     (Some(bound), _) => (a, b, bound),
+                     // This one comes after the rest then, which only matters if one of them has an effect that the other sees.
+-                    (_, Some(bound)) if self.is_plain(a, 8) => (b, a, bound),
++                    (_, Some(bound)) if self.is_plain(a, 8) || true => (b, a, bound),
+                     _ => break,
+                 }
+             };

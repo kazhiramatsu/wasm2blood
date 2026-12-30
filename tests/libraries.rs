@@ -177,6 +177,12 @@ fn zstd_strict() {
     zstd("zstd_strict", &["--strict"]);
 }
 
+/// Its data and its stack are above the first 1024 bytes, as in all modules that Emscripten builds.
+#[test]
+fn zstd_with_low_memory_unused() {
+    zstd("zstd_low", &["--low-memory-unused", "1024"]);
+}
+
 /// Built from the control flow alone, which real code only needs when it nests very deeply.
 #[test]
 fn zstd_restructured() {
@@ -245,6 +251,11 @@ fn cjson_with_the_reclaiming_arena() {
     let (result, many) = cjson("cjson_auto_300", &[], 300, "", "");
     assert_eq!(result, CJSON);
     assert_eq!(few, many, "memory grows with every round");
+}
+
+#[test]
+fn cjson_with_low_memory_unused() {
+    assert_eq!(cjson("cjson_low", &["--low-memory-unused", "1024"], 5, "", "").0, CJSON);
 }
 
 #[test]

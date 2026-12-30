@@ -10,6 +10,9 @@ const FILE_INPUT: u64 = 64 << 10
 /// Pieces of work for each thread when reading, so that one with small functions does not wait for the others.
 const READ_PIECES: u64 = 4
 
+/// More is of no use: hardly any index is known to stay below a larger number.
+const MAX_UNUSED: u32 = 65536
+
 pub struct Options {
     name: str
     allocator: Allocator
@@ -17,6 +20,8 @@ pub struct Options {
     family: Option<Family>
     allow_unsupported: bool
     strict: bool
+    /// The program has nothing below this address, which is at most [[MAX_UNUSED]].
+    low_memory_unused: u32
     state_machines: bool
     restructure: bool
     threads: u64
@@ -146,6 +151,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data_files = split_data(data)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, asks, strict: options.strict
+        low_memory_unused: options.low_memory_unused
         state_machines: options.state_machines, restructure: options.restructure, data, data_files
     }
 }
@@ -210,7 +216,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let lower = Lower {}
-    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines }
+    let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, unused: if p.strict { 0 } else { p.low_memory_unused }, state_machines: p.state_machines }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]
         emit.out.clear()

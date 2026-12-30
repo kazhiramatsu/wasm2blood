@@ -23,6 +23,8 @@ pub struct Arguments {
     restructure: bool
     @cli.Command(help: "Write every function the way that is left for the deepest nesting; slower, for testing")
     state_machines: bool
+    @cli.Command(value_name: "BYTES", help: "Rely on the program to have nothing below this address (at most 65536), as compilers leave the first 1024 bytes free: shorter code for adding small numbers to addresses")
+    low_memory_unused: Option<u32>
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
     strict: bool
     @cli.Command(short: "j", value_name: "N", help: "Threads (default: all cores)")
@@ -69,10 +71,12 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     // Left behind by an interrupted run; nothing else uses this name.
     std.sys.Fs.remove_tree(staging)?
     std.sys.Fs.create_dir_mode(staging, 0o755)?
+    let low_memory_unused = a.low_memory_unused ?? 0
+    if low_memory_unused > MAX_UNUSED { fail Error { message: "--low-memory-unused expects a number up to 65536" } }
     let threads = a.threads ?? std.tasks.Tasks.width()
     let options = Options {
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
-        allow_unsupported: a.allow_unsupported, strict: a.strict, state_machines: a.state_machines, restructure: a.restructure
+        allow_unsupported: a.allow_unsupported, strict: a.strict, low_memory_unused, state_machines: a.state_machines, restructure: a.restructure
         threads: if threads == 0 { 1 } else { threads }
     }
     let report = try {

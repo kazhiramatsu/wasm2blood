@@ -58,6 +58,8 @@ pub struct Emit {
     out: std.bytes.Bytes
     /// Accesses compare with the current size of the memory.
     strict: bool
+    /// Nothing is below this address; see [[Emit.address]].
+    unused: u32
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
     /// Do not let Blood inline the next function.
@@ -685,7 +687,74 @@ priv fn Emit.arithmetic(mut e: Emit, ir: Arena, id: NodeId, n: Node) {
     if quiet { e.put(")") }
 }
 
+/// What a load or store takes as its address and offset.
+///
+/// Compiled code often adds small numbers to an address: the offset of a field, or an index with few bits. The sum has to wrap
+/// around at 2^32, so the processor cannot do it as part of the access. Where it does wrap around, it ends up below the number
+/// that was added. If nothing is there, no access does that, and such numbers can move to the offset.
 priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+    let base = address
+    let most = offset
+    let constant = offset
+    let outer = ir.get(base)
+    let wide = outer.kind == 0xa7
+    if wide { base = node_id(outer.a) }
+    // Outer sums first. Two are enough for the element of an array within a struct.
+    let first = base
+    let second = base
+    let count: u32 = 0
+    while most < e.unused {
+        let sum = ir.get(base)
+        // Compilers add 64 by subtracting -64, which takes a byte less.
+        let minus = sum.kind == 0x6b || sum.kind == 0x7d
+        if sum.kind != 0x6a && sum.kind != 0x7c && !minus { break }
+        let left = e.unused - most
+        let rest = node_id(sum.a)
+        let small = node_id(sum.b)
+        let bound = if minus { negated(ir.get(small), left) } else { bound_of(ir, small, left, 8) }
+        if bound is .None && !minus {
+            // This one comes after the rest then, which only matters if one of them has an effect that the other sees.
+            rest = node_id(sum.b)
+            small = node_id(sum.a)
+            bound = bound_of(ir, small, left, 8)
+            if bound is .Some(_) && !is_plain(ir, small, 8) { bound = .None }
+        }
+        let more = bound ?? NONE
+        if more == NONE { break }
+        let kind = ir.get(small).kind
+        if kind == I32 || kind == I64 {
+            constant += more
+        } else if count == 0 {
+            first = small
+            count = 1
+        } else if count == 1 {
+            second = small
+            count = 2
+        } else {
+            break
+        }
+        base = rest
+        most += more
+    }
+    if most > offset {
+        e.value(ir, base)
+        e.put(if wide { ".to_i32(), " } else { ", " })
+        let end = if wide { ".to_u64()" } else { ".to_u32().to_u64()" }
+        if count == 2 {
+            e.value(ir, second)
+            e.put(end)
+            e.put(" + ")
+        }
+        if count > 0 {
+            e.value(ir, first)
+            e.put(end)
+        }
+        if count == 0 || constant > 0 {
+            if count > 0 { e.put(" + ") }
+            e.number(constant)
+        }
+        return
+    }
     // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
     let far = offset >> 23 != 0 && !e.strict
     if far { e.put("far(") }
@@ -693,6 +762,69 @@ priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
     e.put(", ")
     e.number(offset)
     if far { e.put("), 0") }
+}
+
+/// The value of an integer constant.
+priv fn constant_of(n: Node) -> Option<u64> { if n.kind == I32 { .Some(n.a.to_u64()) } else if n.kind == I64 { .Some(bits_of(n)) } else { .None } }
+
+/// What subtracting a constant adds, if that is at most `limit`.
+@overflow(wrap)
+priv fn negated(n: Node, limit: u32) -> Option<u32> {
+    let added = if n.kind == I32 { (0u32 - n.a).to_u64() } else if n.kind == I64 { 0u64 - bits_of(n) } else { NOT_BOUND }
+    if added <= limit.to_u64() { .Some(added.to_u32()) } else { .None }
+}
+
+/// The largest value that an integer can have, taken as unsigned, if that is at most `limit`. LLVM has to see it as well.
+priv fn bound_of(ir: Arena, id: NodeId, limit: u32, depth: u32) -> Option<u32> {
+    if depth == 0 { return .None }
+    let n = ir.get(id)
+    let most = NOT_BOUND
+    match n.kind {
+        I32 | I64 => { most = constant_of(n) ?? NOT_BOUND }
+        // and
+        0x71 | 0x83 => { most = constant_of(ir.get(node_id(n.b))) ?? constant_of(ir.get(node_id(n.a))) ?? NOT_BOUND }
+        // shl
+        0x74 | 0x86 => {
+            let by = constant_of(ir.get(node_id(n.b))) ?? 32
+            if by < 32 && bound_of(ir, node_id(n.a), limit, depth - 1) is .Some(a) { most = a.to_u64() << by }
+        }
+        // shr_u
+        0x76 => {
+            let by = constant_of(ir.get(node_id(n.b))) ?? 32
+            if by < 32 { most = 0xffffffffu64 >> by }
+        }
+        0x88 => {
+            let by = constant_of(ir.get(node_id(n.b))) ?? 64
+            if by < 64 { most = NOT_BOUND >> by }
+        }
+        // add
+        0x6a | 0x7c => {
+            if bound_of(ir, node_id(n.a), limit, depth - 1) is .Some(a) && bound_of(ir, node_id(n.b), limit, depth - 1) is .Some(b) {
+                most = a.to_u64() + b.to_u64()
+            }
+        }
+        // i32.wrap_i64, i64.extend_i32_u
+        0xa7 | 0xad => return bound_of(ir, node_id(n.a), limit, depth - 1)
+        // Loads of one byte and of two.
+        0x2d | 0x31 => { most = 0xff }
+        0x2f | 0x33 => { most = 0xffff }
+        _ => ()
+    }
+    if most <= limit.to_u64() { .Some(most.to_u32()) } else { .None }
+}
+
+const NOT_BOUND: u64 = 0xffffffffffffffff
+
+/// Whether a value depends on nothing but variables, and has no effect.
+priv fn is_plain(ir: Arena, id: NodeId, depth: u32) -> bool {
+    if depth == 0 { return false }
+    let n = ir.get(id)
+    match n.kind {
+        I32 | I64 | LOCAL | SLOT => true
+        0xa7 | 0xad => is_plain(ir, node_id(n.a), depth - 1)
+        0x6a | 0x71 | 0x74 | 0x76 | 0x7c | 0x83 | 0x86 | 0x88 => is_plain(ir, node_id(n.a), depth - 1) && is_plain(ir, node_id(n.b), depth - 1)
+        _ => false
+    }
 }
 
 /// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s

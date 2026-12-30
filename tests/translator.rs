@@ -13,6 +13,7 @@ fn options() -> Options {
         state_machines: false,
         restructure: false,
         strict: false,
+        low_memory_unused: 0,
     }
 }
 
@@ -316,6 +317,31 @@ fn circles_of_small_functions_are_broken() {
     let files = run(&wasm, &options()).unwrap().1;
     let lib = &files["lib.blood"];
     assert!(lib.contains("@inline(never) priv fn xci0(") && lib.contains("\npriv fn xci1("), "{lib}");
+}
+
+#[test]
+fn small_numbers_move_from_the_address_to_the_offset() {
+    let load = |address: &str| {
+        let wat = format!("(module (memory 1) (func (export \"f\") (param i64 i32) (result i64) (i64.load offset=8 {address})))");
+        let text = run(&wat::parse_str(&wat).unwrap(), &Options { low_memory_unused: 1024, ..options() }).unwrap().1.remove("code_0.blood").unwrap();
+        let start = text.find("ld64(").unwrap();
+        text[start..].lines().next().unwrap().to_string()
+    };
+    let field = "(i32.wrap_i64 (i64.add (local.get 0) (i64.const 16)))";
+    assert_eq!(load(field), "ld64(m, p0.to_i32(), 24)".replace("p0", "v0"));
+    assert_eq!(load("(i32.add (local.get 1) (i32.const 16))"), "ld64(m, v1, 24)");
+    assert_eq!(
+        load("(i32.add (i32.shl (i32.and (local.get 1) (i32.const 15)) (i32.const 3)) (local.get 1))"),
+        "ld64(m, v1, ((v1 & 15i32) << 3i32).to_u32().to_u64() + 8)"
+    );
+    // Compilers write 64 this way, and 8192.
+    assert_eq!(load("(i32.sub (local.get 1) (i32.const -64))"), "ld64(m, v1, 72)");
+    assert_eq!(load("(i32.wrap_i64 (i64.sub (local.get 0) (i64.const -64)))"), "ld64(m, v0.to_i32(), 72)");
+    assert_eq!(load("(i32.sub (local.get 1) (i32.const 8))"), "ld64(m, (v1 - 8i32), 8)");
+    // Too large, negative, or of unknown size.
+    assert_eq!(load("(i32.add (local.get 1) (i32.const 1017))"), "ld64(m, (v1 + 1017i32), 8)");
+    assert_eq!(load("(i32.add (local.get 1) (i32.const -8))"), "ld64(m, (v1 + (-8i32)), 8)");
+    assert_eq!(load("(i32.add (local.get 1) (i32.shl (local.get 1) (i32.const 3)))"), "ld64(m, (v1 + (v1 << 3i32)), 8)");
 }
 
 /// The run that applies them takes long, so it does not start for every change of what they patch.

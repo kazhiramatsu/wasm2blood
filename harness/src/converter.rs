@@ -62,12 +62,13 @@ pub fn build(tools: &Tools) -> Result<()> {
 const DAMAGED: usize = 4000;
 
 /// Ways to translate.
-const MODES: [&[&str]; 5] = [
+const MODES: [&[&str]; 6] = [
     &[],
     &["--strict", "--allow-unsupported"],
     &["--restructure", "--allow-unsupported"],
     &["--state-machines", "--keep-malloc", "--allow-unsupported"],
     &["--fast", "--allow-unsupported"],
+    &["--low-memory-unused", "65536", "--allow-unsupported"],
 ];
 
 /// What a converter did: its exit code, what it printed, and its files.

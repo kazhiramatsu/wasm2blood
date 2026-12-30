@@ -47,6 +47,8 @@ pub struct Options {
     pub restructure: bool,
     /// Trap on every access beyond the current size of the memory, as WebAssembly demands. Slower.
     pub strict: bool,
+    /// The program has nothing below this address, which is at most [`MAX_UNUSED`].
+    pub low_memory_unused: u32,
 }
 
 pub struct Report {
@@ -80,6 +82,9 @@ pub(crate) struct Plan<'a> {
     /// The services that functions need.
     pub asks: Asks,
 }
+
+/// More is of no use: hardly any index is known to stay below a larger number.
+pub const MAX_UNUSED: u32 = 65536;
 
 /// Wasm bytes of live functions that go into one file, which is also the unit of work. Small enough to balance threads
 /// and to stay far below the 16 MiB that Blood accepts, large enough to keep the number of files low.

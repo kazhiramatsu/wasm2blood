@@ -77,6 +77,8 @@ struct Emit<'e, 'f, 'm> {
     memory: &'static str,
     /// Accesses compare with the current size of the memory.
     strict: bool,
+    /// Nothing is below this address; see [`Emit::address`].
+    unused: u32,
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     piece: u32,
@@ -120,6 +122,7 @@ pub fn emit<'f>(ir: &mut Arena<'f>, plan: &Plan, func: u32, function: &Function<
             calls: 0,
             memory: "w",
             strict: options.strict,
+            unused: if options.strict { 0 } else { options.low_memory_unused },
             piece,
             states: 0,
             ended: false,
@@ -550,7 +553,56 @@ impl<'f> Emit<'_, 'f, '_> {
         if self.strict { strict } else { normal }
     }
 
+    /// What a load or store takes as its address and offset.
+    ///
+    /// Compiled code often adds small numbers to an address: the offset of a field, or an index with few bits. The sum has to
+    /// wrap around at 2^32, so the processor cannot do it as part of the access. Where it does wrap around, it ends up below
+    /// the number that was added. If nothing is there, no access does that, and such numbers can move to the offset.
     fn address(&mut self, address: Id<'f>, offset: u32) {
+        let (mut base, mut most, mut constant) = (address, offset, offset);
+        let mut wide = false;
+        if let Node::Unary(0xa7, value) = self.ir.get(base) {
+            (base, wide) = (value, true);
+        }
+        // Outer sums first. Two are enough for the element of an array within a struct.
+        let (mut parts, mut count) = ([base; 2], 0);
+        while most < self.unused {
+            let Node::Binary(op @ (0x6a | 0x6b | 0x7c | 0x7d), a, b) = self.ir.get(base) else { break };
+            let left = self.unused - most;
+            let (rest, small, bound) = if matches!(op, 0x6b | 0x7d) {
+                // Compilers add 64 by subtracting -64, which takes a byte less.
+                let Some(bound) = self.negated(b, left) else { break };
+                (a, b, bound)
+            } else {
+                match (self.bound(b, left, 8), self.bound(a, left, 8)) {
+                    (Some(bound), _) => (a, b, bound),
+                    // This one comes after the rest then, which only matters if one of them has an effect that the other sees.
+                    (_, Some(bound)) if self.is_plain(a, 8) => (b, a, bound),
+                    _ => break,
+                }
+            };
+            if matches!(self.ir.get(small), Node::I32(_) | Node::I64(_)) {
+                constant += bound;
+            } else if count < parts.len() {
+                parts[count] = small;
+                count += 1;
+            } else {
+                break;
+            }
+            (base, most) = (rest, most + bound);
+        }
+        if most > offset {
+            self.suffix(base, if wide { ".to_i32(), " } else { ", " });
+            for i in (0..count).rev() {
+                self.suffix(parts[i], if wide { ".to_u64()" } else { ".to_u32().to_u64()" });
+                put!(self, if i > 0 { " + " } else { "" });
+            }
+            if count == 0 || constant > 0 {
+                put!(self, if count > 0 { " + " } else { "" });
+                number(self.out, constant as u64);
+            }
+            return;
+        }
         // The runtime handles offsets of up to 23 bits without a check, and any offset in strict mode.
         let far = offset >> 23 != 0 && !self.strict;
         if far {
@@ -561,6 +613,58 @@ impl<'f> Emit<'_, 'f, '_> {
         if far {
             put!(self, "), 0");
         }
+    }
+
+    /// The largest value that an integer can have, taken as unsigned, if that is at most `limit`. LLVM has to see it as well.
+    fn bound(&self, id: Id<'f>, limit: u32, depth: u32) -> Option<u32> {
+        if depth == 0 {
+            return None;
+        }
+        let of = |id| self.bound(id, limit, depth - 1);
+        let constant = |id| match self.ir.get(id) {
+            Node::I32(v) => Some(v as u32 as u64),
+            Node::I64(v) => Some(join(v)),
+            _ => None,
+        };
+        let bound = match self.ir.get(id) {
+            Node::I32(_) | Node::I64(_) => constant(id)?,
+            // and
+            Node::Binary(0x71 | 0x83, a, b) => constant(b).or_else(|| constant(a))?,
+            // shl
+            Node::Binary(0x74 | 0x86, a, b) => (of(a)? as u64) << constant(b).filter(|&by| by < 32)?,
+            // shr_u
+            Node::Binary(0x76, _, b) => u32::MAX as u64 >> constant(b).filter(|&by| by < 32)?,
+            Node::Binary(0x88, _, b) => u64::MAX >> constant(b).filter(|&by| by < 64)?,
+            // add
+            Node::Binary(0x6a | 0x7c, a, b) => of(a)? as u64 + of(b)? as u64,
+            // i32.wrap_i64, i64.extend_i32_u
+            Node::Unary(0xa7 | 0xad, a) => of(a)? as u64,
+            Node::Load(0x2d | 0x31, ..) => 0xff,
+            Node::Load(0x2f | 0x33, ..) => 0xffff,
+            _ => return None,
+        };
+        (bound <= limit as u64).then_some(bound as u32)
+    }
+
+    /// What subtracting a constant adds, if that is at most `limit`.
+    fn negated(&self, id: Id<'f>, limit: u32) -> Option<u32> {
+        let added = match self.ir.get(id) {
+            Node::I32(v) => v.wrapping_neg() as u32 as u64,
+            Node::I64(v) => join(v).wrapping_neg(),
+            _ => return None,
+        };
+        (added <= limit as u64).then_some(added as u32)
+    }
+
+    /// Whether a value depends on nothing but variables, and has no effect.
+    fn is_plain(&self, id: Id<'f>, depth: u32) -> bool {
+        depth > 0
+            && match self.ir.get(id) {
+                Node::I32(_) | Node::I64(_) | Node::Local(_) | Node::Slot(..) => true,
+                Node::Unary(0xa7 | 0xad, a) => self.is_plain(a, depth - 1),
+                Node::Binary(0x6a | 0x71 | 0x74 | 0x76 | 0x7c | 0x83 | 0x86 | 0x88, a, b) => self.is_plain(a, depth - 1) && self.is_plain(b, depth - 1),
+                _ => false,
+            }
     }
 
     fn binary(&mut self, op: u8, a: Id<'f>, b: Id<'f>) {

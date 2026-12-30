@@ -192,6 +192,7 @@ pub fn converter_facts(tools: &Tools) -> Result<()> {
             state_machines: false,
             restructure: false,
             strict: false,
+            low_memory_unused: 0,
         };
         let mut code = 0;
         let mut write = |file: &str, text: &str| {

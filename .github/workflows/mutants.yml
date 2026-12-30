@@ -21,12 +21,13 @@ jobs:
         run: |
           cargo harness fuzz --seed 1 --count 288 --mode normal
           cargo harness fuzz --again --mode restructured
+          cargo harness fuzz --again --mode low_memory_unused
       - name: With one mistake each
         run: |
           missed=0
           for patch in fuzz/mutants/*.patch; do
             name=$(basename "$patch" .patch)
-            case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
+            case $name in structure-*) mode=restructured ;; address-*) mode=low_memory_unused ;; *) mode=normal ;; esac
             git apply "$patch"
             cargo harness fuzz --again --mode "$mode" > mutant.log 2>&1 || true
             git apply -R "$patch"

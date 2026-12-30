@@ -1,0 +1,13 @@
+diff --git a/src/emit.rs b/src/emit.rs
+index 870cb03..a1d29b9 100644
+--- a/src/emit.rs
++++ b/src/emit.rs
+@@ -597,7 +597,7 @@ impl<'f> Emit<'_, 'f, '_> {
+                 self.suffix(parts[i], if wide { ".to_u64()" } else { ".to_u32().to_u64()" });
+                 put!(self, if i > 0 { " + " } else { "" });
+             }
+-            if count == 0 || constant > 0 {
++            if count == 0 {
+                 put!(self, if count > 0 { " + " } else { "" });
+                 number(self.out, constant as u64);
+             }

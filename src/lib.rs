@@ -15,7 +15,7 @@ mod translate;
 mod wasi;
 
 pub use package::GENERATED;
-pub use translate::{Allocator, Options, Report, translate};
+pub use translate::{Allocator, MAX_UNUSED, Options, Report, translate};
 
 #[derive(Debug)]
 pub struct Error(String);

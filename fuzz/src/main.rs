@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             state_machines: false,
             restructure: false,
             strict: true,
+            low_memory_unused: 0,
         };
         if translate(&wasm, &options, &mut |_, _| Ok(())).is_err() {
             continue;

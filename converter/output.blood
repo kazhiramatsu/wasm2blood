@@ -41,6 +41,7 @@ pub struct Plan {
     /// The services that functions need.
     asks: Asks
     strict: bool
+    low_memory_unused: u32
     state_machines: bool
     restructure: bool
     data: Vec<Piece>

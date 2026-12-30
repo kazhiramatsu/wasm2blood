@@ -1,0 +1,13 @@
+diff --git a/src/emit.rs b/src/emit.rs
+index 870cb03..564d39b 100644
+--- a/src/emit.rs
++++ b/src/emit.rs
+@@ -649,7 +649,7 @@ impl<'f> Emit<'_, 'f, '_> {
+     /// What subtracting a constant adds, if that is at most `limit`.
+     fn negated(&self, id: Id<'f>, limit: u32) -> Option<u32> {
+         let added = match self.ir.get(id) {
+-            Node::I32(v) => v.wrapping_neg() as u32 as u64,
++            Node::I32(v) => v.unsigned_abs() as u64,
+             Node::I64(v) => join(v).wrapping_neg(),
+             _ => return None,
+         };

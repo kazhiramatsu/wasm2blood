@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use wasm2blood::{Allocator, Error, Options, malloc::Family, translate};
+use wasm2blood::{Allocator, Error, MAX_UNUSED, Options, malloc::Family, translate};
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -21,6 +21,9 @@ usage: wasm2blood INPUT.wasm -o DIR [options]
   --allow-unsupported    turn functions that cannot be translated into traps
   --restructure          rebuild the nesting of every function, not only of those that nest too deeply; for testing
   --state-machines       write every function the way that is left for the deepest nesting; slower, for testing
+  --low-memory-unused BYTES
+                         rely on the program to have nothing below this address (at most 65536), as compilers leave
+                         the first 1024 bytes free: shorter code for adding small numbers to addresses
   --strict               trap on every access beyond the current size of the memory, as WebAssembly demands; slower
   -j N                   threads (default: all cores)
 
@@ -46,6 +49,7 @@ fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(1);
     let (mut input, mut out, mut name, mut family) = (None, None, None, None);
     let (mut allocator, mut allow_unsupported, mut state_machines, mut restructure, mut strict) = (Allocator::Auto, false, false, false, false);
+    let mut low_memory_unused = 0;
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| Error::new(format!("{arg} needs a value")));
@@ -82,6 +86,11 @@ fn run() -> Result<(), Error> {
                 state_machines = true;
                 continue;
             }
+            "--low-memory-unused" => {
+                low_memory_unused =
+                    value()?.parse().ok().filter(|&n| n <= MAX_UNUSED).ok_or_else(|| Error::new("--low-memory-unused expects a number up to 65536"))?;
+                continue;
+            }
             "--strict" => {
                 strict = true;
                 continue;
@@ -109,7 +118,7 @@ fn run() -> Result<(), Error> {
     }
 
     let wasm = fs::read(&input).map_err(|e| Error::new(format!("{}: {e}", input.display())))?;
-    let options = Options { name, allocator, family, threads, allow_unsupported, state_machines, restructure, strict };
+    let options = Options { name, allocator, family, threads, allow_unsupported, state_machines, restructure, strict, low_memory_unused };
     let staging = Staging::new(&out)?;
     let report = translate(&wasm, &options, &mut |name, text| fs::write(staging.dir.join(name), text))?;
     staging.publish(&out)?;
