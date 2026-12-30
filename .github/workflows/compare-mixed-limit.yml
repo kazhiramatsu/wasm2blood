@@ -1,0 +1,33 @@
+name: Exercise mixed infinities, signed zeros and scalar uses of masks
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Show failures on the original converter
+        run: |
+          git restore --source=HEAD~2 -- converter/compare.blood
+          ./harness.sh spec --mode strict zeros > old.log 2>&1 || :
+          grep -E '^FAILED |error:|^[a-z_]+: [0-9]+ passed' old.log | head -32
+          git restore --source=HEAD -- converter/compare.blood
+      - name: Check all modes
+        run: ./harness.sh spec zeros extremes
+      - name: Verify the original compare-lanes patch still triggers errors
+        if: ${{ !cancelled() }}
+        run: |
+          git apply tests/mutants/compare-lanes.patch
+          ./harness.sh spec --mode strict zeros > wrong.log 2>&1 || :
+          git apply -R tests/mutants/compare-lanes.patch
+          grep '^FAILED .* gave ' wrong.log | grep -v ' gave crash:' | head -18
+          test "$(grep '^FAILED .* gave ' wrong.log | grep -cv ' gave crash:' || :)" -gt 0
