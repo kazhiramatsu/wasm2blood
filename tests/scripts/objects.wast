@@ -159,3 +159,18 @@
 
 (assert_return (invoke "structure") (i32.const 0))
 (assert_return (invoke "array" (i32.const 5)) (i32.const 5))
+
+;; A sibling of a type with a descendant must come after that whole subtree.
+(module
+  (type $root (sub (struct)))
+  (type $branch (sub $root (struct (field i32))))
+  (type $leaf (sub final $branch (struct (field i32) (field i64))))
+  (type $sibling (sub final $root (struct (field f32))))
+  (func $in_branch (param (ref $root)) (result i32)
+    (ref.test (ref $branch) (local.get 0)))
+  (func (export "descendant") (result i32) (call $in_branch (struct.new_default $leaf)))
+  (func (export "sibling") (result i32) (call $in_branch (struct.new_default $sibling)))
+)
+
+(assert_return (invoke "descendant") (i32.const 1))
+(assert_return (invoke "sibling") (i32.const 0))
