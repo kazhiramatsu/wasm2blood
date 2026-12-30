@@ -87,6 +87,53 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "shared-vectors" => {
+            t.build_converter()?
+            let names: Vec<str> = [
+                "simd_load", "simd_store", "simd_load_zero", "simd_load_extend", "simd_load_splat",
+                "simd_load8_lane", "simd_load16_lane", "simd_load32_lane", "simd_load64_lane",
+                "simd_store8_lane", "simd_store16_lane", "simd_store32_lane", "simd_store64_lane"
+            ]
+            let all = t.official_tests(names, "vectors")?
+            assert all.len() == names.len()
+            let own = t.own_tests(["lane_stores"], "vectors")?
+            for example in own { all.push(example.clone()) }
+            let inputs: Vec<Test> = []
+            let modules = 0u64
+            for one in all {
+                let steps: Vec<Step> = []
+                let keep = false
+                for step in one.steps {
+                    if step.kind == "module" {
+                        keep = false
+                        let .Some(path) = one.binary(step) else { continue }
+                        let .Some(wasm) = share_memory(read_bytes(path)?, true)? else { continue }
+                        write_bytes(path, wasm)?
+                        keep = true
+                        modules += 1
+                    }
+                    if keep && !step.kind.starts_with("assert_invalid") && !step.kind.starts_with("assert_malformed") { steps.push(step.clone()) }
+                }
+                assert !steps.is_empty()
+                inputs.push(Test { steps, ..one.clone() })
+            }
+            say("Shared vector suite: $modules modules in ${inputs.len()} scripts")
+            let failed = false
+            for flags in [["--shared", "--strict"].to_vec(), ["--shared", "--strict", "--restructure", "--state-machines", "--x64"].to_vec()] {
+                let outcomes = t.run_tests(Mode { name: "shared", arguments: flags.clone() }, inputs)?
+                let (passed, errors, skips) = (0u64, 0u64, 0u64)
+                for i in 0..outcomes.len() {
+                    let o = outcomes[i].clone()
+                    if !o.failures.is_empty() { warn("FAILED ${inputs[i].name} ${o.failures[0]}") }
+                    passed += o.passed
+                    errors += o.failures.len()
+                    skips += o.skips()
+                }
+                say("Shared SIMD ${std.text.join(flags, " ")}: $passed passed, $errors failures, $skips skips")
+                if errors != 0 || passed == 0 { failed = true }
+            }
+            if failed { return 1 }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?

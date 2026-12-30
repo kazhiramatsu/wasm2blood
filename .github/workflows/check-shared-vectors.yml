@@ -1,0 +1,28 @@
+name: Verify synchronized lanes and memory traffic with all three hosts
+on: [push]
+permissions:
+  contents: read
+jobs:
+  vectors:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Replay vector memory assertions with shared memories
+        run: ./harness.sh shared-vectors
+      - name: Types, lint, workers and all harness tests
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh check
+      - name: Replay random modules with shared memory
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 1367 --count 384
+
