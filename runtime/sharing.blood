@@ -49,6 +49,12 @@ pub fn SharedMemory.grow(m: SharedMemory, count: i32) -> i32 {
   }
 }
 
+@inline(always)
+pub fn SharedMemory.lock_bytes<T>(m: SharedMemory, use: (mut SharedBytes) -> T) -> T {
+  if m.state.try_with_mutex(use) is .Some(value) { return value }
+  m.state.with_mutex(use)
+}
+
 /// Lend only the visible bytes while holding the lock. No package importing
 /// the memory can change the page count, reserved area or wait queue here.
 @inline(always)

@@ -158,7 +158,7 @@ priv fn Plan.locked(p: Plan, text: str) -> str {
             assert !inside && line.contains(", pages: i32)") && line.contains(" {")
             inside = true
             let signature = line.replace("_in(m: [u8], ", first).replace("_in(mut m: [u8], ", first).replace(", pages: i32)", ")")
-            result.push(signature.replace(" {", " { handle.state.with_mutex { mut lock => lock.access { mut m, pages =>"))
+            result.push(signature.replace(" {", " { handle.lock_bytes { mut lock => lock.access { mut m, pages =>"))
         } else { result.push(line) }
         if inside && line.ends_with("}") {
             result.push(" } }")
