@@ -20,3 +20,11 @@ P
   names+=("$name=$dir/target/harness")
 done < ab.txt
 python3 -I ab.py "${names[@]}"
+if [ "$HOST" = 1 ]; then
+  sudo apt-get install -y --no-install-recommends valgrind > /dev/null
+  for n in "${names[@]}"; do
+    cd "${n#*=}"; for reps in 1 2; do valgrind --tool=callgrind --dump-instr=yes --callgrind-out-file=$RUNNER_TEMP/cg.$reps blood/app/bench sqlite $reps 2> $RUNNER_TEMP/cg.txt || { tail -20 $RUNNER_TEMP/cg.txt; exit 1; }; done
+    objdump -d --no-show-raw-insn blood/app/bench > $RUNNER_TEMP/cg.dis; cd - > /dev/null
+    echo "=== ${n%%=*}"; python3 -I kinds.py $RUNNER_TEMP/cg.1 $RUNNER_TEMP/cg.2 $RUNNER_TEMP/cg.dis
+  done
+fi
