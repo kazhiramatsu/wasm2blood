@@ -547,6 +547,14 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
         write_signature(mut out, p.module, "f", .Some(i), "mut m", "", "", t, p.asks.func(i))
+        if p.shared {
+            // The host may block or wake another worker. It locks only the bytes
+            // it needs, and only while it accesses them.
+            out.push_str(" ${p.imports[i]}(mut g")
+            write_arguments(mut out, t)
+            out.push_str(if p.asks.func(i).throws { ")? }\n" } else { ") }\n" })
+            continue
+        }
         // The host works with a memory of the module, not with its objects.
         out.push_str(if p.module.heap { "\n  let mem: Vec<u8> = std.mem.take(mut g.m0)\n  let r = " } else { " " })
         if p.module.heap && p.asks.func(i).throws { out.push_str("try ") }
@@ -571,6 +579,10 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
+    if p.shared {
+        out.push_str("\n// An import can use g.shared.state.with_mutex { mut ram => let m = shared_view(mut ram); ... }.\n")
+        out.push_str("// Do not wait or call back into the module while holding the lock.\n")
+    }
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
         if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(p.imports[i].clone()) { continue }
@@ -579,7 +591,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         write_real_name(mut out, wasm, p.module.imports[i], p.imports[i])
         let throws = p.asks.func(i).throws
         if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
-        write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, Needs { throws })
+        write_signature(mut out, p.module, p.imports[i], .None, if p.shared { "" } else { "mut m" }, "", "", t, Needs { throws })
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue

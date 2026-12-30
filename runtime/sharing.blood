@@ -52,6 +52,12 @@ priv fn shared_grow(m: SharedMemory, count: i32) -> i32 {
 
 pub fn memory_pages(i: Instance) -> i32 { shared_pages(i.g.shared) }
 
+/// An import may borrow the current memory while holding the lock.
+priv fn shared_view(mut ram: SharedBytes) -> [u8] from { ram } {
+  let end = ram.pages.to_u32().to_u64() << 16u64
+  ram.bytes[0u64..end]
+}
+
 /// A borrowed slice could outlive the lock. Return a copy instead.
 pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
   let from = at.to_u32().to_u64()

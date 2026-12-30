@@ -84,3 +84,49 @@ test "two workers share bytes, growth and notifications but keep their own globa
         run(program(t.build_app(dir, lib, "", body, "")?, []))?
     }
 }
+
+test "an import can borrow shared bytes without exposing the object heap" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_import")?
+        let _ = t.assemble("$dir/ledger", r#"(module
+            (type $cell (struct (field i32)))
+            (import "host" "offset" (global $at i32))
+            (import "host" "swap" (func $swap (param i32) (result i32)))
+            (memory 1 2 shared)
+            (data (global.get $at) "K")
+            (func (export "put") (param i32) (result i32)
+                (local $keep (ref $cell))
+                (local.set $keep (struct.new $cell (call $swap (local.get 0))))
+                (drop (struct.new $cell (i32.const 99)))
+                (struct.get $cell 0 (local.get $keep)))
+            (func (export "peek") (result i32) (i32.atomic.load8_u (global.get $at))))"#)?
+        make_dir("$dir/ledger")?
+        write_text("$dir/ledger/imports.blood", r#"namespace ledger
+priv fn import_host_offset() -> i32 { 11i32 }
+priv fn import_host_swap(mut g: G, value: i32) -> i32 {
+  g.shared.state.with_mutex { mut ram =>
+    let bytes = shared_view(mut ram)
+    assert bytes.len() == 65536u64
+    let old = bytes[11]
+    bytes[11] = value.to_u8()
+    old.to_i32()
+  }
+}
+"#)?
+        let body = r#"
+  let memory = ledger.shared_memory(1, 2)
+  let a = ledger.new_in(memory)
+  let b = ledger.new_in(memory)
+  memory.release()
+  assert ledger.put(mut a, 42) == 75
+  assert ledger.peek(mut b) == 42
+  assert ledger.put(mut b, 23) == 42
+  assert ledger.peek(mut a) == 23
+  ledger.close_instance(move a)
+  ledger.close_instance(move b)
+"#
+        let lib = Library { module: "ledger", options: ["--shared", "--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}

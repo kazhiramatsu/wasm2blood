@@ -163,8 +163,11 @@ fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option
     out.push_str(name)
     if index is .Some(i) { out.push_u64(i.to_u64()) }
     out.push_str("(")
-    out.push_str(memory)
-    out.push_str(": [u8], mut g: G")
+    if !memory.is_empty() {
+        out.push_str(memory)
+        out.push_str(": [u8], ")
+    }
+    out.push_str("mut g: G")
     if asks.collects { out.push_str(", sp: i32") }
     out.push_str(first)
     for i in 0..t.params {
