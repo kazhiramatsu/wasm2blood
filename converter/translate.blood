@@ -21,6 +21,8 @@ pub struct Options {
     x64: bool
     state_machines: bool
     restructure: bool
+    /// Collect garbage as often as possible.
+    collect_often: bool
     threads: u64
 }
 
@@ -197,7 +199,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, x64: options.x64
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports, groups
+        state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
 }
 

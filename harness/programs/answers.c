@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
   wasmtime_config_wasm_memory64_set(config, true);
   wasmtime_config_wasm_wide_arithmetic_set(config, true);
   wasmtime_config_wasm_function_references_set(config, true);
+  wasmtime_config_wasm_gc_set(config, true);
   wasm_engine_t *engine = wasm_engine_new_with_config(config);
   wasmtime_context_t *context = wasmtime_store_context(wasmtime_store_new(engine, NULL, NULL));
   wasmtime_module_t *module;
@@ -80,8 +81,14 @@ int main(int argc, char **argv) {
       wasmtime_val_t *v = &values[count];
       if (strstr(word, "ref:")) {
         // Something of the host is a number, and stands for itself plus one, as 0 is null. The only function or exception that can be
-        // given is null.
+        // given is null, and the only things of the module are numbers.
         char *text = strchr(word, ':') + 1;
+        if (*word == 'a' || *word == 'i') {
+          v->kind = WASMTIME_ANYREF;
+          if (*word == 'a') wasmtime_anyref_set_null(&v->of.anyref);
+          else wasmtime_anyref_from_i31(context, strtoul(text, NULL, 10), &v->of.anyref);
+          continue;
+        }
         v->kind = *word == 'f' ? WASMTIME_FUNCREF : word[2] == 'n' ? WASMTIME_EXNREF : WASMTIME_EXTERNREF;
         if (*word == 'f') wasmtime_funcref_set_null(&v->of.funcref);
         else if (word[2] == 'n') wasmtime_exnref_set_null(&v->of.exnref);
@@ -133,8 +140,10 @@ int main(int argc, char **argv) {
         case WASMTIME_EXNREF: printf("exnref:%s", wasmtime_exnref_is_null(&results[i].of.exnref) ? "null" : "any"); break;
         case WASMTIME_EXTERNREF:
           if (wasmtime_externref_is_null(&results[i].of.externref)) printf("externref:null");
+          else if (!wasmtime_externref_data(context, &results[i].of.externref)) printf("externref:any");
           else printf("externref:%" PRIu64, (uint64_t)wasmtime_externref_data(context, &results[i].of.externref) - 1);
           break;
+        case WASMTIME_ANYREF: printf("anyref:%s", wasmtime_anyref_is_null(&results[i].of.anyref) ? "null" : "any"); break;
         default: fail("a result of another type");
       }
       putchar(i + 1 < given ? ' ' : '\n');

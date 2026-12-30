@@ -23,6 +23,8 @@ pub struct Arguments {
     restructure: bool
     @cli.Command(help: "Write every function the way that is left for the deepest nesting; slower, for testing")
     state_machines: bool
+    @cli.Command(help: "Collect garbage before almost every allocation; slower, for testing")
+    collect_often: bool
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
     strict: bool
     @cli.Command(help: "Prefer SIMD that is fast on x64 to SIMD that is fast on ARM; the package still runs on both")
@@ -74,7 +76,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     let threads = a.threads ?? std.tasks.Tasks.width()
     let options = Options {
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
-        allow_unsupported: a.allow_unsupported, strict: a.strict, x64: a.x64, state_machines: a.state_machines, restructure: a.restructure
+        allow_unsupported: a.allow_unsupported, strict: a.strict, x64: a.x64, state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
         threads: if threads == 0 { 1 } else { threads }
     }
     let report = try {

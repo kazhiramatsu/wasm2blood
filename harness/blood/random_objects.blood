@@ -1,0 +1,538 @@
+namespace harness
+
+// Structures and arrays in random modules. Every function mixes the content of all objects that its variables refer to into its
+// result, so a reference that a collection has missed shows.
+
+/// Fields of 8 and 16 bits.
+const I8: u8 = 0x78
+const I16: u8 = 0x77
+/// How many elements of an array count, besides the last one.
+const COUNTED: u8 = 8
+/// Globals for these references, after those of numbers.
+const ANY_GLOBAL: u8 = 6
+const HOST_GLOBAL: u8 = 7
+
+/// `to` is the object type of a [[POINTER]].
+@derive(Copy)
+struct Field { ty: u8, to: u64, mutable: bool }
+
+/// A type of structures, or of arrays, which have one field.
+struct ObjectShape { fields: Vec<Field>, is_array: bool, parent: Option<u64> }
+
+/// Some types. Each may refer to itself and to those before it, and be a subtype of one of those.
+fn object_shapes(mut random: Random, types: u64) -> Vec<ObjectShape> {
+    let all: Vec<ObjectShape> = []
+    for n in 0..3 + random.below(4) {
+        // There is at least one of both kinds.
+        let is_array = if n < 2 { n == 1 } else { random.below(3) == 0 }
+        let parent: Option<u64> = .None
+        if n >= 2 && random.below(2) == 0 {
+            let at = random.below(n)
+            if all[at].is_array == is_array { parent = .Some(at) }
+        }
+        let fields: Vec<Field> = if parent is .Some(p) { all[p].fields.clone() } else { [] }
+        let more = if !is_array { random.below(4) } else if fields.is_empty() { 1u64 } else { 0u64 }
+        for _ in 0..more {
+            let ty = match random.below(10) { 0 | 1 | 2 => POINTER, 3 => ANYREF, 4 => EXTERNREF, 5 => I8, 6 => I16, _ => TYPES[random.below(types)] }
+            fields.push(Field { ty, to: if ty == POINTER { random.below(n + 1) } else { 0 }, mutable: is_array || random.below(4) > 0 })
+        }
+        all.push(ObjectShape { fields, is_array, parent })
+    }
+    all
+}
+
+/// The type as the module has it, if the first of them has the index `first`.
+fn ObjectShape.bytes(o: ObjectShape, first: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0x50]
+    if o.parent is .Some(p) {
+        out.push(1)
+        unsigned(mut out, first + p)
+    } else {
+        out.push(0)
+    }
+    if o.is_array { out.push(0x5e) } else { out.push_bytes([0x5f, o.fields.len().to_u8()]) }
+    for f in o.fields {
+        out.push(f.ty)
+        if f.ty == POINTER { signed(mut out, (first + f.to).to_i64()) }
+        out.push(if f.mutable { 1 } else { 0 })
+    }
+    out
+}
+
+/// A number that depends on everything in an object, and on the objects that it refers to up to some depth: (anyref, i32) -> i64.
+fn sum(random: Random, shapes: Vec<ObjectShape>, first: u64) -> Vec<u8> {
+    let b = Body {
+        out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [], labels: [], witness: 2, result: I64, more: [], blocks: [], first_block: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, doubles: false, exceptions: 0, old: false, tags: [], handlers: [], apart: 0
+        shapes: shapes.clone(), first_object: first
+    }
+    unsigned(mut b.out, 2 + shapes.len())
+    b.put([1, I64, 1, I32])
+    for k in 0..shapes.len() {
+        b.put([1, POINTER])
+        b.index(k)
+    }
+    // Null, an `i31`, and too deep.
+    b.put([0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
+    b.put([0x20, 0, 0xfb, 20, 0x6c, 0x04, 0x40, 0x20, 0, 0xfb, 22, 0x6c, 0xfb, 29, 0xac, 0x42, 3, 0x7e, 0x42, 1, 0x84, 0x0f, 0x0b])
+    b.put([0x20, 1, 0x45, 0x04, 0x40, 0x42, 5, 0x0f, 0x0b, 0x42, 1, 0x21, 2])
+    for k in 0..shapes.len() {
+        let local = 4 + k
+        b.put([0x02, 0x40])
+        if k % 2 == 0 {
+            b.put([0x20, 0, 0xfb, 20])
+            b.index(k)
+            b.put([0x45, 0x0d, 0, 0x20, 0, 0xfb, 22])
+            b.index(k)
+        } else {
+            // `br_on_cast_fail`
+            b.put([0x02, ANYREF, 0x20, 0, 0xfb, 25, 1, 0, ANYREF])
+            b.index(k)
+        }
+        b.local(0x21, local)
+        b.put([0x42, k.to_u8() + 1])
+        b.stir()
+        if shapes[k].is_array { b.sum_array(k, local) } else {
+            for n in 0..shapes[k].fields.len() {
+                b.local(0x20, local)
+                b.get(k, n, n % 2 == 0)
+                b.part(shapes[k].fields[n].ty)
+                b.stir()
+            }
+        }
+        if k % 2 != 0 { b.put([0x0c, 1, 0x0b, 0x1a]) }
+        b.out.push(0x0b)
+    }
+    b.put([0x20, 2, 0x0b])
+    b.out.clone()
+}
+
+/// h = rotl(h ^ x, 23) * odd
+priv fn Body.stir(mut b: Body) {
+    b.put([0x20, 2, 0x85, 0x42, 23, 0x89, 0x42])
+    signed(mut b.out, 0x9e37_79b9_7f4a_7c15u64.to_i64())
+    b.put([0x7e, 0x21, 2])
+}
+
+/// The bits of what a field has.
+priv fn Body.part(mut b: Body, ty: u8) {
+    if ty == I8 || ty == I16 {
+        b.bits(I32)
+    } else if ty == POINTER || ty == ANYREF || ty == EXTERNREF {
+        if ty == EXTERNREF { b.put([0xfb, 26]) }
+        b.put([0x20, 1, 0x41, 1, 0x6b, 0x10, SUM])
+    } else {
+        b.bits(ty)
+    }
+}
+
+priv fn Body.sum_array(mut b: Body, k: u64, local: u64) {
+    let ty = b.shapes[k].fields[0].ty
+    b.local(0x20, local)
+    b.put([0xfb, 15, 0xad])
+    b.stir()
+    // while i < len && i < COUNTED
+    b.put([0x41, 0, 0x21, 3, 0x02, 0x40, 0x03, 0x40, 0x20, 3])
+    b.local(0x20, local)
+    b.put([0xfb, 15, 0x4f, 0x20, 3, 0x41, COUNTED, 0x4f, 0x72, 0x0d, 1])
+    b.local(0x20, local)
+    b.put([0x20, 3])
+    b.get(k, 0, true)
+    b.part(ty)
+    b.stir()
+    b.put([0x20, 3, 0x41, 1, 0x6a, 0x21, 3, 0x0c, 0, 0x0b, 0x0b])
+    b.local(0x20, local)
+    b.put([0xfb, 15, 0x04, 0x40])
+    b.local(0x20, local)
+    b.local(0x20, local)
+    b.put([0xfb, 15, 0x41, 1, 0x6b])
+    b.get(k, 0, false)
+    b.part(ty)
+    b.stir()
+    b.out.push(0x0b)
+}
+
+/// The index of an object type.
+priv fn Body.index(mut b: Body, k: u64) { signed(mut b.out, (b.first_object + k).to_i64()) }
+
+/// Reads a field, or an element whose index is on the stack.
+priv fn Body.get(mut b: Body, k: u64, field: u64, is_signed: bool) {
+    let shape = b.shapes[k].clone()
+    let small = shape.fields[field].ty == I8 || shape.fields[field].ty == I16
+    let form = if !small { 0u8 } else if is_signed { 1 } else { 2 }
+    b.put([0xfb, (if shape.is_array { 11u8 } else { 2 }) + form])
+    b.index(k)
+    if !shape.is_array { unsigned(mut b.out, field) }
+}
+
+// ---- values ----
+
+/// Whether `k` is `of` or one of its subtypes.
+priv fn Body.is_kind(b: Body, k: u64, of: u64) -> bool {
+    let at = k
+    while at != of {
+        let .Some(p) = b.shapes[at].parent else { return false }
+        at = p
+    }
+    true
+}
+
+/// A new variable for an object of this type, or null.
+priv fn Body.new_pointer(mut b: Body, k: u64) -> u64 {
+    b.locals.push(POINTER)
+    b.references.push((b.locals.len() - 1, b.first_object + k))
+    b.locals.len() - 1
+}
+
+/// Variables for objects, with their types.
+fn Body.pointers(b: Body) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    if b.shapes.is_empty() { return all }
+    for (local, of) in b.references { if of >= b.first_object { all.push((local, of - b.first_object)) } }
+    all
+}
+
+/// A structure or an array of this type, or null.
+priv fn Body.object(mut b: Body, k: u64, most: u64) {
+    let depth = if b.spent() >= b.budget { 0 } else { most }
+    let known: Vec<u64> = []
+    for (local, of) in b.pointers() { if b.is_kind(of, k) { known.push(local) } }
+    let what = b.below(10)
+    if !known.is_empty() && (what < 5 || depth == 0) {
+        b.local(0x20, known[b.below(known.len())])
+    } else if what == 5 || depth == 0 {
+        b.out.push(0xd0)
+        b.index(k)
+    } else if what == 6 {
+        // Out of anything, if it is one.
+        b.put([0x02, POINTER])
+        b.index(k)
+        b.labels.push(true)
+        b.any(depth - 1)
+        b.put([0xfb, 24, 3, 0, ANYREF])
+        b.index(k)
+        b.out.push(0x1a)
+        b.new_object(k, 0)
+        b.end()
+    } else {
+        let kinds: Vec<u64> = []
+        for n in 0..b.shapes.len() { if b.is_kind(n, k) { kinds.push(n) } }
+        b.new_object(kinds[b.below(kinds.len())], depth - 1)
+    }
+}
+
+/// The same, but it is never null, or almost never.
+priv fn Body.sure(mut b: Body, k: u64, depth: u64) {
+    if b.below(60) == 0 {
+        b.object(k, depth)
+        return
+    }
+    b.put([0x02, 0x64])
+    b.index(k)
+    b.labels.push(true)
+    b.object(k, depth)
+    b.put([0xd6, 0])
+    b.new_object(k, 0)
+    b.end()
+}
+
+/// How many elements an array gets: at least one.
+priv fn Body.length(mut b: Body) {
+    if b.below(12) == 0 { b.small(4095) } else { b.small(15) }
+    b.put([0x41, 1, 0x6a])
+}
+
+priv fn Body.new_object(mut b: Body, k: u64, depth: u64) {
+    let shape = b.shapes[k].clone()
+    if !shape.is_array {
+        let empty = depth == 0 || b.below(4) == 0
+        if !empty { for f in shape.fields { b.field(f, depth - 1) } }
+        b.put([0xfb, if empty { 1 } else { 0 }])
+        b.index(k)
+        return
+    }
+    let f = shape.fields[0]
+    let what = if depth == 0 { 0 } else { b.below(5) }
+    if what == 0 {
+        b.length()
+        b.put([0xfb, 7])
+        b.index(k)
+    } else if what == 1 {
+        let count = 1 + b.below(5)
+        for _ in 0..count { b.field(f, depth - 1) }
+        b.put([0xfb, 8])
+        b.index(k)
+        unsigned(mut b.out, count)
+    } else if what == 2 && b.tables > 0 && f.ty != POINTER && f.ty != ANYREF && f.ty != EXTERNREF {
+        // Out of a passive segment.
+        b.small(7)
+        b.small(if f.ty == V128 { 1 } else { 3 })
+        b.put([0x41, 1, 0x6a, 0xfb, 9])
+        b.index(k)
+        b.out.push(1 + b.below(2).to_u8())
+    } else {
+        b.field(f, depth - 1)
+        b.length()
+        b.put([0xfb, 6])
+        b.index(k)
+    }
+}
+
+/// What a field may have.
+priv fn Body.field(mut b: Body, f: Field, depth: u64) {
+    if f.ty == POINTER {
+        b.object(f.to, depth)
+    } else if f.ty == EXTERNREF {
+        b.host(depth)
+    } else if f.ty == I8 || f.ty == I16 {
+        b.value(I32, depth)
+    } else {
+        b.value(f.ty, depth)
+        b.canon(f.ty)
+    }
+}
+
+priv fn Body.host(mut b: Body, depth: u64) {
+    match b.below(4) {
+        0 => b.put([0xd0, 0x6f])
+        1 => b.put([0x23, HOST_GLOBAL])
+        _ => {
+            b.any(depth)
+            b.put([0xfb, 27])
+        }
+    }
+}
+
+/// Any reference of the module.
+fn Body.any(mut b: Body, depth: u64) {
+    let what = b.below(10)
+    if what < 3 && b.any_local(ANYREF) is .Some(local) {
+        b.local(0x20, local)
+    } else if what == 3 {
+        b.put([0x23, ANY_GLOBAL])
+    } else if what == 4 {
+        b.put([0x23, HOST_GLOBAL, 0xfb, 26])
+    } else if what == 5 {
+        b.value(I32, depth)
+        b.put([0xfb, 28])
+    } else if what == 6 && depth > 0 && b.member(ANYREF, depth - 1) {
+        return
+    } else if what == 7 {
+        b.nothing()
+    } else {
+        b.object(b.below(b.shapes.len()), depth)
+    }
+}
+
+/// A constant reference: null or a small number.
+fn Body.nothing(mut b: Body) {
+    if b.below(3) == 0 { b.put([0xd0, 0x71]) } else {
+        b.int(INTEGERS[b.below(9)])
+        b.put([0xfb, 28])
+    }
+}
+
+/// The index of an element of the array in a variable. Few are too large.
+priv fn Body.element(mut b: Body, array: u64) {
+    b.value(I32, 1)
+    if b.below(60) == 0 { return }
+    b.local(0x20, array)
+    b.put([0xfb, 15, 0x70])
+}
+
+/// Reads a field or an element of this type, if there are any.
+fn Body.member(mut b: Body, ty: u8, depth: u64) -> bool {
+    let all: Vec<(u64, u64)> = []
+    for k in 0..b.shapes.len() {
+        for n in 0..b.shapes[k].fields.len() {
+            let own = b.shapes[k].fields[n].ty
+            if own == ty || ty == I32 && (own == I8 || own == I16) { all.push((k, n)) }
+        }
+    }
+    if all.is_empty() { return false }
+    let (k, n) = all[b.below(all.len())]
+    b.sure(k, depth)
+    if b.shapes[k].is_array {
+        let array = b.new_pointer(k)
+        b.local(0x22, array)
+        b.element(array)
+    }
+    b.get(k, n, b.below(2) == 0)
+    true
+}
+
+/// An i32 that tells something about references.
+fn Body.question(mut b: Body, depth: u64) {
+    let k = b.below(b.shapes.len())
+    match b.below(6) {
+        0 | 1 => {
+            b.object(k, depth)
+            b.object(if b.below(2) == 0 { k } else { b.below(b.shapes.len()) }, depth)
+            b.out.push(0xd3)
+        }
+        2 => {
+            b.any(depth)
+            b.put([0xfb, 20 + b.below(2).to_u8()])
+            // Also: anything that can be compared, `i31`, structures, arrays.
+            if b.below(3) == 0 { b.out.push([0x6du8, 0x6c, 0x6b, 0x6a][b.below(4)]) } else { b.index(k) }
+        }
+        3 => {
+            // `br_on_cast` or `br_on_cast_fail`, with null or without.
+            let fails = b.below(2) == 0
+            let with_null = b.below(2) == 0
+            b.put([0x02, I32, 0x02, ANYREF])
+            b.labels.push(true)
+            b.labels.push(true)
+            b.any(depth)
+            b.put([0xfb, if fails { 25 } else { 24 }, if with_null { 3 } else { 1 }, 0, ANYREF])
+            b.index(k)
+            b.put([0x1a, 0x41, 3, 0x0c, 1])
+            b.end()
+            b.put([0xd1])
+            b.end()
+        }
+        4 => {
+            let arrays: Vec<u64> = []
+            for n in 0..b.shapes.len() { if b.shapes[n].is_array { arrays.push(n) } }
+            b.sure(arrays[b.below(arrays.len())], depth)
+            b.put([0xfb, 15])
+        }
+        _ => {
+            b.any(depth)
+            b.put([0x41, 2, 0x10, SUM, 0xa7])
+        }
+    }
+}
+
+// ---- statements ----
+
+fn Body.object_statement(mut b: Body) {
+    match b.below(12) {
+        0 | 1 | 2 | 3 => {
+            let known = b.pointers()
+            if known.len() < 3 || b.below(4) == 0 {
+                let k = b.below(b.shapes.len())
+                b.object(k, 3)
+                b.local(0x21, b.new_pointer(k))
+            } else {
+                let (local, k) = known[b.below(known.len())]
+                b.object(k, 3)
+                b.local(0x21, local)
+            }
+        }
+        4 | 5 | 6 => b.change()
+        7 => b.fill()
+        8 => b.copy_elements()
+        9 => {
+            b.any(3)
+            if b.any_local(ANYREF) is .Some(local) && b.below(2) == 0 { b.local(0x21, local) } else { b.put([0x24, ANY_GLOBAL]) }
+        }
+        10 => {
+            b.host(3)
+            b.put([0x24, HOST_GLOBAL])
+        }
+        _ => {
+            // Garbage, so that there is a collection now and then.
+            b.int(0x7000)
+            b.put([0xfb, 7])
+            b.index(1)
+            b.out.push(0x1a)
+        }
+    }
+}
+
+/// Writes a field or an element.
+priv fn Body.change(mut b: Body) {
+    let all: Vec<(u64, u64)> = []
+    for k in 0..b.shapes.len() { for n in 0..b.shapes[k].fields.len() { if b.shapes[k].fields[n].mutable { all.push((k, n)) } } }
+    let (k, n) = all[b.below(all.len())]
+    let f = b.shapes[k].fields[n]
+    b.sure(k, 2)
+    if b.shapes[k].is_array {
+        let array = b.new_pointer(k)
+        b.local(0x22, array)
+        b.element(array)
+        b.field(f, 2)
+        b.put([0xfb, 14])
+        b.index(k)
+    } else {
+        b.field(f, 2)
+        b.put([0xfb, 5])
+        b.index(k)
+        unsigned(mut b.out, n)
+    }
+}
+
+/// Puts an array in a new variable and a place in it in another. Returns both.
+priv fn Body.somewhere(mut b: Body, k: u64) -> (u64, u64) {
+    b.sure(k, 2)
+    let array = b.new_pointer(k)
+    b.local(0x21, array)
+    b.element(array)
+    b.locals.push(I32)
+    let at = b.locals.len() - 1
+    b.local(0x21, at)
+    (array, at)
+}
+
+/// How many elements come after that place.
+priv fn Body.rest(mut b: Body, array: u64, at: u64) {
+    b.local(0x20, array)
+    b.put([0xfb, 15])
+    b.local(0x20, at)
+    b.out.push(0x6b)
+}
+
+priv fn Body.an_array(mut b: Body) -> u64 {
+    let arrays: Vec<u64> = []
+    for n in 0..b.shapes.len() { if b.shapes[n].is_array { arrays.push(n) } }
+    arrays[b.below(arrays.len())]
+}
+
+priv fn Body.fill(mut b: Body) {
+    let k = b.an_array()
+    let f = b.shapes[k].fields[0]
+    let (array, at) = b.somewhere(k)
+    b.local(0x20, array)
+    b.local(0x20, at)
+    let is_number = f.ty != POINTER && f.ty != ANYREF && f.ty != EXTERNREF
+    let copies = b.tables > 0 && is_number && b.below(2) == 0
+    if copies { b.small(7) } else { b.field(f, 1) }
+    b.small(if copies { 3 } else { 1023 })
+    // Modulo what fits.
+    b.rest(array, at)
+    b.put([0x41, 1, 0x6a, 0x70])
+    if copies && f.ty == V128 { b.put([0x41, 1, 0x71]) }
+    b.put([0xfb, if copies { 18 } else { 16 }])
+    b.index(k)
+    if copies { b.out.push(1 + b.below(2).to_u8()) }
+}
+
+/// Within one array or from another one.
+priv fn Body.copy_elements(mut b: Body) {
+    let k = b.an_array()
+    let (to, at) = b.somewhere(k)
+    let (from, start) = (to, at)
+    if b.below(2) == 0 {
+        let (a, s) = b.somewhere(k)
+        from = a
+        start = s
+    } else {
+        b.element(to)
+        b.locals.push(I32)
+        start = b.locals.len() - 1
+        b.local(0x21, start)
+    }
+    b.local(0x20, to)
+    b.local(0x20, at)
+    b.local(0x20, from)
+    b.local(0x20, start)
+    b.small(1023)
+    b.rest(to, at)
+    b.rest(from, start)
+    b.rest(to, at)
+    b.rest(from, start)
+    b.put([0x49, 0x1b, 0x41, 1, 0x6a, 0x70, 0xfb, 17])
+    b.index(k)
+    b.index(k)
+}
