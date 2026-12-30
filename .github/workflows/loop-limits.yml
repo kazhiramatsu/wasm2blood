@@ -1,0 +1,56 @@
+name: Compare the cost of short loops on x64 and ARM including unshared zstd
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check one and two workers
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/emit.blood
+            ./harness.sh build-handshake "loop_$name"
+            ./harness.sh build-handshake "ping_$name"
+            ./harness.sh build-pair "pair_$name"
+          done
+          grep -nE 'while again|let left|left -=|again =|g.shared.state.with_mutex' target/harness/tests/handshake_{pair,loop}_after/*/code_0.blood | cut -c1-165 | head -24 || true
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits ping
+          ./harness.sh compare-waits pair
+      - name: Check and measure zstd
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/emit.blood
+            ./harness.sh converter
+            echo "Building $name"
+            ./harness.sh time "$PWD/harness.sh" build-shared-zstd "$name"
+          done
+          ./harness.sh build-shared-zstd strict
+          ./harness.sh compare-waits zstd
+          for src in target/harness/tests/handshake_zstd_after/zstd/code_*.blood; do
+            grep -A5 'let more = g.shared' "$src" | head -31 || :
+            echo "$src"
+            grep -c 'while again' "$src" || :
+            grep -c '_in(\(mut \)\?g.shared,' "$src" || :
+          done
+      - run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh check
+        if: ${{ !cancelled() }}
+
+
