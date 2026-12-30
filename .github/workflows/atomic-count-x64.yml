@@ -1,0 +1,28 @@
+name: Count x64 instructions for atomic updates with Callgrind
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Check one and two workers
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/output.blood converter/emit.blood converter/atomics.blood
+            ./harness.sh build-handshake "loop_$name"
+            ./harness.sh build-pair "pair_$name"
+          done
+          ./harness.sh count-shared
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits pair
+
