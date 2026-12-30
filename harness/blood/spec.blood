@@ -254,6 +254,8 @@ priv fn argument(c: Constant) -> Option<str> {
         "funcref" | "nullfuncref" | "nullref" => if low == 0 { .Some(", 0i32") } else { .None }
         // One that is not null is a thing of the host. It has the same number as an `externref`.
         "anyref" => if low == 0 { .Some(", 0i32") } else { .Some(", $FROM_HOST${Constant { kind: "externref", ..c.clone() }.pattern()?.want.low}") }
+        // As the module has them.
+        "i31ref" => .Some(", ${(std.num.parse_u64(c.value?.as_str()?) catch { _ => return .None }) << 1 & 0xffff_ffff | 1}u32.to_i32()")
         "exnref" => if low == 0 { .Some(", PACKAGE.NO_EXCEPTION") } else { .None }
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }

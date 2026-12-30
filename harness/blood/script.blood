@@ -109,6 +109,8 @@ fn Constant.pattern(c: Constant) -> Option<Pattern> {
 priv fn Constant.reference(c: Constant) -> Option<Pattern> {
     let text = if c.kind.contains("null") { "null" } else { "any" }
     if c.value is .Some(value) { text = value.as_str()? }
+    // What the module itself has behind it is up to the engine.
+    if c.kind == "externref" && text == "any" { return .Some(Pattern { mask: Bits { low: 1u64 << 63 }, want: Bits { low: 1u64 << 63 } }) }
     let number = if text == "null" { 0u64 } else if c.kind != "externref" { 1 } else { 1 + (std.num.parse_u64(text) catch { _ => return .None }) }
     .Some(Pattern { mask: Bits { low: 0xffff_ffff_ffff_ffff }, want: Bits { low: number } })
 }

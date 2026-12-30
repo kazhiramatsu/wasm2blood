@@ -62,6 +62,7 @@ pub struct Plan {
     tests: Vec<u32>
     state_machines: bool
     restructure: bool
+    collect_often: bool
     data: Vec<Piece>
     data_files: Vec<DataFile>
     /// What the functions for the imports are called.

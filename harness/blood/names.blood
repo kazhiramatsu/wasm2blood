@@ -64,7 +64,7 @@ fn modes() -> Vec<Mode> {
     [
         Mode { name: "strict", arguments: ["--strict"] }
         Mode { name: "normal", arguments: [] }
-        Mode { name: "restructured", arguments: ["--strict", "--restructure"] }
+        Mode { name: "restructured", arguments: ["--strict", "--restructure", "--collect-often"] }
         Mode { name: "state_machines", arguments: ["--strict", "--restructure", "--state-machines"] }
         Mode { name: X64, arguments: ["--x64"] }
     ]
