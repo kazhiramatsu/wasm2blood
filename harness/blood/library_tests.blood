@@ -365,6 +365,53 @@ layer Objects: callbacks.Callbacks {
     }
 }
 
+test "exceptions go through the host in both directions" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("exceptions")?
+        let _ = t.assemble("$dir/exceptions", r#"(module
+            (import "host" "check" (func $check (param i32) (result i32)))
+            (tag $refused (import "host" "refused") (param i32))
+            (tag $bad (export "bad-value") (param i32 f64))
+            (func $run (export "run") (param i32) (result i32)
+              (if (i32.eqz (local.get 0)) (then (throw $bad (i32.const -5) (f64.const 2.5))))
+              (call $check (local.get 0)))
+            (func (export "caught") (param i32) (result i32)
+              (block $h (result i32) (try_table (result i32) (catch $refused $h) (return (call $run (local.get 0)))))
+              (i32.add (i32.const 1000)))
+            (func (export "safe") (param i32) (result i32)
+              (block $h (try_table (catch_all $h) (return (call $run (local.get 0))))) (i32.const -1)))"#)?
+        make_dir("$dir/exceptions")?
+        // wasm2blood keeps this file.
+        write_text("$dir/exceptions/imports.blood", r#"namespace exceptions
+
+priv fn import_host_check(mut m: [u8], mut g: G, p0: i32) -> i32 fails { Thrown } {
+  if p0 > 10i32 {
+    g.thrown = Exception { tag: TAG_host_refused, x0: p0.to_i64(), ..NO_EXCEPTION }
+    fail Thrown.Thrown
+  }
+  p0 * 2i32
+}
+"#)?
+        let body = r#"
+  let i: exceptions.Instance = exceptions.new()
+  for n in [0i32, 4i32, 11i32] {
+    let result: i32 = exceptions.run(mut i, n) catch {
+      e => {
+        if e.tag == exceptions.TAG_bad_value { std.sys.Stdio.write_out("bad ${e.x0.to_i32()} ${std.f64.from_bits(e.x1.to_u64())}\n")? }
+        if e.tag == exceptions.TAG_host_refused { std.sys.Stdio.write_out("refused ${e.x0.to_i32()}\n")? }
+        -1i32
+      }
+    }
+    let caught: i32 = exceptions.caught(mut i, n) catch { _ => -2i32 }
+    std.sys.Stdio.write_out("$result $caught ${exceptions.safe(mut i, n)}\n")?
+  }
+"#
+        let done = finish(program(t.build_app(dir, library("exceptions"), "", body, "")?, []))?
+        assert done.ok && done.out == "bad -5 2.5\n-1 -2 -1\n8 8 8\nrefused 11\n-1 1011 -1\n"
+    }
+}
+
 test "only loops may be slower, each named once" {
     let names: Set<str> = Set.new()
     for (name, why) in SKIPPED {

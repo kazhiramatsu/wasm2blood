@@ -57,12 +57,31 @@ When you build your program, `blood build --release --lto thin` is worth a try. 
 
 ### References
 
-WebAssembly has references to functions and to things of the host. In Blood, both are plain numbers, and 0 is null:
+WebAssembly has references to functions and to things of the host. In Blood, both are plain numbers, and 0 is null. References to exceptions are the exceptions themselves:
 
 - An `externref` is an `i64`. The module can only keep it, pass it on and compare it with null, so what a number stands for is up to you: an index into a `Vec` of your own, for example.
 - A `funcref` is an `i32`. Your program can keep one that it got from the module and hand it back, but has no use for it otherwise.
 
+- An `exnref` is an exception, a value of type `Exception`; see [below](#exceptions). `NO_EXCEPTION` is null.
+
 Tables are part of the instance. The first table usually never changes, and then a call through it is a `match` over its entries, which Blood compiles into a jump. Calls through all other tables take one more step: the entry says which function to call.
+
+### Exceptions
+
+If an exception may leave an exported function, that function `fails { Exception }`:
+
+```blood
+let size = app.parse(mut i, at, len) catch {
+    e => if e.tag == app.TAG_syntax_error { report(e.x0.to_i32()) } else { fail e }
+}
+```
+
+- For each tag that the module imports or exports, there is a constant, `TAG_NAME`.
+- The values of the exception are in `x0`, `x1` and so on, as raw bits. A `v128` takes two of them.
+- Imported functions may throw, too. The stub in `imports.blood` says how. A `tag` that the module does not know is any other number but 0; only `catch_all` catches such an exception.
+- After an exception, you can go on using the instance.
+
+wasm2blood finds out which functions an exception may leave. Only calls of those cost more, two instructions each, and nothing is allocated for an exception. In a module without exceptions, everything stays as it was, and its imported functions cannot throw.
 
 ### WASI
 
@@ -210,7 +229,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
-| Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
+| Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but typed references and other exceptions |
 | Threads | own proposal | later | shared memory and atomic instructions |
 | Tail calls | Wasm 3.0 | later | |
 | 64-bit memory | Wasm 3.0 | later | |

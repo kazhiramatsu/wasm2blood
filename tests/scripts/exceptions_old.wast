@@ -20,7 +20,7 @@
     (block (block (block (block (br_table 0 1 2 3 (local.get 0))) (throw $a (i32.const 5))) (throw $b (i64.const 6) (f64.const 0.5))) (throw $none))
     (local.get 0))
 
-  (func (export "values") (param i32) (result i32)
+  (func $values (export "values") (param i32) (result i32)
     try (result i32)
       local.get 0
       call $odd
@@ -108,8 +108,8 @@
           drop
           drop
           local.get 0
-          i32.const 1
-          i32.eq
+          i32.const 5
+          i32.lt_s
           if
             rethrow 2
           end
@@ -200,6 +200,36 @@
     catch $a
       i32.const 1
       i32.add
+    end)
+
+  ;; The value waits while another exception comes and goes.
+  (func (export "waits") (param i32) (result i32)
+    try (result i32)
+      local.get 0
+      call $odd
+    catch $a
+      try (result i32)
+        local.get 0
+        i32.const 2
+        i32.add
+        call $odd
+      catch $a
+        i32.const 1
+        i32.add
+      end
+      i32.sub
+    end)
+
+  (func (export "waits-for-call") (param i32) (result i32)
+    try (result i32)
+      local.get 0
+      call $odd
+    catch $a
+      local.get 0
+      i32.const 2
+      i32.add
+      call $values
+      i32.sub
     end)
 
   (func (export "parameters") (param i32) (result i32) (local $x i32)
@@ -340,7 +370,9 @@
 (assert_return (invoke "log") (i32.const 0))
 (assert_return (invoke "rethrow-outer" (i32.const 1)) (i32.const 11))
 (assert_return (invoke "rethrow-outer" (i32.const 2)) (i32.const 102))
-(assert_return (invoke "rethrow-outer" (i32.const 3)) (i32.const 6))
+(assert_return (invoke "rethrow-outer" (i32.const 3)) (i32.const 31))
+(assert_return (invoke "rethrow-outer" (i32.const -1)) (i32.const -9))
+(assert_return (invoke "rethrow-outer" (i32.const 5)) (i32.const 6))
 (assert_return (invoke "catch-throws" (i32.const 2)) (i32.const 102))
 (assert_return (invoke "catch-throws" (i32.const 3)) (i32.const 62))
 (assert_return (invoke "delegate" (i32.const 2)) (i32.const 102))
@@ -351,6 +383,12 @@
 (assert_return (invoke "delegate-block" (i32.const 3)) (i32.const -2))
 (assert_return (invoke "delegate-in-catch" (i32.const 2)) (i32.const 102))
 (assert_return (invoke "delegate-in-catch" (i32.const 5)) (i32.const 51))
+(assert_return (invoke "waits" (i32.const 2)) (i32.const 102))
+(assert_return (invoke "waits" (i32.const 3)) (i32.const -21))
+(assert_return (invoke "waits" (i32.const 5)) (i32.const -21))
+(assert_return (invoke "waits-for-call" (i32.const 1)) (i32.const -21))
+(assert_return (invoke "waits-for-call" (i32.const 3)) (i32.const -21))
+(assert_return (invoke "waits-for-call" (i32.const 5)) (i32.const -21))
 (assert_return (invoke "parameters" (i32.const 2)) (i32.const 107))
 (assert_return (invoke "parameters" (i32.const 3)) (i32.const 27))
 (assert_return (invoke "jumps" (i32.const 0)) (i32.const 1001))

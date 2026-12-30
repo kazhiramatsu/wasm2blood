@@ -379,7 +379,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let t = p.module.func_type(i)
         out.push_str("\n")
         let throws = p.asks.func(i).throws
-        if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., ... }`, then `fail Thrown.Thrown`.\n") }
+        if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
         write_signature(mut out, p.module, names[i], .None, "mut m", "", "", t, Needs { throws })
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")

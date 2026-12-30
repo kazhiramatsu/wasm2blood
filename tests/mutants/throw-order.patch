@@ -1,0 +1,11 @@
+--- a/converter/exceptions.blood
++++ b/converter/exceptions.blood
+@@ -239,7 +239,7 @@
+         return false
+     }
+     for i in t.clauses.at..t.clauses.at + t.clauses.len {
+-        let c = w.clauses[i]
++        let c = w.clauses[2 * t.clauses.at + t.clauses.len - 1 - i]
+         let first = w.stmts.len()
+         w.deliver(m, c)
+         if c.all {
