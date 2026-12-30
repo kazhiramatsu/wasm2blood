@@ -59,10 +59,24 @@ fn Module.lay_out(mut m: Module) {
     m.structures = free - HOST_TYPE - 1 - m.arrays
 }
 
+/// A caller may need `from_host` even if no instruction in the module allocates.
+/// This includes setters for exported mutable globals.
+priv fn Module.accepts_anyref(m: Module) -> bool {
+    for e in m.exports {
+        let t = m.func_type(e.func)
+        for i in 0..t.params { if m.values[t.at + i].target().0 == ANY { return true } }
+    }
+    for e in m.global_exports {
+        let g = m.globals[e.global]
+        if g.mutable && g.ty.target().0 == ANY { return true }
+    }
+    false
+}
+
 /// Once all functions are read.
 fn Module.settle_objects(mut m: Module, c: Calls) {
     if c.takes_items { m.takes_items = true }
-    if c.objects { m.heap = true }
+    if !m.heap { m.heap = c.objects || m.accepts_anyref() }
     if !m.heap { return }
     m.lay_out()
     let held = Vec.filled(m.exception_words.to_u64(), false)

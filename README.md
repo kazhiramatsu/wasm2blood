@@ -111,7 +111,7 @@ Two programs in C took this long on a Neoverse N2, in milliseconds. The native o
 
 ### Garbage collection
 
-Compilers for languages such as Kotlin, Dart, Java and OCaml can leave their objects to WebAssembly. wasm2blood brings a collector for them, written in Blood, which becomes part of the package. A module without objects gets none of it.
+Compilers for languages such as Kotlin, Dart, Java and OCaml can leave their objects to WebAssembly. wasm2blood includes a collector written in Blood when a module uses objects or accepts `anyref` values from the host.
 
 A reference to such an object, or an `anyref` in general, is an `i32`. The collector does not see the variables of your program, so a reference is only good **until you call the module again**, unless the module keeps the object itself. `hold` keeps it for you:
 
