@@ -1,0 +1,26 @@
+name: Check many active files and passive memory.init in start
+on: [push]
+permissions:
+  contents: read
+jobs:
+  data:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Reproduce block expansion on the previous converter
+        run: |
+          git restore --source=HEAD~2 -- converter/output.blood
+          if ./harness.sh try-bank >previous.log 2>&1; then
+            echo "No failure on the previous version"
+          else
+            tail -n 12 previous.log
+          fi
+      - name: Build and execute with one block per instance
+        run: |
+          git restore --source=HEAD -- converter/output.blood
+          ./harness.sh try-bank
+          ./harness.sh check

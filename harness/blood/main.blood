@@ -87,6 +87,34 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "try-bank" => {
+            t.build_converter()?
+        let dir = t.scratch("shared_initializers")?
+        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared)
+            (data (i32.const 0) "Z")
+            (data "P")
+"#
+        for n in 0u64..192u64 { wat.push("(data (i32.add (global.get 0) (i32.const $n)) \"A\")\n") }
+        wat.push(r#" (data (i32.const 192) "B")
+          (func $start
+            (memory.init 1 (i32.const 193) (i32.const 0) (i32.const 1))
+            (i32.store8 (i32.const 194) (i32.load8_u (i32.const 192))))
+          (start $start))"#)
+        let _ = t.assemble("$dir/setup", wat)?
+        make_dir("$dir/setup")?
+        write_text("$dir/setup/imports.blood", "namespace setup\npriv fn import_host_offset() -> i32 { 1i32 }\n")?
+        let body = r#"
+  let i = setup.new()
+  assert setup.read_bytes(i, 0, 1) == b"Z"
+  assert setup.read_bytes(i, 1, 191) == [65u8; 191]
+  assert setup.read_bytes(i, 192, 3) == b"BPB"
+  setup.close_instance(move i)
+"#
+        let lib = Library { module: "setup", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        let ran = t.batch([program(app, [])], LIMIT)?
+        assert ran[0].ok
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
