@@ -130,3 +130,33 @@ priv fn import_host_swap(mut g: G, value: i32) -> i32 {
         run(program(t.build_app(dir, lib, "", body, "")?, []))?
     }
 }
+
+// The complete scripts still run in every ordinary mode. Run the modules
+// with one shared 32-bit memory a second time through the locking path.
+priv fn shared_part(move test: Test, count: u64) -> Test {
+    let n = 0u64
+    for i in 0..test.steps.len() {
+        if test.steps[i].kind != "module" { continue }
+        if n == count { test.steps.truncate(i); break }
+        n += 1
+    }
+    assert n == count
+    test
+}
+
+test "the shared 32-bit modules in both atomic instruction suites" {
+    provide { Machine } {
+        let t = tools()
+        let official = t.official_tests(["atomic"], "shared")?
+        let own = t.own_tests(["atomics"], "shared")?
+        assert official.len() == 1 && own.len() == 1
+        let tests = [shared_part(official[0].clone(), 2), shared_part(own[0].clone(), 1)]
+        let mode = Mode { name: "shared", arguments: ["--shared", "--strict"] }
+        let outcomes = t.run_tests(mode, tests)?
+        assert outcomes.len() == 2
+        for o in outcomes {
+            if !o.failures.is_empty() { warn(o.failures[0]) }
+            assert o.failures.is_empty() && o.skipped.is_empty() && o.passed > 100
+        }
+    }
+}
