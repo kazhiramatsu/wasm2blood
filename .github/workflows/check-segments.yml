@@ -1,0 +1,14 @@
+name: Computed element segments
+on: [push]
+permissions:
+  contents: read
+jobs:
+  segments:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec passive constants roots objects hosts typed wide
+      - run: ./harness.sh check
+        if: always()
