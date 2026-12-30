@@ -47,14 +47,14 @@ priv struct Try {
 @derive(Copy)
 priv struct Clause { tag: u32, all: bool, reference: bool, target: u32 }
 
-priv fn Lower.open_try(mut w: Lower, m: Module, types: (Span, Span), first: u64, old: bool) fails { Unsupported } {
+fn Lower.open_try(mut w: Lower, m: Module, types: (Span, Span), first: u64, old: bool) fails { Unsupported } {
     w.open(m, .Try, types, .None)?
     let clauses = Span { at: first.to_u32(), len: (w.clauses.len() - first).to_u32() }
     w.tries.push(Try { frame: w.frames.len().to_u32() - 1, landing: w.labels, clauses, old })
     w.labels += 1
 }
 
-priv fn Lower.try_table(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
+fn Lower.try_table(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, Fault } {
     let types = block_type(m, mut r)?
     let first = w.clauses.len()
     for _ in 0..r.u32()? {
@@ -82,7 +82,7 @@ priv fn Lower.unwind(mut w: Lower, frame: u32) {
 }
 
 /// After the statement with a call that may come back with an exception: jumps to where that arrives.
-priv fn Lower.catch_call(mut w: Lower) {
+fn Lower.catch_call(mut w: Lower) {
     let at = w.tries.len()
     while at > 0 {
         at -= 1
@@ -96,7 +96,7 @@ priv fn Lower.catch_call(mut w: Lower) {
     }
 }
 
-priv fn Lower.throw(mut w: Lower, m: Module, index: u32) fails { Unsupported } {
+fn Lower.throw(mut w: Lower, m: Module, index: u32) fails { Unsupported } {
     let tag = m.tags[index]
     if tag.unsupported { fail Unsupported { why: .Exceptions } }
     let types = m.tag_values(index)
@@ -225,7 +225,7 @@ priv fn Lower.leave_try(mut w: Lower) {
 
 /// Before the end of the innermost `try`. What it does not catch goes on from the frame `to`, or from the next one around it. Says
 /// whether nothing gets to the end any more but by a jump, or with its results in place.
-priv fn Lower.end_try(mut w: Lower, m: Module, dead: bool, to: Option<u32>) -> bool {
+fn Lower.end_try(mut w: Lower, m: Module, dead: bool, to: Option<u32>) -> bool {
     let arrives = false
     if w.tries[w.tries.len() - 1].handling { w.end_handler(dead) } else { arrives = w.land(dead) }
     let last = w.tries.len() - 1
@@ -258,7 +258,7 @@ priv fn Lower.end_try(mut w: Lower, m: Module, dead: bool, to: Option<u32>) -> b
 }
 
 /// Starts a handler, for one tag or for everything. Says whether exceptions ever get there.
-priv fn Lower.handler(mut w: Lower, m: Module, mut r: Reader, op: u8, dead: bool) -> bool fails { Unsupported, Fault } {
+fn Lower.handler(mut w: Lower, m: Module, mut r: Reader, op: u8, dead: bool) -> bool fails { Unsupported, Fault } {
     let last = w.tries.len() - 1
     let types = Span { at: 0, len: 0 }
     let id = ALL_TAGS
@@ -310,7 +310,7 @@ priv fn Lower.end_handler(mut w: Lower, dead: bool) {
 }
 
 /// Ends a `try` whose exceptions go to the block at `depth`, counted from outside of it.
-priv fn Lower.delegate(mut w: Lower, m: Module, depth: u32, dead: bool) {
+fn Lower.delegate(mut w: Lower, m: Module, depth: u32, dead: bool) {
     let frame = w.frames.len().to_u32() - 1
     let gone = w.end_try(m, dead, .Some(frame - 1 - depth))
     w.frames[frame].kind = .Block
@@ -318,7 +318,7 @@ priv fn Lower.delegate(mut w: Lower, m: Module, depth: u32, dead: bool) {
 }
 
 /// `throw_ref`, or `rethrow` of what the handler at `depth` has caught.
-priv fn Lower.throw_again(mut w: Lower, depth: Option<u32>) {
+fn Lower.throw_again(mut w: Lower, depth: Option<u32>) {
     let value = match depth {
         .Some(d) => {
             let frame = w.frames.len().to_u32() - 1 - d

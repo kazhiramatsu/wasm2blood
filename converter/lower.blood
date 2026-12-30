@@ -49,7 +49,7 @@ priv struct Body { list: ListId, height: u32 }
 priv enum FrameKind { Function, Block, Loop, Then, Else, Try }
 
 @derive(Copy)
-priv struct Frame {
+struct Frame {
     kind: FrameKind
     label: u32
     /// Operand stack height below the parameters; also the slot that receives the first result.
@@ -148,7 +148,7 @@ priv fn Lower.push_slot(mut w: Lower, slot: u32, ty: Ty) {
 priv fn slot_node(slot: u32, ty: Ty) -> Node { Node { kind: SLOT, a: slot, b: ty.place().to_u32() } }
 
 @inline
-priv fn Lower.pop(mut w: Lower) -> Operand {
+fn Lower.pop(mut w: Lower) -> Operand {
     let last = w.stack.len() - 1
     let top = w.stack[last]
     w.stack.truncate(last)
@@ -186,7 +186,7 @@ priv fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
     w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.place().to_u32(), c: value.raw }, 0)
 }
 
-priv fn Lower.spill(mut w: Lower, at: u64) {
+fn Lower.spill(mut w: Lower, at: u64) {
     let operand = w.stack[at]
     let slot = at.to_u32()
     let id = w.ir.node(slot_node(slot, operand.ty))
@@ -196,7 +196,7 @@ priv fn Lower.spill(mut w: Lower, at: u64) {
 }
 
 /// Before a side effect: loads, global reads and possible traps must happen first.
-priv fn Lower.spill_memory(mut w: Lower, below: u64) {
+fn Lower.spill_memory(mut w: Lower, below: u64) {
     for i in 0..below { if w.stack[i].deps.memory { w.spill(i) } }
 }
 
@@ -207,12 +207,12 @@ priv fn Lower.spill_variables(mut w: Lower) {
 // ---- statements ----
 
 @inline
-priv fn Lower.stmt(mut w: Lower, node: Node, height: u32) {
+fn Lower.stmt(mut w: Lower, node: Node, height: u32) {
     let id = w.ir.node(node)
     w.stmts.push(Stmt { id, height })
 }
 
-priv fn Lower.take_stmts(mut w: Lower, first: u64) -> Body {
+fn Lower.take_stmts(mut w: Lower, first: u64) -> Body {
     let height = 0u32
     let count = (w.stmts.len() - first).to_u32()
     let list = w.ir.list(count)
@@ -225,9 +225,9 @@ priv fn Lower.take_stmts(mut w: Lower, first: u64) -> Body {
     Body { list, height }
 }
 
-priv fn Lower.nothing(mut w: Lower) -> Body { Body { list: w.ir.list(0), height: 0 } }
+fn Lower.nothing(mut w: Lower) -> Body { Body { list: w.ir.list(0), height: 0 } }
 
-priv fn Lower.if_stmt(mut w: Lower, cond: NodeId, yes: Body, no: Body) {
+fn Lower.if_stmt(mut w: Lower, cond: NodeId, yes: Body, no: Body) {
     let height = if yes.height > no.height { yes.height } else { no.height }
     w.stmt(Node { kind: IF, a: cond.raw, b: yes.list.raw, c: no.list.raw }, height + 1)
 }
@@ -259,7 +259,7 @@ priv fn Lower.enter(mut w: Lower, kind: FrameKind, params: Span, results: Span, 
 }
 
 /// Starts a block, a loop or an `if`, whose parameters are on the stack.
-priv fn Lower.open(mut w: Lower, m: Module, kind: FrameKind, types: (Span, Span), cond: Option<NodeId>) fails { Unsupported } {
+fn Lower.open(mut w: Lower, m: Module, kind: FrameKind, types: (Span, Span), cond: Option<NodeId>) fails { Unsupported } {
     let (params, results) = types
     for span in [params, results] { for ty in span.of(m.values) { if !ty.is_known() { fail Unsupported { why: .ValueType } } } }
     w.spill_variables()
@@ -269,10 +269,10 @@ priv fn Lower.open(mut w: Lower, m: Module, kind: FrameKind, types: (Span, Span)
 }
 
 /// How many values a jump to this frame takes along.
-priv fn Frame.carried(f: Frame) -> u32 { if f.kind == .Loop { f.params.len } else { f.results.len } }
+fn Frame.carried(f: Frame) -> u32 { if f.kind == .Loop { f.params.len } else { f.results.len } }
 
 /// Puts the last `count` operands into their slots.
-priv fn Lower.spill_top(mut w: Lower, count: u32) { for i in w.stack.len() - count.to_u64()..w.stack.len() { w.spill(i) } }
+fn Lower.spill_top(mut w: Lower, count: u32) { for i in w.stack.len() - count.to_u64()..w.stack.len() { w.spill(i) } }
 
 /// The last `count` operands, as the value of a `RETURN`.
 priv fn Lower.returned(mut w: Lower, count: u32) -> NodeId {
@@ -284,7 +284,7 @@ priv fn Lower.returned(mut w: Lower, count: u32) -> NodeId {
 }
 
 /// Builds the jump to `depth`. The values that it takes along are read from the top of the stack and stay there.
-priv fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
+fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
     let target = w.frames.len() - 1 - depth.to_u64()
     let frame = w.frames[target]
     let carried = frame.carried()
@@ -310,7 +310,7 @@ priv fn Lower.jump(mut w: Lower, depth: u32) -> NodeId {
 }
 
 /// Removes jumps at the end of a region that only lead to its end. Not for loops, where they lead to the start.
-priv fn Lower.strip_trailing_jumps(mut w: Lower, mut frame: Frame) {
+fn Lower.strip_trailing_jumps(mut w: Lower, mut frame: Frame) {
     while w.stmts.len() > frame.first_stmt {
         let last = w.stmts.len() - 1
         let node = w.ir.get(w.stmts[last].id)
@@ -323,7 +323,7 @@ priv fn Lower.strip_trailing_jumps(mut w: Lower, mut frame: Frame) {
 /// Rewrites forward jumps out of a block as `if`/`else`:
 /// `br_if L c; rest` becomes `if !c { rest }`, and `if c { a; br L } rest` becomes `if c { a } else { rest }`.
 /// Blood has no labels, so every jump that remains costs a loop, and a flag when it crosses another loop.
-priv fn Lower.structure_jumps(mut w: Lower, mut frame: Frame) {
+fn Lower.structure_jumps(mut w: Lower, mut frame: Frame) {
     let at = w.stmts.len()
     // Height of the statements after `at`.
     let rest = 0u32
@@ -364,9 +364,9 @@ priv fn Lower.leave(mut w: Lower, m: Module, base: u32, types: Span) {
     for ty in types.of(m.values) { w.push_slot(w.stack.len().to_u32(), ty) }
 }
 
-priv fn Lower.end(mut w: Lower, m: Module, dead: bool) {
-    if w.frames[w.frames.len() - 1].kind == .Try && w.end_try(m, dead, .None) { dead = true }
-    if !dead { w.spill_top(w.frames[w.frames.len() - 1].results.len) }
+fn Lower.end(mut w: Lower, m: Module, dead: bool) {
+    let done = w.frames[w.frames.len() - 1].kind == .Try && w.end_try(m, dead, .None)
+    if !dead && !done { w.spill_top(w.frames[w.frames.len() - 1].results.len) }
     let last = w.frames.len() - 1
     let frame = w.frames[last]
     w.frames.truncate(last)
@@ -396,13 +396,13 @@ priv fn Lower.end(mut w: Lower, m: Module, dead: bool) {
 }
 
 /// What was assigned in a block may not have been after it.
-priv fn Lower.forget_assigned(mut w: Lower, from: u64) {
+fn Lower.forget_assigned(mut w: Lower, from: u64) {
     for i in from..w.assigned.len() { w.unassigned[w.assigned[i]] = true }
     w.assigned.truncate(from)
 }
 
 /// Puts the statements from `first` on into a block or a loop.
-priv fn Lower.wrap(mut w: Lower, kind: u32, label: u32, first: u64) {
+fn Lower.wrap(mut w: Lower, kind: u32, label: u32, first: u64) {
     let body = w.take_stmts(first)
     w.stmt(Node { kind, a: label, b: body.list.raw }, body.height + 1)
 }
