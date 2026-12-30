@@ -53,9 +53,9 @@ const DAMAGED: u64 = 4000
 /// How many modules to try at once.
 const SHARE: u64 = 40
 
-/// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last four
+/// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last six
 /// proposals give a meaning to bytes that are wrong in WebAssembly 3.0.
-const FEATURES: str = "all,-stack-switching,-custom-descriptors,-compact-imports,-shared-everything-threads"
+const FEATURES: str = "all,-stack-switching,-custom-descriptors,-compact-imports,-shared-everything-threads,-acquire-release-atomics,-multibyte-array-access"
 
 /// Ways to translate.
 priv fn ways() -> Vec<Vec<str>> {
