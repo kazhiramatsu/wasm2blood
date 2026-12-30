@@ -1,0 +1,28 @@
+name: Measure keeping the run flag in the live count at free
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Compare both cJSON inputs on the same runner
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          git restore --source=HEAD~2 -- runtime/heap.blood
+          ./harness.sh build-arena before
+          ./harness.sh build-arena own
+          git restore --source=HEAD -- runtime/heap.blood
+          ./harness.sh build-arena after
+          ./harness.sh compare-arena
+      - run: ./harness.sh check
