@@ -53,6 +53,8 @@ pub struct Plan {
     restructure: bool
     data: Vec<Piece>
     data_files: Vec<DataFile>
+    /// What the functions for the imports are called.
+    imports: Vec<str>
 }
 
 fn write_header(mut out: std.bytes.Bytes, name: str) {
@@ -141,7 +143,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(asks.clause())
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
-    write_values(mut out, p.module, wasm)
+    write_values(mut out, p.module, wasm, p.imports)
     let most = if extra == 0 { "most" } else { "(if most > ${65535 - pages - extra}i32 { 65535i32 } else { most + ${pages + extra}i32 })" }
     out.push_str(if p.module.host_memory { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
@@ -241,7 +243,7 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
     let reserved = reserved_names(p.name)
-    if has_imports(p, wasm) { for name in import_names(p.module, wasm) { let _ = reserved.insert(hash_of(name)) } }
+    if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
     for export in p.module.exports {
         if initializer is .Some(func) && func == export.func { continue }
@@ -325,13 +327,12 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(" }\n  }\n}\n")
     }
     // Imports are called by index like any other function.
-    let names = import_names(p.module, wasm)
     for i in 0..p.module.imported() {
         if !p.live.funcs[i] { continue }
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
         write_signature(mut out, p.module, "f", .Some(i), "mut m", "", "", t, p.asks.func(i))
-        out.push_str(" ${names[i]}(mut m[0..LEN], mut g")
+        out.push_str(" ${p.imports[i]}(mut m[0..LEN], mut g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
     }
@@ -348,13 +349,12 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
-    let names = import_names(p.module, wasm)
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
-        if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(names[i].clone()) { continue }
+        if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(p.imports[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
-        write_signature(mut out, p.module, names[i], .None, "mut m", "", "", t, Needs {})
+        write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, Needs {})
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -366,7 +366,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         }
         out.push_str("\n}\n")
     }
-    write_host_imports(mut out, p.module, names)
+    write_host_imports(mut out, p.module, p.imports)
 }
 
 /// The host function behind each import: first those of functions, then the others. Imports that differ only in punctuation, or in type, get different names.
@@ -404,11 +404,13 @@ priv fn same_import(m: Module, wasm: [u8], a: u32, b: u32) -> bool {
         let (x, y) = (m.hosts[a - imported], m.hosts[b - imported])
         let (.Global(i), .Global(j)) = (x.item, y.item) else { return false }
         return m.globals[i].ty == m.globals[j].ty && !m.globals[i].mutable && !m.globals[j].mutable
-            && text_of(wasm, x.from) == text_of(wasm, y.from) && text_of(wasm, x.name) == text_of(wasm, y.name)
+            && same_text(wasm, x.from, y.from) && same_text(wasm, x.name, y.name)
     }
     let (x, y) = (m.imports[a], m.imports[b])
-    m.funcs[a] == m.funcs[b] && text_of(wasm, x.from) == text_of(wasm, y.from) && text_of(wasm, x.name) == text_of(wasm, y.name)
+    m.funcs[a] == m.funcs[b] && same_text(wasm, x.from, y.from) && same_text(wasm, x.name, y.name)
 }
+
+priv fn same_text(wasm: [u8], a: Span, b: Span) -> bool { std.slice.eq<u8>(a.of(wasm), b.of(wasm)) }
 
 /// Whether an import only informs the host, so that a function that does nothing is a complete implementation.
 fn is_notice(m: Module, wasm: [u8], import: u32) -> bool {

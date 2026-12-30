@@ -3,7 +3,23 @@ namespace wasm2blood
 // WASI preview 1: the output implements what modules ask for most on top of a service, `Wasi`, that the caller provides.
 
 /// The functions in the runtime, each with its parameters: `i` for `i32` and `I` for `i64`.
-const KNOWN: str = "args_get:ii args_sizes_get:ii clock_res_get:ii clock_time_get:iIi environ_get:ii environ_sizes_get:ii fd_close:i fd_fdstat_get:ii fd_read:iiii fd_seek:iIii fd_write:iiii poll_oneoff:iiii proc_exit:i random_get:ii sched_yield:"
+const KNOWN: [(str, str); 15] = [
+    ("args_get", "ii")
+    ("args_sizes_get", "ii")
+    ("clock_res_get", "ii")
+    ("clock_time_get", "iIi")
+    ("environ_get", "ii")
+    ("environ_sizes_get", "ii")
+    ("fd_close", "i")
+    ("fd_fdstat_get", "ii")
+    ("fd_read", "iiii")
+    ("fd_seek", "iIii")
+    ("fd_write", "iiii")
+    ("poll_oneoff", "iiii")
+    ("proc_exit", "i")
+    ("random_get", "ii")
+    ("sched_yield", "")
+]
 
 /// Those of them that need nothing from the caller.
 const PURE: [str; 4] = ["clock_res_get", "fd_close", "fd_seek", "sched_yield"]
@@ -27,11 +43,8 @@ fn wasi_call(m: Module, wasm: [u8], import: u32) -> Option<WasiCall> {
     let t = m.func_type(import)
     if t.unsupported { return .None }
     let gives_i32 = t.results == 1 && m.values[t.at + t.params] == .I32
-    let name = text_of(wasm, i.name)
-    for known in KNOWN.split(" ") {
-        let end = colon_in(known)
-        if known[..end] != name { continue }
-        let expected = known[end + 1..]
+    for (name, expected) in KNOWN {
+        if !is_text(wasm, i.name, name) { continue }
         if expected.len() != t.params.to_u64() { return .None }
         for p in 0..t.params {
             if m.values[t.at + p] != (if expected.byte(p.to_u64()) == 'i' { Ty.I32 } else { Ty.I64 }) { return .None }
@@ -41,13 +54,12 @@ fn wasi_call(m: Module, wasm: [u8], import: u32) -> Option<WasiCall> {
     }
     if !gives_i32 { return .None }
     // "No such descriptor", which ends the search for open directories, or "not supported".
-    let of_a_file = name.starts_with("fd_") || name.starts_with("path_") || name.starts_with("sock_")
+    let of_a_file = begins(wasm, i.name, "fd_") || begins(wasm, i.name, "path_") || begins(wasm, i.name, "sock_")
     .Some(.Fails { number: if of_a_file { 8 } else { 52 } })
 }
 
-priv fn colon_in(text: str) -> u64 {
-    for i in 0..text.len() { if text.byte(i) == ':' { return i } }
-    text.len()
+priv fn begins(wasm: [u8], name: Span, text: str) -> bool {
+    name.len.to_u64() >= text.len() && is_text(wasm, Span { at: name.at, len: text.len().to_u32() }, text)
 }
 
 /// Whether something in the package is about WASI.
@@ -60,15 +72,14 @@ fn has_wasi(p: Plan, wasm: [u8]) -> bool {
 fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
     out.push_str(WASI)
-    let names = import_names(p.module, wasm)
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
         if !p.live.funcs[i] { continue }
         if wasi_call(p.module, wasm, i) is .Some(call) {
-            if !seen.insert(names[i].clone()) { continue }
+            if !seen.insert(p.imports[i].clone()) { continue }
             let t = p.module.func_type(i)
             out.push_str("\n@inline(always) ")
-            write_signature(mut out, p.module, names[i], .None, "mut m", "", "", t, p.asks.func(i))
+            write_signature(mut out, p.module, p.imports[i], .None, "mut m", "", "", t, p.asks.func(i))
             match call {
                 .Known(name) => {
                     // It counts the bytes that it has given.

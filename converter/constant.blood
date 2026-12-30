@@ -146,9 +146,8 @@ priv fn Module.host_name(m: Module, names: Vec<str>, table: Option<u64>) -> str 
 }
 
 /// The start of `new`: everything that the values in `G` depend on.
-fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8]) {
+fn write_values(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
     if m.hosts.is_empty() { return }
-    let names = import_names(m, wasm)
     if m.host_memory {
         out.push_str("  let (pages, most): (i32, i32) = ${m.host_name(names, .None)}()\n  assert pages >= ${m.pages}i32 && pages <= most && most <= ${m.max_pages ?? 65536}i32\n")
         if m.data_end > m.pages << 16 { out.push_str("  assert pages.to_u32().to_u64() << 16u64 >= ${m.data_end}u64\n") }
