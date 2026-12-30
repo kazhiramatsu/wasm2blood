@@ -756,6 +756,60 @@ test "grouped atomic updates return the old values and check each address" {
     }
 }
 
+test "a worker polling a shared value releases the lock between short runs" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_poll")?
+        let wasm = t.assemble("$dir/signal", r#"(module
+            (memory 1 1 shared)
+            (func (export "poll") (result i32)
+                (loop $again
+                    (i32.atomic.store (i32.const 4) (i32.const 1))
+                    (br_if $again (i32.eqz (i32.atomic.load (i32.const 0)))))
+                (i32.load (i32.const 0)))
+            (func (export "ready") (result i32) (i32.atomic.load (i32.const 4)))
+            (func (export "send") (i32.atomic.store (i32.const 0) (i32.const 42)))
+            (func (export "add") (param $n i32) (result i32)
+                (loop $again
+                    (drop (i32.atomic.rmw.add (i32.const 8) (i32.const 1)))
+                    (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+                (i32.load (i32.const 8))))"#)?
+        let lib = Library { module: "signal", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "while again && left > 0") == 2
+        let body = r#"
+  let memory = signal.shared_memory(1, 1)
+  provide { std.tasks.PoolTasks } {
+    let replies = std.tasks.run_workers(2) { worker =>
+      let i = signal.new_in(memory)
+      let result = 0i32
+      if worker == 0 {
+        result = signal.poll(mut i)
+      } else {
+        let start = std.sync.wait_clock_ns()
+        while signal.ready(mut i) == 0 {
+          assert std.sync.wait_clock_ns() - start < 5000000000u64
+        }
+        signal.send(mut i)
+      }
+      signal.close_instance(move i)
+      result
+    }
+    assert replies[0] == 42 && replies[1] == 0
+  }
+  let i = signal.new_in(memory)
+  memory.release()
+  let total = 0i32
+  for n in [1i32, 2i32, 7i32, 8i32, 11i32, 12i32, 13i32, 64i32, 65i32] {
+    total += n
+    assert signal.add(mut i, n) == total
+  }
+  signal.close_instance(move i)
+"#
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a state releases its lock before returning or continuing in another state" {
     provide { Machine } {
         let t = tools()

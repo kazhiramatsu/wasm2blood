@@ -1407,9 +1407,9 @@ priv fn is_safe_divisor(n: Node) -> bool {
 
 // ---- statements ----
 
-// The group holds the lock for at most 64 straight-line statements. Leave
-// room for Blood to expand with_mutex and access, both in a deeply nested
-// body and in a long function (256 separate blocks exceed its limit).
+// Hold the lock for at most 64 statements. Leave room for Blood to expand
+// with_mutex and access both in deeply nested code and in a long function
+// (256 separate blocks exceed its limit).
 priv const GROUP_LIMIT: u32 = 96
 priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_COST: u32 = 15 * IF_COST
@@ -1434,6 +1434,8 @@ priv fn Emit.limit_groups(mut e: Emit) {
         remaining -= e.groups[size]
         size -= 1
     }
+    // A single access can still share its lock with later loop iterations.
+    e.groups[1] = remaining
 }
 
 /// Only local computations that cannot call a function or need the lock.
@@ -1473,22 +1475,31 @@ priv fn group_access(ir: Arena, v: Node) -> bool {
     true
 }
 
-/// End just past the last access, before any call, branch, wait or
-/// operation on the page count. Lower spills operands of shared accesses.
+@derive(Copy)
+priv enum GroupItem { Access, Local, Stop }
+
+/// Lower spills operands of shared accesses. Allow only accesses and local
+/// assignments that cannot call, wait, branch or change the page count.
+priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
+    let n = ir.get(id)
+    if n.kind == SET_SLOT || n.kind == SET_LOCAL {
+        let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
+        if group_access(ir, ir.get(value)) { return .Access }
+        if local_operand(ir, value) { return .Local }
+    } else if group_access(ir, n) { return .Access }
+    .Stop
+}
+
+/// End just past the last access in a straight run.
 priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
     let (stop, accesses) = (first, 0u32)
     let end = first + std.num.min(ir.count(list) - first, GROUP_LENGTH)
     for i in first..end {
-        let n = ir.get(ir.item(list, i))
-        if n.kind == SET_SLOT || n.kind == SET_LOCAL {
-            let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
-            if !group_access(ir, ir.get(value)) {
-                if first == i || !local_operand(ir, value) { break }
-                continue
-            }
-        } else if !group_access(ir, n) { break }
-        stop = i + 1
-        accesses += 1
+        match group_item(ir, ir.item(list, i)) {
+            .Access => { stop = i + 1; accesses += 1 }
+            .Local => { if first == i { break } }
+            .Stop => break
+        }
     }
     (stop, accesses)
 }
@@ -1514,6 +1525,54 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
         e.put(" }")
     }
     stop
+}
+
+/// A short loop with just one branch, back to its start. Keep the test on
+/// every iteration. Release the lock after at most GROUP_LENGTH statements
+/// even if a worker is polling a value another worker will write.
+priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bool {
+    let count = ir.count(body)
+    if count < 2 || count > GROUP_LENGTH / 2 || e.cost + GROUP_COST + WHILE_COST > MAX_COST { return false }
+    let jump = ir.get(ir.item(body, count - 1))
+    if jump.kind != BR_IF || jump.a != label || !local_operand(ir, node_id(jump.b)) { return false }
+    let accesses = 0u32
+    for i in 0..count - 1 {
+        match group_item(ir, ir.item(body, i)) {
+            .Access => accesses += 1
+            .Local => ()
+            .Stop => return false
+        }
+    }
+    if accesses == 0 || e.groups[accesses] == 0 { return false }
+    e.groups[accesses] -= 1
+    e.line()
+    e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+    e.open(GROUP_COST)
+    e.line()
+    e.put("let left = ")
+    e.number(GROUP_LENGTH / count)
+    e.put("u32")
+    e.line()
+    e.put("let again = true")
+    e.line()
+    e.put("while again && left > 0 {")
+    e.open(WHILE_COST)
+    e.held = true
+    for i in 0..count - 1 { e.stmt(ir, ir.item(body, i)) }
+    e.line()
+    e.put("again = ")
+    e.cond(ir, node_id(jump.b))
+    e.held = false
+    e.line()
+    e.put("left -= 1")
+    e.close(WHILE_COST)
+    e.line()
+    e.put("again")
+    e.close(GROUP_COST)
+    e.put(" }")
+    e.line()
+    e.put("if !more { break }")
+    true
 }
 
 priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = false) {
@@ -1798,11 +1857,13 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
     }
     e.put("while true {")
     e.open(WHILE_COST)
-    e.stmts(ir, body)
-    let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID || last.kind == FAIL)
-    if !leaves {
-        e.line()
-        e.put("break")
+    if !e.shared || !is_loop || !e.shared_loop(ir, label, body) {
+        e.stmts(ir, body)
+        let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID || last.kind == FAIL)
+        if !leaves {
+            e.line()
+            e.put("break")
+        }
     }
     e.close(WHILE_COST)
     if is_loop { e.round += 1 }

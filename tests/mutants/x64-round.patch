@@ -1,6 +1,6 @@
 --- a/runtime/simd_x64.blood
 +++ b/runtime/simd_x64.blood
-@@ -20,7 +20,7 @@
+@@ -32,6 +32,6 @@
  /// Numbers as integers, but at most `high`. Once as much `more` is added, their last bits are what is asked for. None of them is a
  /// NaN: `max` and `min` may return one of those.
  @inline(always) priv fn last_bits(a: simd<f64, 2>, high: f64, more: f64) -> simd<u8, 16> {
@@ -8,4 +8,3 @@
 +  let x: [u32; 4] = std.simd.u32x4.to_array(u32s(of_f64(std.simd.f64x2.min(a, std.simd.f64x2.splat(high)) + std.simd.f64x2.splat(more))))
    of_u32(std.simd.u32x4.from_array([x[0], x[2], 0u32, 0u32]))
  }
- /// The dot product of the low or the high halves, with lanes of 8 bits and sums of two products.
