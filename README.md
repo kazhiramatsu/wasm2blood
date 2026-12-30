@@ -160,7 +160,7 @@ memory.release()
 ```
 
 - `new()` still creates a fresh memory. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
-- Each call to `new_in` installs the active data segments and runs the start function again. This can overwrite bytes another worker has written. For one-time initialization, use passive segments and coordinate the workers.
+- Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
 - Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
 - `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
@@ -402,7 +402,8 @@ The collector has to know which objects the functions still use that wait for a 
 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
-- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. CI checks that the unmodified converter passes, then applies the known mistakes in `tests/mutants/` one at a time. A timeout alone never counts as catching a mistake.
+- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). CI checks that the unmodified converter passes, then applies the known mistakes in `tests/mutants/` one at a time. A selection of official tests and fixed examples from `tests/scripts/` [caught all 110](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52803098632) without relying on random inputs. A timeout or a compiler crash does not count.
+- **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, page growth, message passing and host calls. For random modules with one 32-bit memory and a declared maximum, CI also turns on the shared bit and reruns the same calls on one worker. Each return value and memory hash must still agree with Wasmtime.
 - **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
@@ -429,7 +430,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh blood          # is there a newer release of Blood? --update pins it
 ```
 
-`check`, `spec`, `fuzz`, `modules` and `measure` are heavy; GitHub Actions runs them on every push. For a quick local test, run a few tests by name: `cd harness && ../.tools/bin/blood test -k NAME`.
+Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./harness.sh converter` to build the converter or `./harness.sh spec --mode strict NAME` to check a single script you just wrote.
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
