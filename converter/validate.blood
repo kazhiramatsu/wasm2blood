@@ -124,6 +124,8 @@ pub struct Validator {
     vectors: bool = false
     /// The same for atomic instructions.
     atomics: bool = false
+    /// And for numbers of 128 bits.
+    doubles: bool = false
     /// Whether any has `memory.init`.
     inits: bool = false
     /// For each table whether any instruction so far may change it, and whether any other reads it: all but `call_indirect` through
@@ -771,6 +773,11 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             v.pop(ty)?
             v.pop(m.tables[table].ty)?
             v.pop(ty)?
+        }
+        19 | 20 | 21 | 22 => {
+            v.doubles = true
+            for _ in 0..(if op < 21 { 4u32 } else { 2 }) { v.pop(.I64)? }
+            for _ in 0..2 { v.stack.push(.I64) }
         }
         _ => fail Fault.Opcode
     }

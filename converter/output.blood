@@ -48,6 +48,8 @@ pub struct Plan {
     vectors: bool
     /// It has atomic instructions.
     atomics: bool
+    /// It has some for numbers of 128 bits.
+    doubles: bool
     /// Some function has `memory.init`.
     inits: bool
     /// Something may hold an exception.
@@ -94,6 +96,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
     }
     if p.vectors && p.strict { write_accesses(mut out, STRICT_SIMD, wide) }
+    if p.doubles { out.push_str(DOUBLES) }
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
@@ -603,7 +606,7 @@ priv fn hash_of(name: str) -> u64 {
 /// only get a `_` that it does not need.
 priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
+    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }

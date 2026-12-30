@@ -48,6 +48,7 @@ int main(int argc, char **argv) {
   wasmtime_config_wasm_relaxed_simd_deterministic_set(config, true);
   wasmtime_config_wasm_exceptions_set(config, true);
   wasmtime_config_wasm_memory64_set(config, true);
+  wasmtime_config_wasm_wide_arithmetic_set(config, true);
   wasm_engine_t *engine = wasm_engine_new_with_config(config);
   wasmtime_context_t *context = wasmtime_store_context(wasmtime_store_new(engine, NULL, NULL));
   wasmtime_module_t *module;

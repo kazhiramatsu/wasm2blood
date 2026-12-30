@@ -105,6 +105,8 @@ struct Body {
     wide: u64
     /// Whether it may use atomic instructions.
     atomics: bool
+    /// And numbers of 128 bits.
+    doubles: bool
     /// 0 if there are none, and 2 if there also are variables for them, which the older instructions do not know.
     exceptions: u64
     /// Whether to write the older instructions.
@@ -141,7 +143,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     let wide = if aside.below(3) == 0 { aside.below(1 << memories) } else { 0 }
     let wide_first = wide & 1 != 0
     let other = Random { state: random.state ^ 0x2545f491 }
-    let atomics = other.below(3) == 0
+    let (atomics, doubles) = (other.below(3) == 0, other.below(3) == 0)
     if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
@@ -226,7 +228,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         }
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, doubles, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -403,7 +405,7 @@ priv fn leaves() -> Vec<Vec<u8>> {
 priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [I32], labels: [], witness: 1, result: I32, more: [], blocks: [], first_block: 0
-        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, doubles: false, exceptions: 1, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.out.push(0)
     for n in 0..tags.len() {
@@ -422,7 +424,7 @@ priv fn throws(random: Random, tags: Vec<Vec<u8>>) -> Vec<u8> {
 priv fn what(random: Random, tags: Vec<Vec<u8>>, first_block: u64) -> Vec<u8> {
     let b = Body {
         out: [], random, kinds: [], heirs: [], all: [], types: 5, locals: [EXNREF, I64], labels: [], witness: 1, result: I64, more: [], blocks: [], first_block
-        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
+        budget: 0, branchy: false, tables: 0, memories: 1, wide: 0, atomics: false, doubles: false, exceptions: 2, old: false, tags: tags.clone(), handlers: [], apart: 0
     }
     b.put([1, 1, I64, 0x20, 0, 0xd1, 0x04, 0x40, 0x42, 0, 0x0f, 0x0b])
     let last = tags.len() - 1
@@ -1576,6 +1578,13 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
 }
 
 priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {
+    if b.doubles && ty == I64 && b.below(3) == 0 {
+        // Both halves count, or only the lower one.
+        let which = b.below(4)
+        for _ in 0..(if which < 2 { 4u64 } else { 2 }) { b.value(I64, depth) }
+        b.put([0xfc, 19 + which.to_u8(), [0x1au8, 0x7c, 0x7d, 0x85][b.below(4)]])
+        return
+    }
     if ty == V128 {
         if b.below(12) == 0 {
             b.relaxed(depth)

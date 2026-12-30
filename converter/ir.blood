@@ -89,6 +89,8 @@ const CALL: u32 = 0x10
 const CALL_INDIRECT: u32 = 0x11
 /// `a`: offset, `b`: list of the operands, of which the first is the address, `c`: number of the instruction.
 const ATOMIC: u32 = 0xff
+/// `a`: number of the instruction, `b`: list of the operands. Has two results.
+const DOUBLE: u32 = 0xd8
 /// `a`: condition, `b` and `c`: values.
 const SELECT: u32 = 0x1b
 /// `a`: number.

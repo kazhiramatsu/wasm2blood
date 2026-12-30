@@ -288,7 +288,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
 | Typed function references | Wasm 3.0 | later | |
 | Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
-| Wide arithmetic | own proposal | later | products of 64-bit numbers with 128 bits |
+| Wide arithmetic | own proposal | ✅ works | sums, differences and products with 128 bits, in one or two instructions of the processor for each half |
 
 A test compares this table with what the converter does. WASI is not an extension; [this](#wasi) is what works of it.
 
@@ -296,7 +296,7 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast), contain 61,769 assertions. With `--strict`, wasm2blood runs 60,207 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories and 64-bit memory from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 61,876 assertions. With `--strict`, wasm2blood runs 60,314 of them and passes them all. The others are out of scope because they
 
 - test the text format, while wasm2blood only reads binaries (1,167),
 - link several modules together that share a memory, a table or variables (354, see below), or import the same memory twice (6),

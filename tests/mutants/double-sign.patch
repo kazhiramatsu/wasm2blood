@@ -1,0 +1,9 @@
+--- a/runtime/doubles.blood
++++ b/runtime/doubles.blood
+@@ -17,5 +17,5 @@ priv fn mul_wide_u(a: i64, b: i64) -> (i64, i64) { (a * b, std.u64.mul_hi(a.to_u
+ @inline(always) @overflow(wrap)
+ priv fn mul_wide_s(a: i64, b: i64) -> (i64, i64) {
+   let (low, high): (i64, i64) = mul_wide_u(a, b)
+-  (low, high - (a >> 63i64 & b) - (b >> 63i64 & a))
++  (low, high - (a >> 63i64 & b) - (b >> 63i64 & b))
+ }

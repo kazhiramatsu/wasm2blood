@@ -387,6 +387,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan(ir, node_id(n.b))
         }
         TUPLE => e.scan_list(ir, list_id(n.a))
+        DOUBLE => e.scan_list(ir, list_id(n.b))
         THROW => e.scan_list(ir, list_id(n.b))
         TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
@@ -765,6 +766,15 @@ fn Emit.constant_vector(mut e: Emit, b: Bits) {
     e.put("u64)")
 }
 
+const DOUBLES_OF: [str; 4] = ["add128(", "sub128(", "mul_wide_s(", "mul_wide_u("]
+
+priv fn Emit.list(mut e: Emit, ir: Arena, values: ListId) {
+    for i in 0..ir.count(values) {
+        if i > 0 { e.put(", ") }
+        e.value(ir, ir.item(values, i))
+    }
+}
+
 priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
         I64 => e.long(bits_of(n))
@@ -779,6 +789,11 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
         ATOMIC => e.atomic(ir, n)
+        DOUBLE => {
+            e.put(DOUBLES_OF[n.a - 19])
+            e.list(ir, list_id(n.b))
+            e.put(")")
+        }
         FAR => {
             e.put("far(")
             e.value(ir, node_id(n.a))
@@ -792,12 +807,8 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(".to_u64(), 4294967295u64).to_u32().to_i32()")
         }
         TUPLE => {
-            let values = list_id(n.a)
             e.put("(")
-            for i in 0..ir.count(values) {
-                if i > 0 { e.put(", ") }
-                e.value(ir, ir.item(values, i))
-            }
+            e.list(ir, list_id(n.a))
             e.put(")")
         }
         MEM_GROW => {

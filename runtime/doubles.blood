@@ -1,0 +1,21 @@
+// Numbers of 128 bits, as a lower and an upper half: the sum and difference of two, and the product of two with 64 bits. LLVM makes
+// one or two instructions of each half.
+
+@inline(always)
+priv fn add128(a: i64, a_high: i64, b: i64, b_high: i64) -> (i64, i64) {
+  let (low, carry): (u64, bool) = std.u64.carrying_add(a.to_u64(), b.to_u64(), false)
+  let (high, _): (u64, bool) = std.u64.carrying_add(a_high.to_u64(), b_high.to_u64(), carry)
+  (low.to_i64(), high.to_i64())
+}
+@inline(always) @overflow(wrap)
+priv fn sub128(a: i64, a_high: i64, b: i64, b_high: i64) -> (i64, i64) {
+  (a - b, a_high - b_high - (if a.to_u64() < b.to_u64() { 1i64 } else { 0i64 }))
+}
+@inline(always) @overflow(wrap)
+priv fn mul_wide_u(a: i64, b: i64) -> (i64, i64) { (a * b, std.u64.mul_hi(a.to_u64(), b.to_u64()).to_i64()) }
+/// Read as if it had no sign, a negative number is larger by 2^64.
+@inline(always) @overflow(wrap)
+priv fn mul_wide_s(a: i64, b: i64) -> (i64, i64) {
+  let (low, high): (i64, i64) = mul_wide_u(a, b)
+  (low, high - (a >> 63i64 & b) - (b >> 63i64 & a))
+}
