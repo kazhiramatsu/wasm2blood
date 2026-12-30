@@ -33,9 +33,9 @@ jobs:
             n=$((n + 1))
             if [ $((n % 4)) != ${{ matrix.part }} ]; then continue; fi
             name=$(basename "$patch" .patch)
-            case $name in structure-*) mode=restructured ;; *) mode=normal ;; esac
+            case $name in structure-*) mode=restructured ;; x64-*) mode=x64 ;; *) mode=normal ;; esac
             git apply "$patch"
-            ./harness.sh spec combined extremes single zeros loops constants relaxed tails memories wide exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions > mutant.log 2>&1 || true
+            ./harness.sh spec combined extremes single zeros loops constants relaxed tails memories wide taken rounding exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions simd_i16x8_q15mulr_sat_s simd_i32x4_trunc_sat_f64x2 > mutant.log 2>&1 || true
             ./harness.sh fuzz --again --mode "$mode" >> mutant.log 2>&1 || true
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.

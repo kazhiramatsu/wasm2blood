@@ -17,6 +17,8 @@ pub struct Options {
     family: Option<Family>
     allow_unsupported: bool
     strict: bool
+    /// Write SIMD for x64 rather than ARM.
+    x64: bool
     state_machines: bool
     restructure: bool
     threads: u64
@@ -176,7 +178,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data_files = split_data(m, wasm, mut data)
     let imports = import_names(m, wasm)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, x64: options.x64
         vectors: g.vectors || has_vector(m), inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
         state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports, groups
     }
