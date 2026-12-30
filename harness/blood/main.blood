@@ -87,6 +87,63 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "save-baseline" => {
+            t.build_converter()?
+            let dir = t.scratch("dots_original")?
+            run(program(t.converter(), [t.module("relaxed_ops"), "-o", "$dir/relaxed_ops"]))?
+        }
+        "try-loop" => {
+            t.build_converter()?
+            t.build_usage()?
+            let root = t.fetched("wasmtime")?
+            let engine = t.programs("wasmtime-bench")
+            make_dir(t.programs("wasmtime"))?
+            run(program("clang++", [
+                "-std=c++17", "-O2", "-I", "$root/include", t.at("harness/programs/wasmtime.cpp"), "-L", "$root/lib", "-lwasmtime"
+                "-Wl,-rpath,$root/lib", "-o", engine.clone()
+            ]))?
+            let wasm = t.module("relaxed_ops")
+            run(program(engine, ["compile", wasm.clone(), t.programs("wasmtime/relaxed_ops.bin")]))?
+            let body = r#"
+  let i = relaxed_ops.new()
+  let p = relaxed_ops.output(mut i)
+  relaxed_ops.relaxed_dot(mut i, 0i32)
+  let best = 99999999999u64
+  let size = std.sys.Env.arg(0u64).unwrap_or("")
+  let count = if size == "block" { 1000i32 } else { 2000i32 }
+  for _r in 0u64..16u64 {
+    let start = std.perf.now_ns()
+    relaxed_ops.relaxed_dot(mut i, count)
+    let elapsed = std.perf.now_ns() - start
+    if elapsed < best { best = elapsed }
+  }
+  std.sys.Stdio.write_out("relaxed_dot ${best} ${fnv(relaxed_ops.bytes(i, p, 8192i32))}\n")?
+"#
+            let variants: Vec<str> = ["before", "after", "wasmtime"]
+            for version in variants {
+                if version == "wasmtime" { continue }
+                let dir = t.scratch("dots_$version")?
+                run(program(t.converter(), [wasm.clone(), "-o", "$dir/relaxed_ops"]))?
+                let path = "$dir/relaxed_ops/code_0.blood"
+                let code = read_text(path)?
+                let original = read_text(t.programs("tests/dots_original/relaxed_ops/code_0.blood"))?
+                if version == "before" { write_text(path, original)? } else { say("changed: ${code != original}") }
+                let main = "namespace app\n$HELPERS\npub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {\n$body}\n"
+                let _ = t.build_workspace(dir, ["relaxed_ops"], main)?
+            }
+            let expected = ""
+            for round in 0u64..13u64 {
+                for i in 0..variants.len() {
+                    let name = variants[(round+i)%variants.len()].clone()
+                    let bench = if name == "wasmtime" { t.bench("wasmtime-bench").with(["loops", "relaxed_ops", "16", "relaxed_dot"]) } else { t.bench("tests/dots_$name/app/app").with(["block"]) }
+                    let u = t.measure(bench)?
+                    let fields = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = fields[2].clone() }
+                    say("dot $name $round: ${fields[1]} ns ${if u.minstr is .Some(v) { fixed(v,3) } else { "unknown" }} million instructions, hash ${fields[2]}")
+                    assert expected == fields[2]
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
