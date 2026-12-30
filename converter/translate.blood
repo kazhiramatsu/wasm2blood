@@ -148,7 +148,8 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
     if options.allocator == .Original { return Choice { allocator: .Original, family: Family {}, note: "requested" } }
     if m.heap {
         // Their memories are not where the arena would be.
-        if options.allocator == .Fast || options.family is .Some(_) { fail Error { message: "malloc cannot be replaced in a module with garbage collection" } }
+        if options.allocator == .Fast { fail Error { message: "--fast needs to replace malloc, which a module with garbage collection keeps" } }
+        if options.family is .Some(_) { fail Error { message: "a module with garbage collection keeps its malloc" } }
         return Choice { allocator: .Original, family: Family {}, note: "the module has garbage collection" }
     }
     try {
