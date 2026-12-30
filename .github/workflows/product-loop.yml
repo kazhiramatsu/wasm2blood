@@ -1,0 +1,31 @@
+name: Check addressing and induction of paired byte products on ARM
+on: [push]
+permissions:
+  contents: read
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [1, 2, 3]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          ./harness.sh try-loop
+      - name: Compare the generated loops with the runtime
+        if: ${{ !cancelled() }}
+        run: |
+          cd target/harness
+          for p in tests/dots_*; do
+            echo "$p"
+            grep -B 2 -A 5 'i16x8_relaxed_dot(' "$p/relaxed_ops/code_0.blood" | cut -c1-145 | head -10 || :
+            objdump -d "$p/app/app" | grep -B 5 -A 15 -E '\b(smull2?)\s+v[0-9]+\.8h,' | head -30 || :
+          done
+          echo 'wasmtime'
+          objdump -D -b binary -m aarch64 wasmtime/relaxed_ops.bin | grep -B 8 -A 14 -E '\b(smull2?|sdot|addp)\s+v[0-9]+\.(8h|4s),' | tail -64 || :
+
