@@ -280,7 +280,11 @@ test "WASI input releases the lock and keeps the addresses checked before the ho
 "#)
         let _ = t.assemble("$dir/streams", wat)?
         let source = r#"
-layer Source(memory: streams.SharedMemory): streams.Wasi needs { std.tasks.Tasks } {
+priv fn close_streams(move owner: std.sync.Shared<std.sync.Mutex<streams.SharedMemory>>) {
+  std.sync.Shared.release_mutex_with(move owner) { move m => m.release() }
+}
+layer Source(move memory: std.sync.Shared<std.sync.Mutex<streams.SharedMemory>>): streams.Wasi needs { std.tasks.Tasks } {
+  defer close_streams(move memory)
   fn arguments() -> Vec<std.bytes.Bytes> { [] }
   fn environment() -> Vec<std.bytes.Bytes> { [] }
   fn now(steady: bool) -> u64 { 23u64 }
@@ -291,7 +295,7 @@ layer Source(memory: streams.SharedMemory): streams.Wasi needs { std.tasks.Tasks
   fn input(mut into: std.bytes.Bytes, most: u64) {
     assert most == 6
     let _ = std.tasks.run_workers(2) { worker =>
-      let other = streams.new_in(memory)
+      let other = memory.with_mutex { mut ram => streams.new_in(ram) }
       if worker == 0 {
         streams.write_bytes(mut other, 0, [255u8, 255u8, 255u8, 255u8])
       } else {
@@ -309,8 +313,9 @@ layer Source(memory: streams.SharedMemory): streams.Wasi needs { std.tasks.Tasks
         let body = r#"
   let memory = streams.shared_memory(1, 3)
   let i = streams.new_in(memory)
+  let hosted = std.sync.Shared.new_mutex(move memory)
   provide { std.tasks.PoolTasks } {
-    provide { Source(memory) } {
+    provide { Source(move hosted) } {
       assert streams.hello(mut i) == 12 && streams.bad(mut i) == 21 && streams.bad_out(mut i) == 21
       assert streams.status(mut i) == 8 && streams.directories(mut i) == 8
       assert streams.args(mut i) == 0 && streams.env(mut i) == 0
@@ -324,7 +329,6 @@ layer Source(memory: streams.SharedMemory): streams.Wasi needs { std.tasks.Tasks
     }
   }
   streams.close_instance(move i)
-  memory.release()
 "#
         let lib = Library { module: "streams", options: ["--shared"] }
         run(program(t.build_app(dir, lib, source, body, "")?, []))?
