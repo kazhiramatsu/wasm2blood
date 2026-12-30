@@ -426,7 +426,8 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 let number = place.replace("w", "")
                 let which = if number == "0" { "" } else { "_$number" }
                 let (zero, size) = if wide { ("0i64", ".to_i64() << 16i64") } else { ("0i32", " << 16i32") }
-                hash = "fnv($hash, PACKAGE.bytes$which(i, $zero, PACKAGE.memory_pages$which(i)$size))"
+                let bytes = if s.shared { "read_bytes" } else { "bytes$which" }
+                hash = "fnv($hash, PACKAGE.$bytes(i, $zero, PACKAGE.memory_pages$which(i)$size))"
             }
             if wanted([I64], step.expected) is .Some(expect) {
                 s.units[unit].calls.push(Call { line: step.line, code: "$hash.to_i64()", results: [I64], expect })
@@ -881,10 +882,14 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
 /// Runs test files in every mode, or in one, and keeps the numbers for `measure`. True if nothing failed.
 fn Tools.test_all(t: Tools, group: str, all: Vec<Test>, only: str) -> bool needs { Machine } fails { Failure } {
     let (r, good) = (Results.new(), true)
-    for mode in modes() {
+    for mode in modes(group) {
         if !only.is_empty() && mode.name != only { continue }
         let tests: Vec<Test> = []
-        for one in all { if mode.name != X64 || one.vectors || group == "fuzz" { tests.push(one.clone()) } }
+        if mode.name == "shared" {
+            tests = t.shared_cases(all)?
+        } else {
+            for one in all { if mode.name != X64 || one.vectors || group == "fuzz" { tests.push(one.clone()) } }
+        }
         // Restructuring adds an explicit return and can hide missing roots at the end of a function.
         // Stress both paths in random modules. Keep the default collection schedule in normal mode.
         let run = mode.clone()
