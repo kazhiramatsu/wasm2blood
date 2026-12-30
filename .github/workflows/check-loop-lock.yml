@@ -1,0 +1,25 @@
+name: Verify short shared loops and signed byte products with all known mistakes applicable
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check all workers, memory operations and patch contexts
+        run: ./harness.sh check
+      - name: Compare single and paired byte dot products
+        if: ${{ !cancelled() }}
+        run: ./harness.sh spec combined loops simd_i32x4_extmul_i16x8 simd_i16x8_extmul_i8x16
+      - name: Compare generated code and memory against Wasmtime
+        if: ${{ !cancelled() }}
+        run: |
+          ./harness.sh fuzz --seed 102 --mode x64
+          ./harness.sh fuzz --again --mode shared
