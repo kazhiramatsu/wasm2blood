@@ -8,7 +8,7 @@ const KNOWN: str = "args_get:ii args_sizes_get:ii clock_res_get:ii clock_time_ge
 /// Those of them that need nothing from the caller.
 const PURE: [str; 4] = ["clock_res_get", "fd_close", "fd_seek", "sched_yield"]
 
-priv fn is_pure(name: str) -> bool {
+fn is_pure(name: str) -> bool {
     for pure in PURE { if pure == name { return true } }
     false
 }
@@ -48,23 +48,6 @@ fn wasi_call(m: Module, wasm: [u8], import: u32) -> Option<WasiCall> {
 priv fn colon_in(text: str) -> u64 {
     for i in 0..text.len() { if text.byte(i) == ':' { return i } }
     text.len()
-}
-
-/// Which functions, and which types of indirect calls, need the service, as something that they call does. Both lists are
-/// empty if none does.
-pub struct Asks { found: Reached }
-
-fn Asks.func(a: Asks, func: u32) -> bool { func < a.found.funcs.len() && a.found.funcs[func] }
-
-fn Asks.ty(a: Asks, canonical: u32) -> bool { canonical < a.found.types.len() && a.found.types[canonical] }
-
-/// The calls of the functions in `cut` do not count.
-fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
-    let imports: Vec<u32> = []
-    for i in 0..m.imported() {
-        if live[i] && wasi_call(m, wasm, i) is .Some(.Known(name)) && !is_pure(name) { imports.push(i) }
-    }
-    Asks { found: leading_to(g, m, live, cut, move imports) }
 }
 
 /// Whether something in the package is about WASI.

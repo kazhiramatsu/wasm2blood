@@ -34,7 +34,7 @@ pub struct Plan {
     outlined: Vec<bool>
     /// The same for dispatchers, by canonical type; see [[break_table_circles]]. Empty if there are none.
     outlined_tables: Vec<bool>
-    /// Functions that need the service for WASI.
+    /// The services that functions need.
     asks: Asks
     strict: bool
     state_machines: bool
@@ -106,7 +106,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     let initializer = initializer_of(p.module, wasm)
     out.push_str("/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance")
-    if p.module.start is .Some(func) && p.asks.func(func) || initializer is .Some(func) && p.asks.func(func) { out.push_str(" needs { Wasi }") }
+    let asks = Needs {}
+    if p.module.start is .Some(func) { asks = asks.and(p.asks.func(func)) }
+    if initializer is .Some(func) { asks = asks.and(p.asks.func(func)) }
+    out.push_str(asks.clause())
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
     out.push_str("  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32")
@@ -190,7 +193,7 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         for i in 0..t.params { out.push_str(", p$i: ${p.module.values[t.at + i].name()}") }
         out.push_str(")")
         if p.module.result(t) is .Some(ty) { out.push_str(" -> ${ty.name()}") }
-        if p.asks.func(export.func) { out.push_str(" needs { Wasi }") }
+        out.push_str(p.asks.func(export.func).clause())
         out.push_str(" { f${export.func}(mut i.mem, mut i.g")
         write_arguments(mut out, t)
         out.push_str(") }\n")
@@ -242,7 +245,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
 /// Imports in use that are left to the host, which decide whether there is an `imports.blood`.
 fn has_imports(p: Plan, wasm: [u8]) -> bool {
-    for i in 0..p.module.imported() { if p.live.funcs[i] && wasi_call(p.module, wasm, i) is .None { return true } }
+    for i in 0..p.module.imported() { if p.live.funcs[i] && !is_provided(p.module, wasm, i) { return true } }
     false
 }
 
@@ -251,10 +254,10 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let names = import_names(p.module, wasm)
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
-        if !p.live.funcs[i] || wasi_call(p.module, wasm, i) is .Some(_) || !seen.insert(names[i].clone()) { continue }
+        if !p.live.funcs[i] || is_provided(p.module, wasm, i) || !seen.insert(names[i].clone()) { continue }
         let t = p.module.func_type(i)
         out.push_str("\n")
-        write_signature(mut out, p.module, names[i], .None, "m", "", t, false)
+        write_signature(mut out, p.module, names[i], .None, "m", "", t, Needs {})
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -353,10 +356,14 @@ priv fn reserved_names(package: str) -> Set<str> {
             first = false
         }
     }
-    for part in WASI.split_views("fn ") {
-        if part.starts_with("wasi_") && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
+    for text in [WASI, CALLBACKS] {
+        let first = true
+        for part in text.split_views("priv fn ") {
+            if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }
+            first = false
+        }
     }
-    for name in ["Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(name.clone()) }
+    for name in ["Callbacks", "Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(name.clone()) }
     let _ = names.insert(package.clone())
     names
 }
