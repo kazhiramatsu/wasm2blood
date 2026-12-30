@@ -18,10 +18,10 @@ const ARITHMETIC_TESTS: str = "93d0a5a7f5a2e09671fd1a6f1320d6af97a10b0a"
 const ARITHMETIC: str = "test/core/wide-arithmetic.wast"
 /// The official tests for WASI, on their branch prod/testsuite-base.
 const WASI_TESTS: str = "de056c60895ff589996da758c91200cda41feebe"
-const RECENT: [str; 17] = [
+const RECENT: [str; 18] = [
     "relaxed-simd", "exceptions", "multi-memory", "memory64", "return_call.wast", "return_call_indirect.wast", "br_on_null.wast"
     "br_on_non_null.wast", "call_ref.wast", "return_call_ref.wast", "local_init.wast", "ref.wast", "ref_as_non_null.wast", "type-canon.wast"
-    "type-equivalence.wast", "type-rec.wast", "unreached-valid.wast"
+    "type-equivalence.wast", "type-rec.wast", "unreached-valid.wast", "gc"
 ]
 
 /// The runtimes that have a program of their own in `programs/`, next to WAVM.

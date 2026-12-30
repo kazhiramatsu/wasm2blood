@@ -58,6 +58,8 @@ pub struct Plan {
     exceptions: bool
     /// The lanes of its shuffles.
     shuffles: Vec<Bits>
+    /// Types of functions that references are compared with.
+    tests: Vec<u32>
     state_machines: bool
     restructure: bool
     data: Vec<Piece>
@@ -102,6 +104,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str(REFERENCES)
         if p.exceptions { out.push_str("@inline(always) priv fn some_exception(x: Exception) -> Exception {\n  if x.tag == 0i32 { assert false }\n  x\n}\n") }
     }
+    if p.module.heap { write_objects(mut out, p) }
     if p.doubles { out.push_str(DOUBLES) }
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
@@ -195,6 +198,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.tables.len() { if p.module.kept[i] && p.module.tables[i].host { out.push_str(", priv most$i: i32") } }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
     for i in 1..p.module.memories.len() { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
+    if p.module.heap {
+        out.push_str(", priv m0: Vec<u8>, priv open: Vec<i32>, priv held: Vec<i32>")
+        for (name, _) in HEAP_FIELDS { out.push_str(", priv $name: i32") }
+        for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", priv l$i: Vec<${p.module.elements[i].ty.name()}>") } }
+    }
     if p.exceptions { out.push_str(", priv thrown: Exception") }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
@@ -209,6 +217,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
     write_values(mut out, p.module, wasm, p.imports)
+    let made: u32 = 0
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
@@ -219,7 +228,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.tables.len() {
         let table = p.module.tables[i]
         if !p.module.kept[i] { continue }
-        let first = match table.init { .Known(bits) => literal(table.ty, bits), .Code(code) => p.module.code_text(wasm, code), .Import => "" }
+        let first = match table.init { .Known(bits) => literal(table.ty, bits), .Code(code) => if p.module.heap { table.ty.zero() } else { p.module.code_text(wasm, code, mut out, mut made) }, .Import => "" }
         out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), $first)" } else { ", t$i: std.Vec.filled(${table.size}u64, $first)" })
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
@@ -231,56 +240,87 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for i in 0..p.module.globals.len() {
         out.push_str(", g$i: ")
-        out.push_str(p.module.global_text(i.to_u32()))
+        out.push_str(p.module.first_text(i.to_u32()))
+    }
+    if p.module.heap {
+        out.push_str(", m0: std.Vec.zeroed_u8(LEN), open: [], held: []")
+        for (name, value) in HEAP_FIELDS { out.push_str(", $name: ${value}i32") }
+        for i in 0..p.module.elements.len() { if p.module.elements[i].computed && p.module.is_kept(i) { out.push_str(", l$i: []") } }
     }
     out.push_str(" }\n")
+    if p.module.heap { write_first_objects(mut out, p.module, wasm, mut made) }
+    write_lists(mut out, p.module, wasm, mut made)
     for i in 0..p.module.data.len() {
         let d = p.module.data[i]
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
             let size = if of.host { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             let narrow = if of.wide { "" } else { ".to_u32()" }
-            out.push_str("  let b$i: u64 = ${p.module.code_text(wasm, code)}$narrow.to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
+            let place = p.module.code_text(wasm, code, mut out, mut made)
+            out.push_str("  let b$i: u64 = $place$narrow.to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
         }
     }
     for i in 0..p.data_files.len() {
         out.push_str("  data_$i(mut ")
         match p.data_files[i].into {
-            .Memory(memory) => out.push_str("${memory_name(memory)})\n")
+            .Memory(memory) => out.push_str("${p.module.memory_name(memory)})\n")
             .Passive => out.push_str("g.passive)\n")
-            .Segment(s) => out.push_str("${memory_name(p.module.data[s].memory)}[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
+            .Segment(s) => out.push_str("${p.module.memory_name(p.module.data[s].memory)}[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
         }
     }
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
         if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
-        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide) } else { "${s.at.to_i32()}i32" }
-        out.push_str("  table_init(mut g.t${s.table}, ITEMS_$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
+        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out, mut made) } else { "${s.at.to_i32()}i32" }
+        out.push_str("  table_init(mut g.t${s.table}, ${if s.computed { "l" } else { "ITEMS_" }}$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
     for first in [p.module.start, initializer] {
-        if first is .Some(func) { out.push_str(if p.asks.func(func).throws { "  f$func(mut mem, mut g) catch { _ => { assert false } }\n" } else { "  f$func(mut mem, mut g)\n" }) }
+        if first is .Some(func) { out.push_str("  f$func(mut mem, mut g${p.asks.func(func).stack()})${if p.asks.func(func).throws { " catch { _ => { assert false } }" } else { "" }}\n") }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
     for i in 1..p.module.memories.len() { write_accessors(mut out, i, p.module.memories[i].wide) }
-    write_copies(mut out, ACCESSORS, p.module.first_memory().wide, ["at", "len"])
+    if p.module.heap { out.push_str(HOLDERS) }
+    write_copies(mut out, if p.module.heap { ACCESSORS.replace("i.mem", "i.g.m0") } else { ACCESSORS.clone() }, p.module.first_memory().wide, ["at", "len"])
     write_exports(mut out, p, wasm, initializer)
     out.push_str("\n")
     write_dispatchers(mut out, p, wasm)
-    if p.module.keeps { write_items(mut out, p.module) }
+    if p.module.keeps || p.module.takes_items { write_items(mut out, p.module) }
+    if p.module.heap { write_object_types(mut out, p) }
 }
 
 /// What `new` calls a memory.
-priv fn memory_name(memory: u32) -> str { if memory == 0 { "mem" } else { "g.m$memory" } }
+priv fn Module.memory_name(m: Module, memory: u32) -> str { if memory == 0 && !m.heap { "mem" } else { "g.m$memory" } }
+
+/// The lists of the element segments that depend on something. Those that nothing copies from later are gone after `new`.
+priv fn write_lists(mut out: std.bytes.Bytes, m: Module, wasm: [u8], mut made: u32) {
+    let next = 0u64
+    for i in 0..m.elements.len() {
+        let s = m.elements[i]
+        if !s.computed { continue }
+        while m.later[next].item < s.items.at { next += 1 }
+        if s.mode == .Declared || s.mode == .Active && !m.kept[s.table] || s.mode == .Passive && !m.is_kept(i) { continue }
+        let list = if s.mode == .Active { "l$i" } else { "g.l$i" }
+        if s.mode == .Active { out.push_str("  let l$i: Vec<${s.ty.name()}> = []\n") }
+        for item in s.items.at..s.items.end().to_u32() {
+            let text = literal(s.ty, Bits { low: m.items[item].to_u64() })
+            if next < m.later.len() && m.later[next].item == item {
+                text = m.code_text(wasm, m.later[next].code, mut out, mut made)
+                next += 1
+            }
+            out.push_str("  $list.push($text)\n")
+        }
+    }
+}
 
 /// Whether instructions may still copy from an element segment at the start.
-priv fn Module.is_kept(m: Module, segment: u64) -> bool { m.keeps && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
+fn Module.is_kept(m: Module, segment: u64) -> bool { (m.keeps || m.takes_items) && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
 
 /// The element segments that something is copied from.
 priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
     for i in 0..m.elements.len() {
         let s = m.elements[i]
-        if s.items.len == 0 || s.mode == .Declared || s.mode == .Active && !m.kept[s.table] { continue }
+        if s.items.len == 0 || s.computed || s.mode == .Declared || s.mode == .Active && !m.kept[s.table] || s.mode == .Passive && !m.is_kept(i) { continue }
         out.push_str("const ITEMS_$i: [${s.ty.name()}; ${s.items.len}] = [")
         for n in 0..s.items.len {
             if n > 0 { out.push_str(if n % 32 == 0 { ",\n  " } else { ", " }) }
@@ -333,7 +373,7 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 }
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
-    let reserved = reserved_names(p.name, p.module.wide)
+    let reserved = reserved_names(p.name, p.module.wide, p.module.heap)
     for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
     if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
@@ -365,6 +405,7 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         let asks = p.asks.func(export.func)
         out.push_str(asks.clause())
         out.push_str(if asks.throws { " fails { Exception } { f${export.func}(mut i.mem, mut i.g" } else { " { f${export.func}(mut i.mem, mut i.g" })
+        out.push_str(asks.stack())
         write_arguments(mut out, t)
         out.push_str(if asks.throws { ") catch { _ => fail i.g.thrown } }\n" } else { ") }\n" })
     }
@@ -411,7 +452,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         write_signature(mut out, p.module, if way & 1 == 0 { "ci" } else { "cr" }, .Some(way >> 1), "mut m", ", index: i32", "", t, asks)
         out.push_str(if way & 1 == 0 { " xci" } else { " xcr" })
         out.push_u64((way >> 1).to_u64())
-        out.push_str("(move m, mut g")
+        out.push_str(if asks.collects { "(move m, mut g, sp" } else { "(move m, mut g" })
         write_arguments(mut out, t)
         out.push_str(if asks.throws { ", index)? }\n" } else { ", index) }\n" })
         if way < p.outlined_tables.len() && p.outlined_tables[way] { out.push_str("@inline(never) ") }
@@ -424,6 +465,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             out.push_str(if e.func < p.module.imported() { "i32 => f" } else { "i32 => x" })
             out.push_u64(e.func.to_u64())
             out.push_str(if e.func < p.module.imported() { "(mut w, mut g" } else { "(move w, mut g" })
+            if p.asks.func(e.func).collects { out.push_str(", sp") }
             write_arguments(mut out, t)
             out.push_str(if p.asks.func(e.func).throws { ")?\n" } else { ")\n" })
         }
@@ -440,8 +482,15 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
         write_signature(mut out, p.module, "f", .Some(i), "mut m", "", "", t, p.asks.func(i))
-        out.push_str(" ${p.imports[i]}(mut m[0..LEN], mut g")
+        // The host works with a memory of the module, not with its objects.
+        out.push_str(if p.module.heap { "\n  let mem: Vec<u8> = std.mem.take(mut g.m0)\n  let r = " } else { " " })
+        if p.module.heap && p.asks.func(i).throws { out.push_str("try ") }
+        out.push_str("${p.imports[i]}(mut ${if p.module.heap { "mem" } else { "m" }}[0..LEN], mut g")
         write_arguments(mut out, t)
+        if p.module.heap {
+            out.push_str(")\n  g.m0 = move mem\n  ${if p.asks.func(i).throws { "r?" } else { "r" }}\n}\n")
+            continue
+        }
         out.push_str(if p.asks.func(i).throws { ")? }\n" } else { ") }\n" })
     }
 }
@@ -594,11 +643,11 @@ fn write_shuffle_name(mut out: std.bytes.Bytes, lanes: Bits) {
     for i in 0u64..16u64 { out.push_byte(BASE32.byte(lanes.lane(i))) }
 }
 
-/// `f12`, `x12`, `ci3`, `xci3`, `cr3`, `xcr3` and `data_0` are the names of generated functions, `ITEMS_0` is one of a constant, and
+/// `f12`, `x12`, `ci3`, `xci3`, `cr3`, `xcr3`, `is3`, `held_0` and `data_0` are the names of generated functions, `ITEMS_0` is one of a constant, and
 /// the names of shuffles have a part of 16 letters.
 priv fn is_generated_name(ident: str) -> bool {
     if ident.starts_with("shuffle_") && ident.len() == 24 { return true }
-    let prefix: u64 = if ident.starts_with("ITEMS_") { 6 } else if ident.starts_with("data_") { 5 } else if ident.starts_with("xci") || ident.starts_with("xcr") { 3 } else if ident.starts_with("ci") || ident.starts_with("cr") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
+    let prefix: u64 = if ident.starts_with("ITEMS_") { 6 } else if ident.starts_with("data_") || ident.starts_with("held_") { 5 } else if ident.starts_with("xci") || ident.starts_with("xcr") { 3 } else if ident.starts_with("ci") || ident.starts_with("cr") || ident.starts_with("is") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
     if ident.len() == prefix { return false }
     for i in prefix..ident.len() { if !is_digit(ident.byte(i)) { return false } }
     true
@@ -612,7 +661,7 @@ priv fn hash_of(name: str) -> u64 {
 
 /// Hashes of the names that exports must not take: the public API and every runtime function. Another name with the same hash would
 /// only get a `_` that it does not need.
-priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
+priv fn reserved_names(package: str, wide: bool, objects: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
     for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, REFERENCES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
@@ -630,6 +679,18 @@ priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
     if wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }
+    if objects {
+        for text in [OBJECTS, OBJECTS_SIMD, HOLDERS] {
+            for start in ["fn ", "const ", "struct "] {
+                let first = true
+                for part in text.split_views(start.clone()) {
+                    if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }
+                    first = false
+                }
+            }
+        }
+        for name in ["reach_globals", "OBJECT_TYPES", "OBJECT_REFERENCES"] { let _ = names.insert(hash_of(name)) }
+    }
     let _ = names.insert(hash_of(package))
     names
 }
@@ -637,7 +698,7 @@ priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
 /// Where the name at the start of `text` ends. Generic functions have a `<` after it.
 priv fn name_end(text: str) -> u64 {
     let end: u64 = 0
-    while end < text.len() && text.byte(end) != '(' && text.byte(end) != '<' { end += 1 }
+    while end < text.len() && text.byte(end) != '(' && text.byte(end) != '<' && text.byte(end) != ':' && text.byte(end) != ' ' { end += 1 }
     end
 }
 
@@ -811,7 +872,7 @@ fn write_member(mut out: std.bytes.Bytes, p: Plan, g: Group, func: u32) {
     write_signature(mut out, m, "x", .Some(func), "move w", "", "", t, asks)
     out.push_str(" t")
     out.push_u64(g.members[0].to_u64())
-    out.push_str("(move w, mut g")
+    out.push_str(if asks.collects { "(move w, mut g, sp" } else { "(move w, mut g" })
     let places = g.places(m.params(t))
     let types = m.params(g.t)
     for i in 0..g.t.params {
