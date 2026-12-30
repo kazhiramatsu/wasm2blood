@@ -24,6 +24,13 @@ jobs:
           git diff --quiet || echo "new=1" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/tools
         if: steps.release.outputs.new
+      - uses: actions/cache@v6
+        if: steps.release.outputs.new
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+        if: steps.release.outputs.new
       - run: ./harness.sh check
         if: steps.release.outputs.new
       - run: ./harness.sh spec
