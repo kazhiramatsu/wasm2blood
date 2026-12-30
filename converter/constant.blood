@@ -196,12 +196,15 @@ fn Module.code_text(m: Module, wasm: [u8], code: Span, mut out: std.bytes.Bytes)
     stack[0].clone()
 }
 
-/// How to save a reference and read it back. A single array initializer can make thousands
-/// of objects. Past Blood's limit on nested bindings, keep the rest in a local vector.
+/// A binding followed by field assignments costs twice the depth of a plain binding.
+/// Blood 0.0.28 rejects the 253rd such structure in an array initializer.
+priv const INIT_LETS: u64 = MAX_LETS / 2
+
+/// A single array initializer can make thousands of objects. Keep the rest in a local vector.
 priv fn temporary(mut out: std.bytes.Bytes, n: u64, host: bool) -> (str, str, str) {
-    if n < MAX_LETS { return ("  let c$n: ${if host { "i64" } else { "i32" }} = ", "\n", "c$n") }
-    if n == MAX_LETS { out.push_str("  let saved: Vec<i64> = []\n") }
-    let slot = "saved[${n - MAX_LETS}u64]"
+    if n < INIT_LETS { return ("  let c$n: ${if host { "i64" } else { "i32" }} = ", "\n", "c$n") }
+    if n == INIT_LETS { out.push_str("  let saved: Vec<i64> = []\n") }
+    let slot = "saved[${n - INIT_LETS}u64]"
     if host { ("  saved.push(", ")\n", slot) } else { ("  saved.push(", ".to_i64())\n", "$slot.to_i32()") }
 }
 
