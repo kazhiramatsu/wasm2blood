@@ -4,7 +4,14 @@ set -e
 grep -m1 "CPU part" /proc/cpuinfo
 sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" > /dev/null; sudo sysctl -qw kernel.perf_event_paranoid=-1
 names=()
-while read -r name commit; do
+# Lets a script change what the converter has written.
+after() {
+  [ -n "$2" ] || return 0
+  c=$1/target/converter/wasm2blood; mv "$c" "$c.itself"
+  printf '#!/bin/sh\n"%s.itself" "$@" || exit 1\nexec python3 -I "%s/apart.py" "$3" %s\n' "$c" "$PWD_AT_START" "$2" > "$c"; chmod +x "$c"
+}
+PWD_AT_START=$PWD
+while read -r name commit apart; do
   dir=$RUNNER_TEMP/$name
   git worktree add -q --detach "$dir" "$commit"
   if [ ! -f "$dir/harness/blood.txt" ]; then
@@ -24,7 +31,7 @@ a = s.index("        std::thread::scope(|scope| -> Result<()> {"); b = s.index("
 s = s[:a] + "        programs.build_blood(tools)\n    }\n\n" + s[b:]
 open(p, "w").write(s)
 P
-  (cd "$dir" && RUSTFLAGS=-Awarnings cargo build --release > "$name.log" 2>&1 && RUSTFLAGS=-Awarnings cargo harness converter >> "$name.log" 2>&1 && RUSTFLAGS=-Awarnings cargo harness build-programs >> "$name.log" 2>&1) || { tail -30 "$dir/$name.log"; exit 1; }
+  (cd "$dir" && RUSTFLAGS=-Awarnings cargo build --release > "$name.log" 2>&1 && RUSTFLAGS=-Awarnings cargo harness converter >> "$name.log" 2>&1 && after "$dir" "$apart" && RUSTFLAGS=-Awarnings cargo harness build-programs >> "$name.log" 2>&1) || { tail -30 "$dir/$name.log"; exit 1; }
   names+=("$name=$dir/target/harness")
 done < ab.txt
 python3 -I ab.py "${names[@]}"
