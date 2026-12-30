@@ -84,6 +84,12 @@ fn Reader.fixed64(mut r: Reader) -> u64 fails { Fault } {
     value
 }
 
+/// The 16 bytes of a `v128`.
+fn Reader.bits(mut r: Reader) -> Bits fails { Fault } {
+    let low = r.fixed64()?
+    Bits { low, high: r.fixed64()? }
+}
+
 /// A vector of bytes: its length, then the bytes. Returns where they are.
 fn Reader.span(mut r: Reader) -> Span fails { Fault } {
     let len = r.u32()?

@@ -41,6 +41,8 @@ pub struct Plan {
     /// The services that functions need.
     asks: Asks
     strict: bool
+    /// The module has instructions for vectors.
+    vectors: bool
     state_machines: bool
     restructure: bool
     data: Vec<Piece>
@@ -62,6 +64,8 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     write_header(mut out, p.name)
     out.push_str(MEMORY)
     if p.strict { out.push_str(STRICT) }
+    if p.vectors { out.push_str(SIMD) }
+    if p.vectors && p.strict { out.push_str(STRICT_SIMD) }
     match p.allocator {
         .Auto => out.push_str(HEAP)
         .Fast => out.push_str(FAST)
@@ -123,10 +127,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let global = p.module.globals[i]
         out.push_str(", g$i: ")
         match global.ty {
-            .I64 => out.push_str("${global.init}u64.to_i64()")
-            .F32 => out.push_str("std.f32.from_bits(${global.init}u32)")
-            .F64 => out.push_str("std.f64.from_bits(${global.init}u64)")
-            _ => out.push_str("${global.init}u32.to_i32()")
+            .I64 => out.push_str("${global.init.low}u64.to_i64()")
+            .F32 => out.push_str("std.f32.from_bits(${global.init.low}u32)")
+            .F64 => out.push_str("std.f64.from_bits(${global.init.low}u64)")
+            .V128 => out.push_str("v128_const(${global.init.low}u64, ${global.init.high}u64)")
+            _ => out.push_str("${global.init.low}u32.to_i32()")
         }
     }
     out.push_str(" }\n")
@@ -354,7 +359,7 @@ priv fn is_generated_name(ident: str) -> bool {
 /// Names that exports must not take: the public API and every runtime function.
 priv fn reserved_names(package: str) -> Set<str> {
     let names: Set<str> = Set.new()
-    for text in [MEMORY, STRICT, HEAP, FAST] {
+    for text in [MEMORY, STRICT, SIMD, STRICT_SIMD, HEAP, FAST] {
         let first = true
         for part in text.split_views("fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(part[..end].clone()) }

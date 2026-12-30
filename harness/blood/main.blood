@@ -18,6 +18,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
   speed [--rounds N]             time the converter with different numbers of threads
+  simd [--rounds N]              time only the programs and loops that use SIMD
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
   definitions                    print what each KPI means
 
@@ -98,6 +99,14 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
             let r = Results.new()
             t.time_converter(line.number("--rounds", 5)?, mut r)?
             say(converter(r))
+        }
+        "simd" => {
+            t.build_converter()?
+            t.build_programs()?
+            let r = Results.new()
+            for _ in 0..line.number("--rounds", 5)? { t.run_vectors(mut r)? }
+            say(vectors(r))
+            return if r.number("mismatches") == .Some(0.0) { 0 } else { 1 }
         }
         "time" => {
             if rest.is_empty() { fail Failure { message: "time needs a program" } }

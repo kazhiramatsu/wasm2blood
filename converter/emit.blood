@@ -233,7 +233,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
     e.variables.clear()
     for i in 0..locals.len() { if e.locals[i] { e.variables.push(Variable { name: 'v', index: i.to_u32(), ty: locals[i] }) } }
     for i in 0..e.slots.len() {
-        for k in 0u8..4u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
+        for k in 0u8..5u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
     }
     let count = e.variables.len()
     let size: u64 = if count > MAX_LETS { LET_GROUP } else { 1 }
@@ -248,7 +248,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
             if i > first { e.put(", ") }
             e.out.push_byte(v.name)
             e.number(v.index)
-            if v.name == 's' { e.put(v.ty.name()) }
+            if v.name == 's' { e.put(TYPE_WORDS[v.ty.index()]) }
         }
         e.put(if several { ") = (" } else { " = " })
         for i in first..end {
@@ -289,6 +289,15 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         e.uses_memory = true
         e.scan(ir, node_id(n.b))
         if n.kind >= 0x36 { e.scan(ir, node_id(n.c)) }
+        return
+    }
+    if n.kind >= VECTOR {
+        let s = shape_at(n.kind)
+        if s.form is .Load | .Store | .LoadLane | .StoreLane { e.uses_memory = true }
+        let operands = s.operands()
+        if operands & 1 != 0 { e.scan(ir, node_id(n.a)) }
+        if operands & 2 != 0 { e.scan(ir, node_id(n.b)) }
+        if operands & 4 != 0 { e.scan(ir, node_id(n.c)) }
         return
     }
     match n.kind {
@@ -354,7 +363,7 @@ priv fn Emit.line(mut e: Emit) {
 priv fn Emit.slot(mut e: Emit, n: Node) {
     e.put("s")
     e.number(n.a)
-    e.put(TYPE_NAMES[n.b])
+    e.put(TYPE_WORDS[n.b])
 }
 
 priv fn Emit.open(mut e: Emit, cost: u32) {
@@ -454,6 +463,12 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
 priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
     let n = ir.get(value)
     if n.kind >= 0x45 && n.kind <= 0xc4 { return reads_memory(ir, node_id(n.a)) || SIGNATURES[n.kind].count == 2 && reads_memory(ir, node_id(n.b)) }
+    if n.kind >= VECTOR {
+        let s = shape_at(n.kind)
+        let operands = s.operands()
+        return s.form is .Load | .LoadLane || operands & 1 != 0 && reads_memory(ir, node_id(n.a))
+            || operands & 2 != 0 && reads_memory(ir, node_id(n.b)) || operands & 4 != 0 && reads_memory(ir, node_id(n.c))
+    }
     match n.kind {
         0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => reads_memory(ir, node_id(n.a))
         SELECT => reads_memory(ir, node_id(n.a)) || reads_memory(ir, node_id(n.b)) || reads_memory(ir, node_id(n.c))
@@ -581,6 +596,8 @@ priv fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.put(if e.strict { "_in(m, " } else { "(m, " })
         e.address(ir, node_id(n.b), n.a)
         e.put(if e.strict { ", g.pages)" } else { ")" })
+    } else if op >= VECTOR {
+        e.vector(ir, n)
     } else {
         e.other_value(ir, n)
     }
@@ -683,6 +700,79 @@ priv fn Emit.arithmetic(mut e: Emit, ir: Arena, id: NodeId, n: Node) {
         e.binary(ir, op, node_id(n.a), node_id(n.b))
     }
     if quiet { e.put(")") }
+}
+
+/// Instructions for vectors are calls of the function with their name.
+priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
+    let s = shape_at(n.kind)
+    if s.form == .Shuffle {
+        e.shuffle(ir, n)
+        return
+    }
+    let quiet = if e.strict { quiet_lanes(n.kind & 255) } else { 0u32 }
+    if quiet != 0 { e.put(if quiet == 1 { "quiet_f32x4(" } else { "quiet_f64x2(" }) }
+    e.put(VECTOR_NAMES[n.kind & 255])
+    let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
+    if accesses {
+        e.put(if e.strict { "_in(" } else { "(" })
+        if s.form is .Store | .StoreLane { e.put("mut ") }
+        e.put("m, ")
+        e.address(ir, node_id(n.b), n.a)
+        if s.count > 1 {
+            e.put(", ")
+            e.value(ir, node_id(n.c))
+        }
+    } else if s.form == .Const {
+        e.put("(")
+        e.out.push_u64(quarters(ir, list_id(n.a), 0))
+        e.put("u64, ")
+        e.out.push_u64(quarters(ir, list_id(n.a), 2))
+        e.put("u64")
+    } else {
+        e.put("(")
+        e.value(ir, node_id(n.a))
+        // The lane comes before what it is replaced by.
+        if s.form == .Lane {
+            e.put(", ")
+            e.number(n.kind >> 16)
+        }
+        if s.count > 1 {
+            e.put(", ")
+            e.value(ir, node_id(n.b))
+        }
+        if s.count > 2 {
+            e.put(", ")
+            e.value(ir, node_id(n.c))
+        }
+    }
+    if s.form is .LoadLane | .StoreLane {
+        e.put(", ")
+        e.number(n.kind >> 16)
+    }
+    if accesses && e.strict { e.put(", g.pages") }
+    e.put(if quiet != 0 { "))" } else { ")" })
+}
+
+/// Two items of a list of 16 bytes.
+priv fn quarters(ir: Arena, list: ListId, first: u32) -> u64 {
+    ir.item(list, first).raw.to_u64() | ir.item(list, first + 1).raw.to_u64() << 32
+}
+
+/// Lane by lane: a loop over a table would only become one instruction if LLVM unrolls it early enough.
+priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
+    e.put("{ let l = std.simd.u8x16.to_array(")
+    e.value(ir, node_id(n.a))
+    e.put("); let r = std.simd.u8x16.to_array(")
+    e.value(ir, node_id(n.b))
+    e.put("); std.simd.u8x16.from_array([")
+    for i in 0u32..16u32 {
+        let lane = ir.item(list_id(n.c), i / 4).raw >> (i % 4 * 8) & 255
+        if i > 0 { e.put(", ") }
+        e.put(if lane < 16 { "l[" } else { "r[" })
+        e.number(lane & 15)
+        e.put("]")
+    }
+    e.put("]) }")
 }
 
 priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
@@ -789,6 +879,10 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         e.put(", ")
         e.value(ir, node_id(n.c))
         e.put(if e.strict { ", g.pages)" } else { ")" })
+        return
+    }
+    if n.kind >= VECTOR {
+        e.vector(ir, n)
         return
     }
     match n.kind {

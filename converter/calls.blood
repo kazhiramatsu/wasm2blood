@@ -11,6 +11,8 @@ pub struct Calls {
     busy: Vec<u32>
     /// How many calls of each function there are.
     sites: Vec<u32>
+    /// Whether any function has instructions for vectors.
+    vectors: bool = false
 }
 
 /// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
@@ -48,6 +50,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.words.reserve(more.words.len())
     for i in 1..more.words.len() { c.words.push(more.words[i]) }
     c.busy.append_copy(more.busy)
+    if more.vectors { c.vectors = true }
     if c.sites.is_empty() { c.sites.append_copy(more.sites) } else { for i in 0..more.sites.len() { c.sites[i] += more.sites[i] } }
 }
 

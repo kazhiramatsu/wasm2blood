@@ -94,7 +94,7 @@ fn Lower.function(mut w: Lower, m: Module, wasm: [u8], func: u32) -> ListId fail
     for _ in 0..r.u32()? {
         let count = r.u32()?
         let ty = r.value_type(m.types.len())?
-        if !ty.is_number() { fail Unsupported { why: .ValueType } }
+        if !ty.is_known() { fail Unsupported { why: .ValueType } }
         for _ in 0..count { w.locals.push(ty) }
     }
     w.enter(.Function, m.result(t), .None)
@@ -370,7 +370,7 @@ priv fn block_result(m: Module, mut r: Reader) -> Option<Ty> fails { Unsupported
     if params.len != 0 || results.len > 1 { fail Unsupported { why: .MultiValueBlock } }
     if results.len == 0 { return .None }
     let ty = m.values[results.at]
-    if !ty.is_number() { fail Unsupported { why: .ValueType } }
+    if !ty.is_known() { fail Unsupported { why: .ValueType } }
     .Some(ty)
 }
 
@@ -624,7 +624,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0x1b => w.select()
             0x1c => {
                 let _ = r.u32()?
-                if !r.value_type(m.types.len())?.is_number() { fail Unsupported { why: .ValueType } }
+                if !r.value_type(m.types.len())?.is_known() { fail Unsupported { why: .ValueType } }
                 w.select()
             }
             0x23 => {
@@ -651,6 +651,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 w.push_slot(slot, .I32)
             }
             0xfc => w.prefixed(mut r)?
+            0xfd => w.vector(mut r)?
             _ => fail Unsupported { why: Reason.from_opcode(op) }
         }
     }
@@ -690,6 +691,56 @@ priv fn Lower.prefixed(mut w: Lower, mut r: Reader) fails { Unsupported, Fault }
     let a = w.pop().id
     w.spill_memory(w.stack.len())
     w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
+}
+
+priv fn Lower.vector(mut w: Lower, mut r: Reader) fails { Unsupported, Fault } {
+    let op = r.u32()?
+    if op > 255 { fail Unsupported { why: .Simd } }
+    let s = SHAPES[op]
+    let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
+    let offset = if accesses { r.offset()? } else { 0u32 }
+    let node = Node { kind: VECTOR + op }
+    if s.form is .Lane | .LoadLane | .StoreLane { node.kind |= r.byte()?.to_u32() << 16 }
+    if s.form == .Const {
+        let bits = r.bits()?
+        node.a = w.quarters(bits).raw
+        w.push_constant(node, .V128)
+        return
+    }
+    let deps = Deps { memory: accesses }
+    let depth: u8 = 0
+    if s.form == .Shuffle {
+        let lanes = r.bits()?
+        node.c = w.quarters(lanes).raw
+    }
+    for i in 0..s.count {
+        let operand = w.pop()
+        deps = deps.union(operand.deps)
+        if operand.depth > depth { depth = operand.depth }
+        // The last one comes first.
+        match s.count - 1 - i + if accesses { 1u8 } else { 0u8 } {
+            0 => { node.a = operand.id.raw }
+            1 => { node.b = operand.id.raw }
+            _ => { node.c = operand.id.raw }
+        }
+    }
+    if accesses { node.a = offset }
+    if s.form is .Store | .StoreLane {
+        w.spill_memory(w.stack.len())
+        w.stmt(node, 0)
+    } else {
+        w.push(node, s.out, deps, depth + 1)
+    }
+}
+
+/// A list of 16 bytes, four to an item.
+priv fn Lower.quarters(mut w: Lower, bits: Bits) -> ListId {
+    let list = w.ir.list(4)
+    for i in 0u32..4u32 {
+        let half = if i < 2 { bits.low } else { bits.high }
+        w.ir.set_item(list, i, node_id((half >> (i % 2 * 32).to_u64()).to_u32()))
+    }
+    list
 }
 
 priv fn Lower.finish(mut w: Lower, falls: bool) -> ListId {
@@ -743,7 +794,7 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             let _ = r.u32()?
             let _ = r.u32()?
         }
-        0x1c => { for _ in 0..r.u32()? { if !r.value_type(0xffff_ffff)?.is_number() { fail Unsupported { why: .ValueType } } } }
+        0x1c => { for _ in 0..r.u32()? { if !r.value_type(0xffff_ffff)?.is_known() { fail Unsupported { why: .ValueType } } } }
         0x43 => { let _ = r.fixed32()? }
         0x44 => { let _ = r.fixed64()? }
         0xfc => {
@@ -752,6 +803,14 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
                 if more != 10 && more != 11 { fail Unsupported { why: .Bulk } }
                 for _ in more..12 { let _ = r.u32()? }
             }
+        }
+        0xfd => {
+            let more = r.u32()?
+            if more > 255 { fail Unsupported { why: .Simd } }
+            let form = SHAPES[more].form
+            if form is .Load | .Store | .LoadLane | .StoreLane { let _ = r.offset()? }
+            if form is .Lane | .LoadLane | .StoreLane { let _ = r.byte()? }
+            if form is .Const | .Shuffle { let _ = r.bits()? }
         }
         _ => fail Unsupported { why: Reason.from_opcode(op) }
     }

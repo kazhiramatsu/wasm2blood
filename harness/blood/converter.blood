@@ -3,7 +3,7 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 6] = ["memory", "strict", "heap", "fast", "wasi", "callbacks"]
+const TEXTS: [str; 8] = ["memory", "strict", "simd", "strict_simd", "heap", "fast", "wasi", "callbacks"]
 
 /// The source file with these constants.
 priv fn Tools.texts(t: Tools) -> str needs { std.sys.Fs } fails { Failure } {

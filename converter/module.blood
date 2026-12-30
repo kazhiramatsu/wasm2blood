@@ -19,7 +19,11 @@ pub struct Import { from: Span, name: Span }
 
 /// `init` holds the raw bits of the initial value.
 @derive(Copy)
-pub struct Global { ty: Ty, mutable: bool, init: u64 }
+pub struct Global { ty: Ty, mutable: bool, init: Bits }
+
+/// The raw bits of a value. Only a `v128` has more than `low`.
+@derive(Copy)
+pub struct Bits { low: u64, high: u64 = 0 }
 
 @derive(Copy)
 pub struct Export { name: Span, func: u32 }
@@ -182,7 +186,7 @@ fn Module.read_types(mut m: Module, mut r: Reader) fails { Fault, Error } {
         let unsupported = results > 1
         for i in first..m.values.len() {
             let ty = m.values[i]
-            if !ty.is_number() { unsupported = true }
+            if !ty.is_known() { unsupported = true }
             hash = hash.wrapping_mul(31).wrapping_add(ty.index() + 1)
         }
         let index = m.types.len()
@@ -277,20 +281,24 @@ fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
         let mutable = r.byte()?
         if mutable > 3 { fail Fault.Type }
         if mutable > 1 { fail Error { message: "shared globals are not supported" } }
-        if !ty.is_number() { fail Error { message: "global of an unsupported type" } }
+        if !ty.is_known() { fail Error { message: "global of an unsupported type" } }
         let init = m.constant(mut r, ty)?
         m.globals.push(Global { ty, mutable: mutable == 1, init })
     }
 }
 
 /// The raw bits of a constant expression of type `want`.
-fn Module.constant(m: Module, mut r: Reader, want: Ty) -> u64 fails { Fault, Error } {
+fn Module.constant(m: Module, mut r: Reader, want: Ty) -> Bits fails { Fault, Error } {
     let op = r.byte()?
-    let (ty, value): (Ty, u64) = match op {
-        0x41 => (.I32, r.signed(32)?.to_u32().to_u64())
-        0x42 => (.I64, r.signed(64)?.to_u64())
-        0x43 => (.F32, r.fixed32()?.to_u64())
-        0x44 => (.F64, r.fixed64()?)
+    let (ty, value): (Ty, Bits) = match op {
+        0x41 => (.I32, Bits { low: r.signed(32)?.to_u32().to_u64() })
+        0x42 => (.I64, Bits { low: r.signed(64)?.to_u64() })
+        0x43 => (.F32, Bits { low: r.fixed32()?.to_u64() })
+        0x44 => (.F64, Bits { low: r.fixed64()? })
+        0xfd => {
+            if r.u32()? != V128_CONST { fail Fault.Constant }
+            (.V128, r.bits()?)
+        }
         0x23 => {
             let index = r.u32()?
             if index >= m.globals.len() { fail Fault.Index }
@@ -299,7 +307,7 @@ fn Module.constant(m: Module, mut r: Reader, want: Ty) -> u64 fails { Fault, Err
             (global.ty, global.init)
         }
         0x0b => fail Fault.Mismatch
-        0xd0 | 0xd2 | 0xfd | 0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => fail Error { message: "unsupported constant expression" }
+        0xd0 | 0xd2 | 0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e => fail Error { message: "unsupported constant expression" }
         _ => fail Fault.Constant
     }
     if ty != want { fail Fault.Mismatch }
@@ -355,7 +363,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
             let table = if flags == 2 { r.u32()? } else { 0u32 }
             if table >= m.tables.len() { fail Fault.Index }
             if !(m.tables[table] is .FuncRef) { fail Fault.Mismatch }
-            at = .Some(m.constant(mut r, .I32)?)
+            at = .Some(m.constant(mut r, .I32)?.low)
         }
         if flags != 0 && r.byte()? != 0 { fail Fault.Type }
         let count = r.u32()?
@@ -404,7 +412,7 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if flags == 1 { fail Error { message: "passive data segments are not supported" } }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
         if memory >= m.memories { fail Fault.NoMemory }
-        let at = m.constant(mut r, .I32)?
+        let at = m.constant(mut r, .I32)?.low
         let bytes = r.span()?
         if at + bytes.len.to_u64() > m.pages << 16 { fail Error { message: "a data segment does not fit in the initial memory" } }
         m.data.push(Data { at: at.to_u32(), bytes })

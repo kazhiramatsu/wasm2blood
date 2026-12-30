@@ -50,6 +50,9 @@ const MEM_FILL: u32 = 0xe6
 
 // Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
 // truncation), holds its operands.
+//
+// Instructions for vectors have kinds from `VECTOR` on. They hold their operands too, except where there is an offset, which is in
+// `a` and moves them on by one. A `v128.const` holds a list of its bits in `a`, a shuffle one of its lanes in `c`, four to an item.
 /// `a`: function, `b`: list.
 const CALL: u32 = 0x10
 /// `a`: type, `b`: index, `c`: list.

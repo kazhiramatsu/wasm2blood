@@ -60,10 +60,7 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
         for workload in WORKLOADS {
             for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
         }
-        for workload in SIMD {
-            for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
-        }
-        for engine in t.engines("sqlite")? { run_loops(engine, mut answers, mut r)? }
+        t.run_vectors(mut r)?
         for variant in VARIANTS {
             t.run_workload(Engine { name: "blood", program: t.bench("blood/app/bench") }, variant, mut answers, mut r)?
         }
@@ -71,6 +68,15 @@ fn Tools.measure_all(t: Tools, rounds: u64) -> Results needs { Machine } fails {
     t.heaps(mut r)?
     t.whole_build(mut r)?
     r
+}
+
+/// All that uses SIMD, once on every engine.
+fn Tools.run_vectors(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
+    let answers: Map<str, str> = Map.new()
+    for workload in SIMD {
+        for engine in t.engines(workload)? { t.run_workload(engine, workload, mut answers, mut r)? }
+    }
+    for engine in t.engines("sqlite")? { run_loops(engine, mut answers, mut r)? }
 }
 
 /// What a benchmark program prints: its time, its answer and the pages of linear memory.

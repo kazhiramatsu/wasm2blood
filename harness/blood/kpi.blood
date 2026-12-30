@@ -565,14 +565,35 @@ fn details(r: Results) -> str {
         }
         out.push("\n")
     }
+    let both = WORKLOADS.to_vec()
+    for name in SIMD { both.push(name.clone()) }
+    out.push(side_by_side(r, both))
+    out.push(loops(r))
+    out.push(converter(r))
+    out
+}
+
+/// Only what uses SIMD.
+fn vectors(r: Results) -> str {
+    let (out, ratios) = (side_by_side(r, SIMD.to_vec()), "")
+    for name in SIMD {
+        for engine in ["wasmer", "wasmtime", "wavm", "go", "goasm", "native"] {
+            if r.ratio("run", "blood", engine, name, "ms") is .Some(v) { ratios.push(" $engine ${fixed(v, 2)}") }
+        }
+        out.push("\n$name:$ratios\n")
+        ratios = ""
+    }
+    out.push(loops(r))
+    out
+}
+
+priv fn side_by_side(r: Results, workloads: Vec<str>) -> str {
     let engines = [("blood", "blood"), ("wavm", "WAVM"), ("wasmer", "Wasmer"), ("wasmtime", "Wasmtime"), ("native", "native")]
     let titles: Vec<str> = []
     for (_, title) in engines { titles.push(title.clone()) }
     let all = std.text.join(titles, " / ")
-    out.push("| Run | Time, ms ($all) | Million instructions ($all) | Peak, MB ($all) |\n|---|---|---|---|\n")
-    let both = WORKLOADS.to_vec()
-    for name in SIMD { both.push(name.clone()) }
-    for name in both {
+    let out = "| Run | Time, ms ($all) | Million instructions ($all) | Peak, MB ($all) |\n|---|---|---|---|\n"
+    for name in workloads {
         out.push("| $name |")
         for what in ["ms", "minstr", "peak_mb"] {
             let sides: Vec<str> = []
@@ -581,8 +602,6 @@ fn details(r: Results) -> str {
         }
         out.push("\n")
     }
-    out.push(loops(r))
-    out.push(converter(r))
     out
 }
 
