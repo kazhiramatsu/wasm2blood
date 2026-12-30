@@ -36,7 +36,7 @@ priv fn heap_free(move w: [u8], mut g: G, p: i32) {
   let h: i32 = ld32(m, p - 8i32, 0u64)
   st32(mut m, p - 8i32, 0u64, h | 2i32)
   let c: i32 = p & (-65536i32)
-  let v: i32 = ld32(m, c, 0u64) - (h & (-16i32))
+  let v: i32 = ld32(m, c, 0u64) - h
   st32(mut m, c, 0u64, v)
   if v == 0i32 { chunk_release(move pass(mut m), mut g, c) }
 }
@@ -194,7 +194,7 @@ priv fn refill(move w: [u8], mut g: G, t: i32) -> i32 {
 priv fn run_chunks(n: i32) -> i32 { ((n.to_u32().to_u64() + 65551u64) >> 16u64).to_i32() }
 @inline(always) @overflow(wrap)
 priv fn run_header(mut m: [u8], p: i32, k: i32) {
-  st32(mut m, p - 16i32, 0u64, k << 4i32)
+  st32(mut m, p - 16i32, 0u64, (k << 4i32) | 1i32)
   st32(mut m, p - 8i32, 0u64, (k << 4i32) | 1i32)
 }
 @inline(never) @overflow(wrap)

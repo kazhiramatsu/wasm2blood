@@ -39,7 +39,7 @@ priv fn shortest(x: f64) -> str {
     out
 }
 
-priv fn records(mut r: Random, count: u64) -> str {
+fn records(mut r: Random, count: u64) -> str {
     let out = "["
     for id in 0..count {
         let (tags, note): (Vec<str>, Vec<str>) = ([], [])
