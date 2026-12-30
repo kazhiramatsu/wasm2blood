@@ -35,10 +35,16 @@
   let x: [u32; 4] = std.simd.u32x4.to_array(u32s(of_f64(f64s(f64x2_trunc(of_f64(std.simd.f64x2.min(a, std.simd.f64x2.splat(high))))) + std.simd.f64x2.splat(more))))
   of_u32(std.simd.u32x4.from_array([x[0], x[2], 0u32, 0u32]))
 }
-/// The dot product of the low or the high halves, with lanes of 8 bits and sums of two products.
-@inline(always) priv fn dot_low_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_s(a), i16x8_extend_low_i8x16_s(b)) }
+/// One widening and multiply-add for both halves when they have the same inputs.
+@inline(always) priv fn byte_pairs(a: simd<u8, 16>, b: simd<u8, 16>, base: u64) -> simd<u8, 16> {
+  let x = std.simd.i16x16.widen_i8(i8s(a))
+  let y = std.simd.i16x16.widen_i8(i8s(b))
+  let p = std.simd.i32x8.to_array(std.simd.i16x16.madd(x, y))
+  of_i32(std.simd.i32x4.from_array([p[base], p[base + 1], p[base + 2], p[base + 3]]))
+}
+@inline(always) priv fn dot_low_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { byte_pairs(a, b, 0u64) }
 @inline(always) priv fn dot_low_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_low_i8x16_u(a), i16x8_extend_low_i8x16_u(b)) }
-@inline(always) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_s(a), i16x8_extend_high_i8x16_s(b)) }
+@inline(always) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { byte_pairs(a, b, 4u64) }
 @inline(always) priv fn dot_high_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { i32x4_dot_i16x8_s(i16x8_extend_high_i8x16_u(a), i16x8_extend_high_i8x16_u(b)) }
 /// The sums of four lanes of 8 bits.
 @inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
