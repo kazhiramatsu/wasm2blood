@@ -62,7 +62,7 @@ fn Lower.try_table(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported, 
         let tag = if kind < 2 { r.u32()? } else { 0u32 }
         if kind < 2 && m.tags[tag].unsupported { fail Unsupported { why: .Exceptions } }
         let target = w.frames.len().to_u32() - 1 - r.u32()?
-        w.clauses.push(Clause { tag, all: kind >= 2 || m.is_only_tag(), reference: kind & 1 == 1, target })
+        w.clauses.push(Clause { tag, all: kind >= 2 || m.is_only_tag, reference: kind & 1 == 1, target })
     }
     w.open_try(m, types, first, false)?
 }

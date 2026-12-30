@@ -79,7 +79,7 @@ fn Constant.ty(c: Constant) -> str { if c.values.is_empty() { c.kind.clone() } e
 
 /// Nothing if it is no number and no vector.
 fn Constant.pattern(c: Constant) -> Option<Pattern> {
-    if c.kind == "funcref" || c.kind == "externref" { return c.reference() }
+    if c.kind == "funcref" || c.kind == "exnref" || c.kind == "externref" { return c.reference() }
     let .Some(value) = c.value else { return .None }
     if c.kind != "v128" {
         let (mask, want) = expected(c.kind, value.as_str()?)?
@@ -109,7 +109,7 @@ fn Constant.pattern(c: Constant) -> Option<Pattern> {
 priv fn Constant.reference(c: Constant) -> Option<Pattern> {
     let text = "any"
     if c.value is .Some(value) { text = value.as_str()? }
-    let number = if text == "null" { 0u64 } else if c.kind == "funcref" { 1 } else { 1 + (std.num.parse_u64(text) catch { _ => return .None }) }
+    let number = if text == "null" { 0u64 } else if c.kind != "externref" { 1 } else { 1 + (std.num.parse_u64(text) catch { _ => return .None }) }
     .Some(Pattern { mask: Bits { low: 0xffff_ffff_ffff_ffff }, want: Bits { low: number } })
 }
 

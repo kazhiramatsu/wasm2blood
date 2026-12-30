@@ -46,10 +46,13 @@ fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) ->
     }
     let throwing: Vec<u32> = []
     for func in g.throwing { if live[func] && !cut.contains(func) { throwing.push(func) } }
-    // The host can only throw what the module knows: exceptions with an imported tag.
-    if !m.tag_imports.is_empty() { for i in 0..m.imported() { if live[i] && !is_provided(m, wasm, i) { throwing.push(i) } } }
+    // A module without exceptions does not let any from the host through either.
+    if g.exceptions || m.has_exceptions() { for i in 0..m.imported() { if live[i] && may_throw(m, wasm, i) { throwing.push(i) } } }
     Asks { callbacks: leading_to(g, m, live, cut, [], move answered), wasi, throws: leading_to(g, m, live, cut, g.shields, move throwing) }
 }
+
+/// Whether an exception may come out of an import. It may have a tag that the module does not know.
+fn may_throw(m: Module, wasm: [u8], import: u32) -> bool { !is_provided(m, wasm, import) && !is_notice(m, wasm, import) }
 
 /// Whether the output implements an import itself.
 fn is_provided(m: Module, wasm: [u8], import: u32) -> bool { wasi_call(m, wasm, import) is .Some(_) || answer_allocator(m, wasm, import) is .Some(_) }
