@@ -62,6 +62,7 @@ WebAssembly has references to functions and to things of the host. In Blood, bot
 - An `externref` is an `i64`. The module can only keep it, pass it on and compare it with null, so what a number stands for is up to you: an index into a `Vec` of your own, for example.
 - A `funcref` is an `i32`. Your program can keep one that it got from the module and hand it back, but has no use for it otherwise. The same goes for references that say which type of function they are for.
 - An `exnref` is an exception, a value of type `Exception`; see [below](#exceptions). `NO_EXCEPTION` is null.
+- References to objects of the module are `i32`, too, but are only good for a limited time; see [Garbage collection](#garbage-collection).
 
 Tables are part of the instance. The first table usually never changes, and then a call through it is a `match` over its entries, which Blood compiles into a jump. Calls through all other tables take one more step: the entry says which function to call.
 
@@ -107,6 +108,26 @@ Two programs in C took this long on a Neoverse N2, in milliseconds. The native o
 |---|---|---|---|---|
 | An interpreter with a function for each instruction | 26.8 | 30.0 | 90.9 | 22.8 |
 | A lexer with a function for each state | 28.9 | 32.8 | 37.7 | 28.4 |
+
+### Garbage collection
+
+Compilers for languages such as Kotlin, Dart, Java and OCaml can leave their objects to WebAssembly. wasm2blood brings a collector for them, written in Blood, which becomes part of the package. A module without objects gets none of it.
+
+A reference to such an object, or an `anyref` in general, is an `i32`. The collector does not see the variables of your program, so a reference is only good **until you call the module again**, unless the module keeps the object itself. `hold` keeps it for you:
+
+```blood
+let list = app.new_list(mut i)
+app.hold(mut i, list)
+app.add(mut i, list, 5)
+app.add(mut i, list, 6)
+app.release(mut i, list)
+```
+
+- `from_host(mut i, value)` makes an `anyref` of a number that stands for something of yours, and `to_host(i, object)` gives you the number back. Zero means null. The module reserves numbers whose upper half is `0x8000_0000` for its own objects. Calling `from_host` may itself collect, so hold each reference you need while making the next one. Each `hold` needs a matching `release`.
+- An instance has room for 3.25 GiB of objects. If that is not enough, it traps. Nothing is set aside before the module makes its first object, except for addresses.
+- Collecting stops the instance and visits everything that is still in use. It happens at the earliest when as much has been allocated as was in use after the last collection, and 4 MiB more. Objects do not move.
+- Programs built for browsers also need functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself. See [Known limits](#known-limits) for large programs.
+
 
 ### Threads
 
@@ -268,7 +289,7 @@ The damage never spreads beyond the linear memory of that instance. The rest of 
 
 ## What works
 
-wasm2blood translates WebAssembly 2.0 completely. This is how far it is with what came after the first version:
+The table covers WebAssembly 3.0 and several proposals. The [known limits](#known-limits) apply across features.
 
 | Extension | Part of | Status | Notes |
 |---|---|---|---|
@@ -286,7 +307,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
 | Typed function references | Wasm 3.0 | ✅ works | a call of one is a `match` over the functions that it may be; see [References](#references) |
-| Garbage collection | Wasm 3.0 | later | used by Kotlin, Dart and others |
+| Garbage collection | Wasm 3.0 | ✅ works | structures, arrays and `i31`, with a collector of its own; see [Garbage collection](#garbage-collection) |
 | Wide arithmetic | own proposal | ✅ works | sums, differences and products with 128 bits, in one or two instructions of the processor for each half |
 
 A test compares this table with what the converter does. WASI is not an extension; [this](#wasi) is what works of it.
@@ -295,14 +316,12 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories, 64-bit memory and typed references to functions from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 62,114 assertions. With `--strict`, wasm2blood runs 60,554 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-3.0/test/core) for WebAssembly 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 62,971 assertions. With `--strict`, wasm2blood runs 61,260 of them and passes them all. The others are out of scope because they
 
-- test the text format, while wasm2blood only reads binaries (1,167),
-- link several modules together that share a memory, a table or variables (358, see below), or import the same memory twice (6),
-- call something invalid that is valid since version 3.0 (21),
-- make several instances of one module (2),
-- expect a stack overflow where Blood needs no stack (5, see below), or
-- fill a table with a reference that the module imports (1).
+- test the text format, while wasm2blood only reads binaries (1,245),
+- link several modules together that share a memory, a table or variables, or make several instances of one module (451, see below),
+- import the same memory or variable twice (10), or
+- expect a stack overflow where Blood needs no stack (5, see below).
 
 CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so, and those for SIMD with `--x64`. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
 
@@ -314,6 +333,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
+- **Browser programs** need implementations of their JavaScript imports. Dart and Kotlin can import thousands of strings. Translating the module and compiling the generated package are separate steps, and some large packages still exceed the resources of the Blood compiler.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
 
@@ -322,7 +342,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 The source is in `converter/`.
 
 1. **Read** (`module.blood`, `validate.blood`, `calls.blood`): validate all functions in parallel, record which function calls which, drop functions that nothing uses, and choose small functions for Blood to inline.
-2. **Build the IR** (`lower.blood`, `tails.blood`, `ir.blood`): turn each function into 16-byte nodes with 32-bit ids. They live in a bump arena that is emptied after every function.
+2. **Build the IR** (`lower.blood`, `objects.blood`, `tails.blood`, `ir.blood`): turn each function into 16-byte nodes with 32-bit ids. They live in a bump arena that is emptied after every function.
 3. **Rebuild deep nesting** (`structure.blood`): see below.
 4. **Write** (`emit.blood`, `output.blood`): each output file is a job, and every thread takes the next one as soon as it is free. The output is the same for any number of threads.
 
@@ -339,6 +359,14 @@ Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, w
 A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
 
 A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
+
+### Objects
+
+The objects are in a second slice of 4 GiB, separate from the linear memory, so neither can damage the other. A reference is the address of an object, which begins with the number of its type. The types that extend another one have the numbers after it, so a cast compares one number with a range, however long the chain of types is.
+
+Making an object takes a comparison and an addition as long as there is room at the current place. If there is none, the collector (`runtime/objects.blood`) looks for lines of 256 bytes in which nothing has been reached, similar to [Immix](https://doi.org/10.1145/1375581.1375586). It needs no table of free objects, and there is no work for objects that are gone.
+
+The collector has to know which objects the functions still use that wait for a call. Blood does not say where it keeps its variables, so a function writes those references into memory before it calls another one that may collect. `roots.blood` keeps that rare: it finds out which functions can never lead to a collection, which references are needed after a call at all, and which of them are in their place already, for all ways that lead there.
 
 ### How it is tested
 

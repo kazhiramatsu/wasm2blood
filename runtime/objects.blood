@@ -1,0 +1,341 @@
+
+// Objects: structures and arrays. They live in a view of their own that every function gets as its first parameter. Modules with
+// objects keep their memories in `G`, all of them.
+//
+//   0x0000_0000  nothing but zeros, so that a null reference refers to something without a type
+//   0x0001_0000  objects
+//   0xd000_0000  a bit for every 8 bytes of these: it is the start of an object that has been reached
+//   0xd400_0000  a byte for every line of 256 bytes of these: 1 if it is taken
+//   0xe000_0000  references that functions still need while they call others, from `sp` on
+//
+// A reference is the address of an object, which is a multiple of 8, or 0 for null, or twice a number plus one for an `i31`. An object
+// begins with the number of its type, 4 bytes, and an array with its length after that.
+
+priv const HEAP: u32 = 65536u32
+priv const HEAP_END: u64 = 3489660928u64
+priv const REACHED: u32 = 3489660928u32
+priv const TAKEN: u32 = 3556769792u32
+priv const STACK: i32 = -536870912i32
+priv const LINE: u32 = 256u32
+/// How much is taken at once from what has never been used.
+priv const CHUNK: u32 = 65536u32
+/// Larger objects look for a place of their own.
+priv const LARGE: u32 = 8192u32
+/// Bytes that are allocated between two collections, at least.
+priv const LEAST: u64 = 4194304u64
+/// For tests: collects before every allocation, up to a heap that takes too long for that.
+priv const OFTEN: bool = false
+priv const SMALL_HEAP: u32 = 393216u32
+
+@inline(always) @overflow(wrap)
+priv fn field32(m: [u8], r: i32, offset: u64) -> i32 { std.bytes.load_u32_le(m[r.to_u32().to_u64()..LEN], offset & 8388607u64).to_i32() }
+@inline(always) @overflow(wrap)
+priv fn field64(m: [u8], r: i32, offset: u64) -> i64 { std.bytes.load_u64_le(m[r.to_u32().to_u64()..LEN], offset & 8388607u64).to_i64() }
+@inline(always) priv fn fieldf32(m: [u8], r: i32, offset: u64) -> f32 { std.f32.from_bits(field32(m, r, offset).to_u32()) }
+@inline(always) priv fn fieldf64(m: [u8], r: i32, offset: u64) -> f64 { std.f64.from_bits(field64(m, r, offset).to_u64()) }
+@inline(always) @overflow(wrap)
+priv fn field8u(m: [u8], r: i32, offset: u64) -> i32 { m[r.to_u32().to_u64()..LEN][offset & 8388607u64].to_i32() }
+@inline(always) priv fn field8s(m: [u8], r: i32, offset: u64) -> i32 { field8u(m, r, offset).to_i8().to_i32() }
+@inline(always) priv fn field16u(m: [u8], r: i32, offset: u64) -> i32 { field32(m, r, offset).to_u16().to_i32() }
+@inline(always) priv fn field16s(m: [u8], r: i32, offset: u64) -> i32 { field32(m, r, offset).to_i16().to_i32() }
+
+@inline(always) @overflow(wrap)
+priv fn set_field32(mut m: [u8], r: i32, offset: u64, value: i32) { std.bytes.store_u32_le_slice(mut m[r.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u32()) }
+@inline(always) @overflow(wrap)
+priv fn set_field64(mut m: [u8], r: i32, offset: u64, value: i64) { std.bytes.store_u64_le_slice(mut m[r.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u64()) }
+@inline(always) priv fn set_fieldf32(mut m: [u8], r: i32, offset: u64, value: f32) { set_field32(mut m, r, offset, value.to_bits().to_i32()) }
+@inline(always) priv fn set_fieldf64(mut m: [u8], r: i32, offset: u64, value: f64) { set_field64(mut m, r, offset, value.to_bits().to_i64()) }
+@inline(always) @overflow(wrap)
+priv fn set_field8(mut m: [u8], r: i32, offset: u64, value: i32) { put8(mut m[r.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u8()) }
+@inline(always) @overflow(wrap)
+priv fn set_field16(mut m: [u8], r: i32, offset: u64, value: i32) { std.bytes.store_u16_le_slice(mut m[r.to_u32().to_u64()..LEN], offset & 8388607u64, value.to_u16()) }
+
+// ---- types ----
+
+/// Whether an object, or null, is of one of the types with the numbers from `first` to `first + more`.
+@inline(always) @overflow(wrap)
+priv fn is_object(m: [u8], r: i32, first: i32, more: i32) -> bool { (field32(m, r, 0u64) - first).to_u32() <= more.to_u32() }
+/// The same if it may be an `i31`.
+@inline(always)
+priv fn is_like(m: [u8], r: i32, first: i32, more: i32) -> bool { r & 1i32 == 0i32 && is_object(m, r, first, more) }
+/// Whether it is not null and can be compared: anything but a value of the host.
+@inline(always)
+priv fn is_eq(m: [u8], r: i32) -> bool { r & 1i32 != 0i32 || field32(m, r, 0u64) > 1i32 }
+
+/// What stands for an object, or an `i31`, among the references of the host: its number with only the highest bit set above it. Such
+/// numbers are not for the host. Its own ones get an object of type 1 when they become one of the module's references.
+@inline(always)
+priv fn is_inner(x: i64) -> bool { x.to_u64() >> 32u64 == 2147483648u64 }
+@inline(always)
+priv fn inner(x: i64) -> i32 { if is_inner(x) { x.to_i32() } else { 0i32 } }
+priv fn to_extern(m: [u8], r: i32) -> i64 {
+  if r == 0i32 { return 0i64 }
+  if r & 1i32 == 0i32 && field32(m, r, 0u64) == 1i32 { return field64(m, r, 8u64) }
+  (r.to_u32().to_u64() | 9223372036854775808u64).to_i64()
+}
+priv fn to_any(mut m: [u8], mut g: G, sp: i32, x: i64) -> i32 {
+  if x == 0i64 || is_inner(x) { return inner(x) }
+  let r: i32 = make(mut m, mut g, sp, 1i32, 16i32)
+  set_field64(mut m, r, 8u64, x)
+  r
+}
+
+// ---- allocation ----
+
+/// Whether an object of `size` bytes, a multiple of 8, fits in the lines that are being filled.
+@inline(always) @overflow(wrap)
+priv fn has_room(g: G, size: i32) -> bool { (!OFTEN || g.high.to_u32() > SMALL_HEAP) && g.limit.to_u32() - g.top.to_u32() >= size.to_u32() }
+
+/// How many bytes an array of `count` elements takes that have `1 << shift` each.
+@inline(always) @overflow(wrap)
+priv fn array_size(count: i32, shift: u64) -> i32 {
+  let size: u64 = count.to_u32().to_u64() << shift
+  if size > 2147418112u64 { assert false }
+  (size.to_u32() + 15u32 & 4294967288u32).to_i32()
+}
+
+/// An object whose fields nothing has been written to.
+@inline(always) @overflow(wrap)
+priv fn make(mut m: [u8], mut g: G, sp: i32, type: i32, size: i32) -> i32 {
+  let r: i32 = g.top
+  if has_room(g, size) { g.top = r + size } else { r = find_room(move pass(mut m), mut g, sp, size) }
+  set_field32(mut m, r, 0u64, type)
+  r
+}
+
+/// The same for the elements of an array.
+@inline(always)
+priv fn make_array(mut m: [u8], mut g: G, sp: i32, type: i32, count: i32, shift: u64) -> i32 {
+  let r: i32 = make(mut m, mut g, sp, type, array_size(count, shift))
+  set_field32(mut m, r, 4u64, count)
+  r
+}
+
+/// Room for an object that does not fit where the last one went. If `sp` is 0, nothing may be collected yet.
+@cold @overflow(wrap)
+priv fn find_room(move w: [u8], mut g: G, sp: i32, size: i32) -> i32 {
+  let m: [u8] = own(mut w)
+  let r: i32 = if OFTEN && g.high.to_u32() <= SMALL_HEAP { 0i32 } else { next_room(mut m, mut g, size.to_u32()) }
+  if r != 0i32 { return r }
+  if sp != 0i32 {
+    collect(mut m, mut g, sp)
+    r = next_room(mut m, mut g, size.to_u32())
+    if r != 0i32 { return r }
+  }
+  // There may be enough, but not in one place.
+  let end: u64 = g.end.to_u32().to_u64() + size.to_u32().to_u64() + LEAST
+  if end > HEAP_END { end = HEAP_END }
+  g.end = end.to_u32().to_i32()
+  r = next_room(mut m, mut g, size.to_u32())
+  // Out of memory.
+  if r == 0i32 { assert false }
+  r
+}
+
+/// The first line from `at` on, and before `end`, that is not `taken`, or is not free.
+@overflow(wrap)
+priv fn skip_lines(m: [u8], at: u32, end: u32, taken: bool) -> u32 {
+  let same: i64 = if taken { 72340172838076673i64 } else { 0i64 }
+  let i: u32 = at
+  while end - i >= 2048u32 && field64(m, (TAKEN + (i >> 8u32)).to_i32(), 0u64) == same { i = i + 2048u32 }
+  while i < end && (field8u(m, (TAKEN + (i >> 8u32)).to_i32(), 0u64) != 0i32) == taken { i = i + LINE }
+  i
+}
+
+@overflow(wrap)
+priv fn take_lines(mut m: [u8], at: u32, end: u32) {
+  std.slice.fill(mut m[(TAKEN + (at >> 8u32)).to_u64()..(TAKEN + (end + 255u32 >> 8u32)).to_u64()], 1u8)
+}
+
+@overflow(wrap)
+priv fn next_room(mut m: [u8], mut g: G, size: u32) -> i32 {
+  let high: u32 = g.high.to_u32()
+  let large: bool = size > LARGE
+  let at: u32 = (if large { g.large } else { g.next }).to_u32()
+  while at < high {
+    let from: u32 = skip_lines(m, at, high, true)
+    at = skip_lines(m, from, high, false)
+    if at - from < size { continue }
+    if large {
+      take_lines(mut m, from, from + size)
+      g.large = (from + size + 255u32 & 4294967040u32).to_i32()
+    } else {
+      take_lines(mut m, from, at)
+      g.next = at.to_i32()
+      g.top = (from + size).to_i32()
+      g.limit = at.to_i32()
+    }
+    return from.to_i32()
+  }
+  if large { g.large = high.to_i32() } else { g.next = high.to_i32() }
+  // Nothing behind this has ever been used, so it is all zeros.
+  let more: u32 = if large { size + 255u32 & 4294967040u32 } else { CHUNK }
+  if high.to_u64() + more.to_u64() > g.end.to_u32().to_u64() { return 0i32 }
+  let end: u32 = high + more
+  take_lines(mut m, high, end)
+  g.high = end.to_i32()
+  if large {
+    g.fresh = high.to_i32()
+    return high.to_i32()
+  }
+  // What is left of the last chunk is right before this one, if there is any.
+  let from: u32 = if g.limit.to_u32() == high { g.top.to_u32() } else { high }
+  g.next = end.to_i32()
+  g.top = (from + size).to_i32()
+  g.limit = end.to_i32()
+  from.to_i32()
+}
+
+// ---- collection ----
+
+/// How many bytes an object has, or `1 << shift` for each element if it is an array. What is a reference in it: the `count` places from
+/// `first` on in `REFERENCES`, or every element.
+priv struct ObjectType { size: u32, shift: u32, is_array: bool, first: u32, count: u32 }
+
+/// Marks an object as reached, and notes it if there are references in it.
+@overflow(wrap)
+priv fn reach(mut m: [u8], mut open: Vec<i32>, r: i32) {
+  if r & 1i32 != 0i32 || r == 0i32 { return }
+  let at: i32 = (REACHED + (r.to_u32() >> 6u32)).to_i32()
+  let (bits, bit): (i32, i32) = (field8u(m, at, 0u64), 1i32 << (r >> 3i32 & 7i32))
+  if bits & bit != 0i32 { return }
+  set_field8(mut m, at, 0u64, bits | bit)
+  let type: i32 = field32(m, r, 0u64)
+  let size: u32 = OBJECT_TYPES[type.to_u32().to_u64()].size
+  if OBJECT_TYPES[type.to_u32().to_u64()].is_array { size = 8u32 + (field32(m, r, 4u64).to_u32() << OBJECT_TYPES[type.to_u32().to_u64()].shift) }
+  let (line, last): (u32, u32) = (r.to_u32() >> 8u32, r.to_u32() + size - 1u32 >> 8u32)
+  set_field8(mut m, (TAKEN + line).to_i32(), 0u64, 1i32)
+  if last != line { take_lines(mut m, line + 1u32 << 8u32, last + 1u32 << 8u32) }
+  if OBJECT_TYPES[type.to_u32().to_u64()].count != 0u32 { open.push(r) }
+}
+
+/// Goes on from everything in `open`.
+@overflow(wrap)
+priv fn reach_all(mut m: [u8], mut open: Vec<i32>) {
+  while (try open.pop()) is .Ok(r) {
+    let type: u64 = field32(m, r, 0u64).to_u32().to_u64()
+    let (first, count): (u32, u32) = (OBJECT_TYPES[type].first, OBJECT_TYPES[type].count)
+    if OBJECT_TYPES[type].is_array {
+      let n: i32 = field32(m, r, 4u64)
+      if OBJECT_TYPES[type].shift == 3u32 {
+        for i in 0i32..n { let x: i32 = inner(field64(m, r + i * 8i32, 8u64)); reach(mut m, mut open, x) }
+      } else {
+        for i in 0i32..n { let x: i32 = field32(m, r + i * 4i32, 8u64); reach(mut m, mut open, x) }
+      }
+      continue
+    }
+    for i in first..first + count {
+      let place: u32 = OBJECT_REFERENCES[i.to_u64()]
+      // An odd one is for a reference of the host, which may be one of an object.
+      let x: i32 = if place & 1u32 == 0u32 { field32(m, r + place.to_i32(), 0u64) } else { inner(field64(m, r + place.to_i32(), 7u64)) }
+      reach(mut m, mut open, x)
+    }
+  }
+}
+
+/// Finds the lines of all objects that can still be reached. All others are free. Nothing moves.
+@overflow(wrap)
+priv fn collect(mut m: [u8], mut g: G, sp: i32) {
+  let used: u64 = g.high.to_u32().to_u64()
+  std.slice.fill(mut m[REACHED.to_u64()..REACHED.to_u64() + (used >> 6u64)], 0u8)
+  std.slice.fill(mut m[TAKEN.to_u64()..TAKEN.to_u64() + (used >> 8u64)], 0u8)
+  let open: Vec<i32> = std.mem.take(mut g.open)
+  let at: i32 = STACK
+  while at != sp {
+    let r: i32 = field32(m, at, 0u64)
+    reach(mut m, mut open, r)
+    at = at + 4i32
+  }
+  for r in g.held { reach(mut m, mut open, r) }
+  reach_globals(mut m, g, mut open)
+  reach_all(mut m, mut open)
+  g.open = move open
+  g.top = 0i32
+  g.limit = 0i32
+  g.fresh = 0i32
+  g.next = HEAP.to_i32()
+  g.large = HEAP.to_i32()
+  // The next time is when as much again has been allocated.
+  let live: u64 = 0u64
+  let line: u64 = 0u64
+  while line < used >> 8u64 {
+    live = live + field64(m, (TAKEN.to_u64() + line).to_u32().to_i32(), 0u64).to_u64().popcount()
+    line = line + 8u64
+  }
+  let end: u64 = HEAP.to_u64() + (live << 9u64) + LEAST
+  if end > HEAP_END { end = HEAP_END }
+  if end > g.end.to_u32().to_u64() { g.end = end.to_u32().to_i32() }
+}
+
+// ---- arrays ----
+
+/// The place of an element, or 8 bytes before it.
+@inline(always) @overflow(wrap)
+priv fn element(m: [u8], r: i32, i: i32, shift: i32) -> i32 {
+  if i.to_u32() >= field32(m, r, 4u64).to_u32() { assert false }
+  r + (i << shift)
+}
+
+/// The place of the first of `n` elements, which are all in the array.
+@inline(always) @overflow(wrap)
+priv fn elements(m: [u8], r: i32, i: i32, n: i32, shift: u64) -> u64 {
+  if r == 0i32 { assert false }
+  assert i.to_u32().to_u64() + n.to_u32().to_u64() <= field32(m, r, 4u64).to_u32().to_u64()
+  r.to_u32().to_u64() + 8u64 + (i.to_u32().to_u64() << shift)
+}
+
+/// Fills new memory with zeros, which it is not if there was something before.
+priv fn clear(mut m: [u8], g: G, r: i32, count: i32, shift: u64) {
+  if r == g.fresh { return }
+  let at: u64 = r.to_u32().to_u64() + 8u64
+  std.slice.fill(mut m[at..at + (count.to_u32().to_u64() << shift)], 0u8)
+}
+
+/// Elements of 1, 2, 4 or 8 bytes as many times as they fit into 8.
+@inline(always) @overflow(wrap) priv fn spread8(x: i32) -> i64 { (x.to_u8().to_u64() * 72340172838076673u64).to_i64() }
+@inline(always) @overflow(wrap) priv fn spread16(x: i32) -> i64 { (x.to_u16().to_u64() * 281479271743489u64).to_i64() }
+@inline(always) @overflow(wrap) priv fn spread32(x: i32) -> i64 { (x.to_u32().to_u64() * 4294967297u64).to_i64() }
+
+@overflow(wrap)
+priv fn array_fill(mut m: [u8], r: i32, i: i32, value: i64, n: i32, shift: u64) {
+  let at: u64 = elements(m, r, i, n, shift)
+  let (all, bytes): (u64, u64) = (value.to_u64(), n.to_u32().to_u64() << shift)
+  let k: u64 = 0u64
+  while bytes - k >= 8u64 {
+    std.bytes.store_u64_le_slice(mut m[at + k..LEN], 0u64, all)
+    k = k + 8u64
+  }
+  // The first bytes of `all` are what comes next, whatever the size of an element is.
+  while k < bytes {
+    m[at + k] = (all >> ((k & 7u64) * 8u64)).to_u8()
+    k = k + 1u64
+  }
+}
+
+priv fn array_copy(mut m: [u8], a: i32, i: i32, b: i32, j: i32, n: i32, shift: u64) {
+  let to: u64 = elements(m, a, i, n, shift)
+  let from: u64 = elements(m, b, j, n, shift)
+  std.slice.copy_within(mut m, to, from, n.to_u32().to_u64() << shift)
+}
+
+/// Copies from a data segment, of which `size` bytes are left from `from` on in `all`.
+priv fn array_data(mut m: [u8], r: i32, i: i32, all: [u8], from: u64, size: i32, s: i32, n: i32, shift: u64) {
+  let to: u64 = elements(m, r, i, n, shift)
+  let (at, bytes): (u64, u64) = (from + s.to_u32().to_u64(), n.to_u32().to_u64() << shift)
+  assert s.to_u32().to_u64() + bytes <= size.to_u32().to_u64()
+  let _n: u64 = std.slice.copy_from(mut m[to..to + bytes], all[at..at + bytes])
+}
+
+/// Copies from an element segment, of which `size` items are left.
+priv fn array_items32(mut m: [u8], r: i32, i: i32, all: [i32], size: i32, s: i32, n: i32) {
+  let to: u64 = elements(m, r, i, n, 2u64)
+  let from: u64 = s.to_u32().to_u64()
+  assert from + n.to_u32().to_u64() <= size.to_u32().to_u64()
+  for k in 0u64..n.to_u32().to_u64() { std.bytes.store_u32_le_slice(mut m, to + k * 4u64, all[from + k].to_u32()) }
+}
+priv fn array_items64(mut m: [u8], r: i32, i: i32, all: [i64], size: i32, s: i32, n: i32) {
+  let to: u64 = elements(m, r, i, n, 3u64)
+  let from: u64 = s.to_u32().to_u64()
+  assert from + n.to_u32().to_u64() <= size.to_u32().to_u64()
+  for k in 0u64..n.to_u32().to_u64() { std.bytes.store_u64_le_slice(mut m, to + k * 8u64, all[from + k].to_u64()) }
+}

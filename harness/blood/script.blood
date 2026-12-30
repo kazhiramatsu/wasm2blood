@@ -68,6 +68,12 @@ priv fn expected(kind: str, text: str) -> Option<(u64, u64)> {
 
 /// All that are right, or nothing if one is neither a number nor a vector.
 fn Constant.patterns(c: Constant) -> Option<Vec<Pattern>> {
+    if c.kind == "externref" && (c.value is .None || c.text() == "any") {
+        // Any but null: at least one bit is set.
+        let bits: Vec<Pattern> = []
+        for n in 0u32..64 { bits.push(Pattern { mask: Bits { low: 1u64 << n }, want: Bits { low: 1u64 << n } }) }
+        return .Some(bits)
+    }
     if c.kind != "either" { return .Some([c.pattern()?]) }
     let all: Vec<Pattern> = []
     for value in c.values { all.push(value.pattern()?) }
@@ -138,8 +144,7 @@ fn Test.binary(t: Test, step: Step) -> Option<str> {
     if step.module_type == .Some("text") { .None } else { .Some("${t.dir}/$file") }
 }
 
-/// Makes these files from the official tests, and says which of the modules that are meant to be invalid are valid by now.
-/// The part of the target folder is for one `mode` only, if that is not empty: so several can run at the same time.
+/// Makes these files from the official tests. The part of the target folder is for one `mode` only, if that is not empty: so several can run at the same time.
 fn Tools.official_tests(t: Tools, only: Vec<str>, mode: str) -> Vec<Test> needs { Machine } fails { Failure } {
     t.scripts(t.official(), t.programs("official$mode"), only)?
 }

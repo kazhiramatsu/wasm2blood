@@ -1,0 +1,594 @@
+namespace wasm2blood
+
+// Which references a function still needs while objects are collected.
+//
+// The collector cannot see the variables of a function. So before a call that may make an object, a function writes what it needs
+// after the call into memory, from `sp` on, where every such variable has a place of its own, its *home*. The function that is called
+// gets the end of these homes as its own `sp`. Where the function makes an object itself, it writes them only if there is no room.
+//
+// A variable is only written if its home has something else, and before a loop if the loop does not change it. That is a question of
+// which way led there, and what is needed afterwards one of which ways go on, so both are found out on the graph of the basic blocks.
+//
+// The collector looks at all homes up to `sp`, so each has to have something that was right at the last collection, or null. Nothing
+// moves, so what a variable has stays as it is.
+
+/// A variable that may refer to an object. `node` is a `LOCAL` or a `SLOT`. `kind` is the `c` of a [[SAVE]]: every value of an exception
+/// that may be a reference counts as a variable.
+@derive(Copy)
+priv struct Holder { node: Node, kind: u32 }
+
+/// What happens to the variables in a block, in this order.
+@derive(Copy)
+priv enum Event {
+    /// The variable with this home gets another value.
+    Change { home: u32 }
+    /// Objects may be collected in statement `id`. What is needed afterwards is a run of `sets` that starts at `needed`. `always`: whatever
+    /// is not at home has to go there, even if there is enough room.
+    Collection { id: NodeId, needed: u32, always: bool }
+}
+
+pub struct Roots {
+    priv holders: Vec<Holder> = []
+    /// The first of a local, and for each slot of an object, an `externref` and an exception.
+    priv of_local: Vec<u32> = []
+    priv of_slot: Vec<u32> = []
+    /// Words of 64 bits in a set of holders.
+    priv width: u32 = 0
+    /// Sets of holders for each block: those that are read before anything else is assigned to them, those that are assigned, and those
+    /// that are needed at its start.
+    priv read_first: Vec<u64> = []
+    priv assigned: Vec<u64> = []
+    priv needed: Vec<u64> = []
+    /// The set being worked on.
+    priv now: Vec<u64> = []
+    /// Points in the order of the blocks, each from its last one to the first.
+    priv points: Vec<Point> = []
+    priv sets: Vec<u64> = []
+    /// The home of each holder, or `NONE`, and the holder of each home.
+    priv homes: Vec<u32> = []
+    priv residents: Vec<u32> = []
+    priv events: Vec<Event> = []
+    /// Where the events of each block start.
+    priv starts: Vec<u32> = []
+    /// Sets of homes at the end of each block: those that the collector may look at, and those that have what the variable has.
+    priv valid: Vec<u64> = []
+    priv equal: Vec<u64> = []
+    /// For the first block of a loop, the homes that calls in it need.
+    priv in_loop: Vec<u64> = []
+    /// The blocks that lead to each block: a run of `edges`.
+    priv ends: Vec<u32> = []
+    priv edges: Vec<u32> = []
+    priv saves: Vec<NodeId> = []
+}
+
+@derive(Copy)
+priv struct Point { block: u32, at: u32, set: u32, always: bool }
+
+priv fn zeros(mut items: Vec<u64>, count: u64) {
+    items.clear()
+    for _ in 0..count { items.push(0) }
+}
+
+/// Which kind of slot: one for each place that [[Ty.is_held]] or an exception has.
+@inline
+priv fn slot_kind(place: u32) -> Option<u32> { match place { 6 => .Some(0), 7 => .Some(1), 5 => .Some(2), _ => .None } }
+
+/// Finds the homes for a function that may collect, and puts the [[SAVE]]s into its body.
+fn Lower.find_roots(mut w: Lower, m: Module, body: ListId) {
+    let s = std.mem.replace(mut w.structure, Structure {})
+    let r = std.mem.replace(mut w.roots, Roots {})
+    s.read(w.ir, body)
+    s.finish(.Stop)
+    r.find_holders(w.ir, m, w.locals, s)
+    if !r.holders.is_empty() && r.find_needed(w.ir, w.collects, mut s) {
+        r.find_events(w.ir, s)
+        r.go_forward(mut s, w.ir)
+        r.rewrite(mut w.ir, s)
+    }
+    w.structure = move s
+    w.roots = move r
+}
+
+// ---- which variables there are ----
+
+priv fn Roots.hold(mut r: Roots, m: Module, node: Node, ty: Ty) -> u32 {
+    if ty.place() == 5 {
+        if m.held_words.is_empty() { return NONE }
+        let first = r.holders.len().to_u32()
+        for i in 0..m.held_words.len().to_u32() { r.holders.push(Holder { node, kind: 2 + i }) }
+        return first
+    }
+    if !m.is_held(ty) { return NONE }
+    r.holders.push(Holder { node, kind: if ty.place() == OF_HOST { 1 } else { 0 } })
+    r.holders.len().to_u32() - 1
+}
+
+priv fn Roots.hold_slot(mut r: Roots, m: Module, slot: u32, place: u32) {
+    let .Some(kind) = slot_kind(place) else { return }
+    let at = slot * 3 + kind
+    while r.of_slot.len() <= at { r.of_slot.push(NONE) }
+    if r.of_slot[at] == NONE { r.of_slot[at] = r.hold(m, Node { kind: SLOT, a: slot, b: place }, TYPES[place]) }
+}
+
+/// Every slot that is read has something assigned to it.
+priv fn Roots.find_holders(mut r: Roots, ir: Arena, m: Module, locals: Vec<Ty>, s: Structure) {
+    r.holders.clear()
+    r.of_local.clear()
+    r.of_slot.clear()
+    for i in 0..locals.len() {
+        let first = r.hold(m, Node { kind: LOCAL, a: i.to_u32() }, locals[i])
+        r.of_local.push(first)
+    }
+    for id in s.flow {
+        let n = inner_statement(ir, ir.get(id))
+        match n.kind {
+            SET_SLOT => r.hold_slot(m, n.a, n.b)
+            NEW => r.hold_slot(m, n.a, 6)
+            SET_SLOTS => for i in 0..ir.count(list_id(n.a)) {
+                let slot = ir.get(ir.item(list_id(n.a), i))
+                r.hold_slot(m, slot.a, slot.b)
+            }
+            _ => ()
+        }
+    }
+    r.width = (r.holders.len().to_u32() + 63) / 64
+}
+
+/// What a [[TRY_CALL]] is about.
+@inline
+priv fn inner_statement(ir: Arena, n: Node) -> Node { if n.kind == TRY_CALL { ir.get(node_id(n.a)) } else { n } }
+
+/// The first holder of a variable, or `NONE`.
+@inline
+priv fn Roots.holder(r: Roots, n: Node) -> u32 {
+    if n.kind == LOCAL { return r.of_local[n.a] }
+    let .Some(kind) = slot_kind(n.b) else { return NONE }
+    let at = n.a.to_u64() * 3 + kind.to_u64()
+    if at < r.of_slot.len() { r.of_slot[at] } else { NONE }
+}
+
+// ---- what is needed later ----
+
+/// The one after the last holder of a variable, of which an exception may have several.
+priv fn Roots.end_of(r: Roots, first: u32) -> u32 {
+    let end = first + 1
+    if r.holders[first].kind == 2 { while end < r.holders.len() && r.holders[end].kind > 2 { end += 1 } }
+    end
+}
+
+/// Adds a variable to the set, or takes it out.
+@inline
+priv fn Roots.mark(mut r: Roots, n: Node, add: bool) {
+    let first = r.holder(n)
+    if first == NONE { return }
+    for i in first..r.end_of(first) {
+        let bit = 1u64 << (i & 63)
+        r.now[i / 64] = if add { r.now[i / 64] | bit } else { r.now[i / 64] & ~bit }
+    }
+}
+
+priv fn Roots.read_list(mut r: Roots, ir: Arena, list: ListId) { for i in 0..ir.count(list) { r.read(ir, ir.item(list, i)) } }
+
+/// Adds all variables that a value or a statement reads.
+priv fn Roots.read(mut r: Roots, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind == LOCAL || n.kind == SLOT {
+        r.mark(n, true)
+        return
+    }
+    let parts = parts_of(n)
+    for i in 0u32..3 {
+        let raw = if i == 0 { n.a } else if i == 1 { n.b } else { n.c }
+        if parts >> i & 1 != 0 { r.read(ir, node_id(raw)) }
+        if parts >> (i + 3) & 1 != 0 { r.read_list(ir, list_id(raw)) }
+    }
+}
+
+/// Which of `a`, `b` and `c` are values, bits 0 to 2, and which are lists of values, bits 3 to 5.
+priv fn parts_of(n: Node) -> u32 {
+    if n.kind >= 0x45 && n.kind <= 0xc4 { return if SIGNATURES[n.kind].count == 2 { 3 } else { 1 } }
+    if n.kind >= 0x28 && n.kind <= 0x3e { return if n.kind >= 0x36 { 6 } else { 2 } }
+    if n.kind >= VECTOR { return shape_at(n.kind).operands() }
+    match n.kind {
+        TUPLE | MEM_INIT | TABLE_INIT | TABLE_COPY | TABLE_FILL | TABLE_GROW | SET_ELEMENT | ARRAY_FILL | ARRAY_COPY | ARRAY_DATA | ARRAY_ITEMS => 8
+        DOUBLE | THROW | ATOMIC | CALL => 16
+        NEW => 32
+        CALL_INDIRECT => 34
+        SELECT | MEM_COPY | MEM_FILL => 7
+        TABLE_SET | SET_FIELD | ELEMENT => 3
+        SET_LOCAL | SET_GLOBAL | SET_SLOTS => 2
+        SET_SLOT => 4
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | SOME | EVAL | RETURN | TABLE_GET | FIELD | IS | TO_ANY | TO_EXTERN | HOMES | PART => 1
+        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => 1
+        _ => 0
+    }
+}
+
+/// Takes out what a statement assigns to.
+priv fn Roots.assign(mut r: Roots, ir: Arena, n: Node) {
+    match n.kind {
+        SET_LOCAL => r.mark(Node { kind: LOCAL, a: n.a }, false)
+        SET_SLOT => r.mark(Node { kind: SLOT, a: n.a, b: n.b }, false)
+        NEW => r.mark(Node { kind: SLOT, a: n.a, b: 6 }, false)
+        SET_SLOTS => for i in 0..ir.count(list_id(n.a)) { r.mark(ir.get(ir.item(list_id(n.a), i)), false) }
+        _ => ()
+    }
+}
+
+/// The call that a statement consists of, if any.
+priv fn call_in(ir: Arena, n: Node) -> Option<NodeId> {
+    let value = node_id(match n.kind { SET_SLOT => n.c, SET_LOCAL | SET_SLOTS => n.b, EVAL => n.a, _ => { return .None } })
+    if ir.get(value).kind is CALL | CALL_INDIRECT | TO_ANY { .Some(value) } else { .None }
+}
+
+priv fn may_collect(ir: Arena, collects: Reached, n: Node) -> bool {
+    if n.kind == NEW { return true }
+    let .Some(id) = call_in(ir, n) else { return false }
+    let call = ir.get(id)
+    match call.kind { CALL => collects.func(call.a), CALL_INDIRECT => collects.way(call.a), _ => true }
+}
+
+priv fn Roots.copy_now(r: Roots, mut to: Vec<u64>) { for i in 0..r.width { to.push(r.now[i]) } }
+
+/// Finds the points where objects may be collected and what is needed after them. Says whether there is anything.
+priv fn Roots.find_needed(mut r: Roots, ir: Arena, collects: Reached, mut s: Structure) -> bool {
+    let (count, width) = (s.blocks.len(), r.width.to_u64())
+    r.points.clear()
+    r.sets.clear()
+    for b in 0..count {
+        let block = s.blocks[b]
+        for i in block.first..block.last { if may_collect(ir, collects, inner_statement(ir, ir.get(s.flow[i]))) { r.points.push(Point { block: b.to_u32(), at: i, set: 0, always: false }) } }
+    }
+    if r.points.is_empty() { return false }
+    // What a block does as a whole, from its end.
+    zeros(mut r.now, width)
+    r.read_first.clear()
+    r.assigned.clear()
+    for b in 0..count {
+        for i in 0..width { r.now[i] = ~0u64 }
+        r.go_back(ir, s, b.to_u32(), false)
+        // What is left was neither assigned to nor read, or read first.
+        let start = r.read_first.len()
+        r.copy_now(mut r.read_first)
+        for i in 0..width { r.now[i] = 0 }
+        r.go_back(ir, s, b.to_u32(), false)
+        for i in 0..width {
+            r.assigned.push(~r.read_first[start + i])
+            r.read_first[start + i] = r.now[i]
+        }
+    }
+    zeros(mut r.needed, count * width)
+    let changed = true
+    while changed {
+        changed = false
+        for k in 0..count {
+            let b = count - 1 - k
+            r.after(ir, mut s, b.to_u32())
+            for i in 0..width {
+                let new = r.read_first[b * width + i] | r.now[i] & ~r.assigned[b * width + i]
+                if new != r.needed[b * width + i] {
+                    r.needed[b * width + i] = new
+                    changed = true
+                }
+            }
+        }
+    }
+    let all = r.points.len()
+    let next = all
+    for k in 0..count {
+        let b = count - 1 - k
+        if next == 0 || r.points[next - 1].block != b.to_u32() { continue }
+        r.after(ir, mut s, b.to_u32())
+        r.go_back(ir, s, b.to_u32(), true)
+        while next > 0 && r.points[next - 1].block == b.to_u32() { next -= 1 }
+    }
+    std.slice.any<u64>(r.sets, { set => set != 0 })
+}
+
+/// What is needed at the end of a block.
+priv fn Roots.after(mut r: Roots, ir: Arena, mut s: Structure, block: u32) {
+    let width = r.width.to_u64()
+    for i in 0..width { r.now[i] = 0 }
+    s.successors(ir, block)
+    for way in s.ways { for i in 0..width { r.now[i] |= r.needed[way.to.to_u64() * width + i] } }
+}
+
+/// Goes from the end of a block to its start. With `note`, the sets for its points are kept.
+priv fn Roots.go_back(mut r: Roots, ir: Arena, s: Structure, block: u32, note: bool) {
+    let b = s.blocks[block]
+    match b.end {
+        .Branch { cond, .. } => r.read(ir, cond)
+        .Table { index, .. } => r.read(ir, index)
+        _ => ()
+    }
+    let point = 0u64
+    if note { point = std.slice.partition_point<Point>(r.points, { p => p.block <= block }) }
+    let at = b.last
+    while at > b.first {
+        at -= 1
+        let n = inner_statement(ir, ir.get(s.flow[at]))
+        r.assign(ir, n)
+        if note && point > 0 && r.points[point - 1].block == block && r.points[point - 1].at == at {
+            point -= 1
+            // The operands are read when there is room.
+            if n.kind == NEW { r.read_list(ir, list_id(n.c)) }
+            r.points[point].set = r.sets.len().to_u32()
+            r.points[point].always = n.kind != NEW
+            r.copy_now(mut r.sets)
+        }
+        if parts_of(n) != 0 { r.read(ir, s.flow[at]) }
+    }
+}
+
+// ---- homes ----
+
+/// The variables that are needed most often get the first homes. From here on, sets have a bit for each home.
+priv fn Roots.find_events(mut r: Roots, ir: Arena, s: Structure) {
+    let width = r.width.to_u64()
+    let counts: Vec<u32> = Vec.filled(r.holders.len(), 0u32)
+    for i in 0..r.sets.len() {
+        let set = r.sets[i]
+        while set != 0 {
+            counts[i % width * 64 + set.trailing_zeros()] += 1
+            set &= set - 1
+        }
+    }
+    r.residents.clear()
+    for h in 0..r.holders.len().to_u32() { if counts[h] > 0 { r.residents.push(h) } }
+    r.residents.sort_by { a, b => if counts[a] == counts[b] { a.cmp(b) } else { counts[b].cmp(counts[a]) } }
+    r.homes.clear()
+    for _ in 0..r.holders.len() { r.homes.push(NONE) }
+    for i in 0..r.residents.len().to_u32() { r.homes[r.residents[i]] = i }
+    r.renumber(mut r.sets)
+    r.renumber(mut r.needed)
+
+    r.events.clear()
+    r.starts.clear()
+    let point = 0u64
+    for b in 0..s.blocks.len() {
+        r.starts.push(r.events.len().to_u32())
+        for at in s.blocks[b].first..s.blocks[b].last {
+            let n = inner_statement(ir, ir.get(s.flow[at]))
+            if point < r.points.len() && r.points[point].at == at && r.points[point].block.to_u64() == b {
+                r.events.push(.Collection { id: s.flow[at], needed: r.points[point].set, always: r.points[point].always })
+                point += 1
+            }
+            match n.kind {
+                SET_LOCAL => r.note_change(Node { kind: LOCAL, a: n.a })
+                SET_SLOT => r.note_change(Node { kind: SLOT, a: n.a, b: n.b })
+                NEW => r.note_change(Node { kind: SLOT, a: n.a, b: 6 })
+                SET_SLOTS => for i in 0..ir.count(list_id(n.a)) { r.note_change(ir.get(ir.item(list_id(n.a), i))) }
+                _ => ()
+            }
+        }
+    }
+    r.starts.push(r.events.len().to_u32())
+}
+
+priv fn Roots.renumber(r: Roots, mut sets: Vec<u64>) {
+    let width = r.width.to_u64()
+    let old: Vec<u64> = Vec.filled(width, 0u64)
+    let first = 0u64
+    while first < sets.len() {
+        for i in 0..width {
+            old[i] = sets[first + i]
+            sets[first + i] = 0
+        }
+        for i in 0..width {
+            while old[i] != 0 {
+                let home = r.homes[i * 64 + old[i].trailing_zeros()]
+                old[i] &= old[i] - 1
+                if home != NONE { sets[first + (home / 64).to_u64()] |= 1u64 << (home & 63) }
+            }
+        }
+        first += width
+    }
+}
+
+priv fn Roots.note_change(mut r: Roots, n: Node) {
+    let first = r.holder(n)
+    if first == NONE { return }
+    for i in first..r.end_of(first) { if r.homes[i] != NONE { r.events.push(.Change { home: r.homes[i] }) } }
+}
+
+// ---- what is at home ----
+
+/// How many homes there are for a set: up to the last one in it.
+priv fn Roots.extent(r: Roots, sets: Vec<u64>, first: u32) -> u32 {
+    let i = r.width
+    while i > 0 {
+        i -= 1
+        if sets[first + i] != 0 { return i * 64 + 64 - sets[first + i].leading_zeros().to_u32() }
+    }
+    0
+}
+
+/// The part of a word of a set that is below `extent`.
+@inline
+priv fn below(extent: u32, word: u32) -> u64 { if extent >= word * 64 + 64 { ~0u64 } else if extent <= word * 64 { 0 } else { (1u64 << (extent - word * 64)) - 1 } }
+
+/// Whether `block` is inside the loop that starts with `head`.
+priv fn is_in_loop(s: Structure, block: u32, head: u32) -> bool {
+    let at = s.blocks[block].inside
+    while at != NONE {
+        if at == head { return true }
+        at = s.around[at]
+    }
+    false
+}
+
+priv fn Roots.go_forward(mut r: Roots, mut s: Structure, ir: Arena) {
+    let (count, width) = (s.blocks.len(), r.width.to_u64())
+    // Who leads where.
+    r.ends.clear()
+    for _ in 0..count + 1 { r.ends.push(0) }
+    for b in 0..count.to_u32() {
+        s.successors(ir, b)
+        for way in s.ways { r.ends[way.to + 1] += 1 }
+    }
+    for b in 0..count { r.ends[b + 1] += r.ends[b] }
+    r.edges.clear()
+    for _ in 0..r.ends[count] { r.edges.push(0) }
+    let next = r.ends.clone()
+    for b in 0..count.to_u32() {
+        s.successors(ir, b)
+        for way in s.ways {
+            r.edges[next[way.to]] = b
+            next[way.to] += 1
+        }
+    }
+    zeros(mut r.in_loop, count * width)
+    for p in r.points {
+        if !p.always { continue }
+        let head = s.blocks[p.block].inside
+        while head != NONE {
+            for i in 0..width { r.in_loop[head.to_u64() * width + i] |= r.sets[p.set.to_u64() + i] }
+            head = s.around[head]
+        }
+    }
+    // Everything is right until some way there says otherwise.
+    r.valid.clear()
+    r.equal.clear()
+    for _ in 0..count * width {
+        r.valid.push(~0u64)
+        r.equal.push(~0u64)
+    }
+    let changed = true
+    let (valid, equal, before): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    while changed {
+        changed = false
+        for b in 0..count {
+            r.at_start(s, b.to_u32(), mut valid, mut equal, mut before)
+            for e in r.starts[b]..r.starts[b + 1] {
+                match r.events[e] {
+                    .Change(home) => { equal[home / 64] = equal[home / 64] & ~(1u64 << (home & 63)) }
+                    .Collection { needed, always, .. } => r.collected(needed, always, mut valid, mut equal)
+                }
+            }
+            for i in 0..width {
+                let at = b * width + i
+                if valid[i] == r.valid[at] && equal[i] == r.equal[at] { continue }
+                r.valid[at] = valid[i]
+                r.equal[at] = equal[i]
+                changed = true
+            }
+        }
+    }
+}
+
+/// What holds after a collection for which the needed ones were written.
+priv fn Roots.collected(r: Roots, needed: u32, always: bool, mut valid: Vec<u64>, mut equal: Vec<u64>) {
+    let extent = r.extent(r.sets, needed)
+    for i in 0..r.width {
+        let mask = below(extent, i)
+        // If there was room, nothing was written.
+        valid[i] = if always { mask } else { valid[i] & mask }
+        equal[i] = (if always { equal[i] | r.sets[needed + i] } else { equal[i] }) & mask
+    }
+}
+
+/// What holds at the start of a block, whichever way led there. `before` is what was at home before a loop: what is in `equal` besides
+/// that is written then.
+priv fn Roots.at_start(r: Roots, s: Structure, block: u32, mut valid: Vec<u64>, mut equal: Vec<u64>, mut before: Vec<u64>) {
+    let width = r.width.to_u64()
+    valid.clear()
+    equal.clear()
+    before.clear()
+    let is_head = s.blocks[block].inside == block
+    for i in 0..width {
+        let word = if block == 0 { 0 } else { ~0u64 }
+        let (v, e, old_v, old_e) = (word, word, word, word)
+        for k in r.ends[block]..r.ends[block + 1] {
+            let from = r.edges[k]
+            let at = from.to_u64() * width + i
+            if is_head && !is_in_loop(s, from, block) {
+                old_v &= r.valid[at]
+                old_e &= r.equal[at]
+            } else {
+                v &= r.valid[at]
+                e &= r.equal[at]
+            }
+        }
+        if is_head {
+            let at = block.to_u64() * width + i
+            e &= old_e | r.in_loop[at] & r.needed[at]
+            v &= old_v | e
+        }
+        valid.push(v)
+        equal.push(e)
+        before.push(old_e)
+    }
+}
+
+// ---- output ----
+
+priv fn Roots.save(mut r: Roots, mut ir: Arena, home: u32, held: bool) {
+    let holder = r.holders[r.residents[home]]
+    let node = if held { ir.node(holder.node).raw } else { NOTHING_HELD }
+    r.saves.push(ir.node(Node { kind: SAVE, a: node, b: home, c: holder.kind }))
+}
+
+/// Puts what has to be written before statement `id` there.
+priv fn Roots.put_before(mut r: Roots, mut ir: Arena, id: NodeId) {
+    if r.saves.is_empty() { return }
+    let count = r.saves.len().to_u32()
+    let list = ir.list(count + 1)
+    for i in 0..count { ir.set_item(list, i, r.saves[i]) }
+    let same = ir.node(ir.get(id))
+    ir.set_item(list, count, same)
+    ir.set(id, Node { kind: SEQ, a: list.raw })
+}
+
+priv fn Roots.rewrite(mut r: Roots, mut ir: Arena, s: Structure) {
+    let (valid, equal, before): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for b in 0..s.blocks.len() {
+        r.at_start(s, b.to_u32(), mut valid, mut equal, mut before)
+        for e in r.starts[b]..r.starts[b + 1] {
+            match r.events[e] {
+                .Change(home) => { equal[home / 64] = equal[home / 64] & ~(1u64 << (home & 63)) }
+                .Collection { id, needed, always } => {
+                    let extent = r.extent(r.sets, needed)
+                    r.saves.clear()
+                    for home in 0..extent {
+                        let (word, bit) = (home / 64, 1u64 << (home & 63))
+                        if r.sets[needed + word] & bit != 0 {
+                            if equal[word] & bit == 0 { r.save(mut ir, home, true) }
+                        } else if valid[word] & bit == 0 {
+                            r.save(mut ir, home, false)
+                        }
+                    }
+                    r.collected(needed, always, mut valid, mut equal)
+                    let n = inner_statement(ir, ir.get(id))
+                    if n.kind == NEW {
+                        let more = ir.item(list_id(n.c), 0)
+                        let list = ir.list(r.saves.len().to_u32())
+                        for i in 0..r.saves.len().to_u32() { ir.set_item(list, i, r.saves[i]) }
+                        ir.set(more, Node { a: list.raw, b: extent, ..ir.get(more) })
+                        continue
+                    }
+                    if call_in(ir, n) is .Some(call) { set_homes(mut ir, call, extent) }
+                    r.put_before(mut ir, id)
+                }
+            }
+        }
+    }
+    for l in s.loops {
+        r.at_start(s, l.head, mut valid, mut equal, mut before)
+        r.saves.clear()
+        for home in 0..r.residents.len().to_u32() { if (equal[home / 64] & ~before[home / 64]) >> (home & 63) & 1 != 0 { r.save(mut ir, home, true) } }
+        r.put_before(mut ir, l.id)
+    }
+}
+
+priv fn set_homes(mut ir: Arena, call: NodeId, extent: u32) {
+    let n = ir.get(call)
+    match n.kind {
+        CALL => ir.set(call, Node { c: extent, ..n })
+        TO_ANY => ir.set(call, Node { b: extent, ..n })
+        _ => {
+            if extent == 0 { return }
+            let index = ir.node(Node { kind: HOMES, a: n.b, b: extent })
+            ir.set(call, Node { b: index.raw, ..n })
+        }
+    }
+}

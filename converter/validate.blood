@@ -159,6 +159,12 @@ pub struct Validator {
     tails: Vec<Tail> = []
     /// Whether any body so far may hold an exception.
     exceptions: bool = false
+    /// Whether the last body makes objects. The others are about all bodies so far; see [[Calls]].
+    allocates: bool = false
+    objects: bool = false
+    takes_items: bool = false
+    mixes: bool = false
+    tests: Vec<u32> = []
     /// Calls behind something that cannot be translated do not count: the function becomes a trap.
     priv scanning: bool = false
 }
@@ -186,6 +192,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.old_tries.clear()
     v.risks.clear()
     v.throws = false
+    v.allocates = false
     if v.exposed.is_empty() && !m.tags.is_empty() { v.exposed = Vec.filled(m.funcs.len(), 0u32) }
     if v.written.len() != m.tables.len() {
         v.written = Vec.filled(m.tables.len(), false)
@@ -237,7 +244,7 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
 }
 
 @inline
-priv fn Validator.note_type(mut v: Validator, ty: Ty) { if ty.is_exception() { v.exceptions = true } }
+fn Validator.note_type(mut v: Validator, ty: Ty) { if ty.is_exception() { v.exceptions = true } }
 
 /// Whether exceptions with this tag, or all of them for `ALL_TAGS`, are caught in the same function.
 priv fn Validator.is_caught(v: Validator, tag: u32) -> bool {
@@ -675,14 +682,13 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             if index >= m.funcs.len() { fail Fault.Index }
             if m.declared.is_empty() || !m.declared[index] { fail Fault.Declared }
             v.references.push(index)
-            v.stack.push(reference(m.funcs[index], false))
+            v.stack.push(m.reference(m.funcs[index], false))
         }
         0xfc => return v.prefixed(m, mut r)?
         0xfd => v.vector(m, mut r)?
         0xfe => v.atomic(m, mut r)?
         0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x18 | 0x19 | 0x1f => v.exception(m, mut r, op, func)?
-        // The other proposals. A function that uses one is replaced or refused, never translated.
-        0xfb => return false
+        0xfb => v.object(m, mut r)?
         _ => fail Fault.Opcode
     }
     true

@@ -6,11 +6,11 @@ namespace wasm2blood
 pub enum Ty { I32, I64, F32, F64, V128, FuncRef, ExternRef, ExnRef, Exn, OtherRef, Any, Ref(u32) }
 
 /// The types of variables, by [[Ty.place]].
-const TYPES: [Ty; 6] = [.I32, .I64, .F32, .F64, .V128, .ExnRef]
-const TYPE_NAMES: [str; 6] = ["i32", "i64", "f32", "f64", "simd<u8, 16>", "Exception"]
-const TYPE_ZEROS: [str; 6] = ["0i32", "0i64", "0.0f32", "0.0f64", "std.simd.u8x16.splat(0u8)", "NO_EXCEPTION"]
+const TYPES: [Ty; 8] = [.I32, .I64, .F32, .F64, .V128, .ExnRef, .Ref(ANY * 2 + 1), .ExternRef]
+const TYPE_NAMES: [str; 8] = ["i32", "i64", "f32", "f64", "simd<u8, 16>", "Exception", "i32", "i64"]
+const TYPE_ZEROS: [str; 8] = ["0i32", "0i64", "0.0f32", "0.0f64", "std.simd.u8x16.splat(0u8)", "NO_EXCEPTION", "0i32", "0i64"]
 /// As a part of names.
-const TYPE_WORDS: [str; 6] = ["i32", "i64", "f32", "f64", "v128", "exn"]
+const TYPE_WORDS: [str; 8] = ["i32", "i64", "f32", "f64", "v128", "exn", "ref", "ext"]
 
 @inline
 fn Ty.index(t: Ty) -> u64 {
@@ -30,18 +30,35 @@ fn Ty.index(t: Ty) -> u64 {
     }
 }
 
+const AN_OBJECT: u64 = 6
+const OF_HOST: u64 = 7
+
 /// How a value is stored: a `funcref` as an `i32`, 0 for null or the number of a function plus one, and an `externref` as an `i64`,
-/// 0 for null or whatever the host makes of it. An `exnref` is the exception itself, with tag 0 for null.
+/// 0 for null or whatever the host makes of it. An `exnref` is the exception itself, with tag 0 for null. References to objects are of
+/// type `i32` too, see `runtime/objects.blood`, but have variables of their own, as the collector has to find them. So has `externref`,
+/// which an object can be turned into.
 @inline
 fn Ty.place(t: Ty) -> u64 {
     match t {
         .FuncRef => 0
         .ExnRef | .Exn => 5
-        .ExternRef | .OtherRef | .Any => 1
-        .Ref(code) => match code >> 1 { EXTERN | NO_EXTERN => 1, NO_EXN => 5, _ => 0 }
+        .ExternRef | .OtherRef | .Any => OF_HOST
+        .Ref(code) => {
+            if code & TO_FUNCTION != 0 { return 0 }
+            match code >> 1 {
+                FUNC | NO_FUNC => 0
+                EXTERN | NO_EXTERN => OF_HOST
+                EXN | NO_EXN => 5
+                _ => AN_OBJECT
+            }
+        }
         _ => t.index()
     }
 }
+
+/// Whether a value is an `i32`.
+@inline
+fn Ty.is_short(t: Ty) -> bool { t.place() == 0 || t.place() == AN_OBJECT }
 
 /// Whether it can be translated.
 @inline
@@ -51,7 +68,7 @@ fn Ty.is_known(t: Ty) -> bool { !(t is .OtherRef | .Any) }
 fn Ty.is_reference(t: Ty) -> bool { t is .FuncRef | .ExternRef | .ExnRef | .Exn | .OtherRef | .Ref(_) }
 
 @inline
-fn Ty.is_exception(t: Ty) -> bool { t is .ExnRef | .Exn || t is .Ref(code) && code >> 1 == NO_EXN }
+fn Ty.is_exception(t: Ty) -> bool { t.place() == 5 }
 
 /// Whether a variable of this type has a value from the start.
 @inline
@@ -121,6 +138,7 @@ pub enum Fault {
     DataCount
     Subtype
     Unset
+    Immutable
 }
 
 fn Fault.text(f: Fault) -> str {
@@ -139,6 +157,7 @@ fn Fault.text(f: Fault) -> str {
         .Duplicate => "duplicate export name"
         .Subtype => "a type does not match the one it extends"
         .Unset => "uninitialized local"
+        .Immutable => "immutable field or array"
         .Start => "start function has parameters or results"
         .Opcode => "unknown opcode"
         .Mismatch => "type mismatch"

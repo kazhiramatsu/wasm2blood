@@ -65,6 +65,8 @@ const DATA_DROP: u32 = 0xea
 const ELEM_DROP: u32 = 0xeb
 /// `a`: list of the operands, `b`: table, `c`: segment, or `DROPPED` if nothing of it is left, or for copies the table to copy from.
 const TABLE_INIT: u32 = 0xec
+/// Set in the number of a segment whose elements are in `G`.
+const COMPUTED: u32 = 0x8000_0000
 const TABLE_COPY: u32 = 0xed
 const TABLE_FILL: u32 = 0xee
 /// `a`: index, `b`: value, `c`: table.
@@ -78,21 +80,56 @@ const THROW_REF: u32 = 0xf3
 /// Leaves the function with that exception.
 const FAIL: u32 = 0xf4
 
+// Statements about objects.
+/// `a`: object, `b`: value, `c`: place of the field, moved up by 4 bits, and how it is stored; see `FIELDS`.
+const SET_FIELD: u32 = 0xc6
+/// `a`: list of array, index and value, `b`: how elements are stored.
+const SET_ELEMENT: u32 = 0xc8
+/// `a`: slot, `b`: number of the type, `c`: list of a `MORE`, a second item and the operands. That item has the segment in `a`, if there is
+/// one, and `DROPPED` if nothing is left of it. `b` is then the place in `G.passive`, or 1 if the elements are in `G`. In `c` is the size of
+/// a structure, or how elements are stored.
+const NEW: u32 = 0xc9
+/// Only an operand of a `NEW`. `a`: value, `b`: place in the object, `c`: how it is stored.
+const PART: u32 = 0xde
+/// Not a statement itself. `a`: list of the `SAVE`s for when objects are collected now, `b`: how many homes there are then, `c`: `FROM_...`.
+const MORE: u32 = 0xca
+/// `a`: variable, or `NOTHING_HELD` for null, `b`: its home, `c`: 0 for an object, 1 for a reference of the host that may be one, or 2 and
+/// more for a value of an exception. See roots.blood.
+const SAVE: u32 = 0xcb
+const NOTHING_HELD: u32 = 0xffff_ffff
+/// `a`: list of the operands, `b`: how elements are stored, `c`: the segment, like the second item of a `NEW`.
+const ARRAY_FILL: u32 = 0xce
+const ARRAY_COPY: u32 = 0xdb
+const ARRAY_DATA: u32 = 0xdc
+const ARRAY_ITEMS: u32 = 0xdd
+
 // Values. Loads, 0x28 to 0x35, hold the offset and the address. Arithmetic, 0x45 to 0xc4 and 0xd0 to 0xd7 (saturating
 // truncation), holds its operands.
 //
 // Instructions for vectors have kinds from `VECTOR` on. They hold their operands too, except where there is an offset, which is in
 // `a` and moves them on by one. A `v128.const` holds a list of its bits in `a`, a shuffle one of its lanes in `c`, four to an item.
-/// `a`: function, `b`: list.
+/// `a`: function, `b`: list, `c`: how many homes there are while it runs; see roots.blood.
 const CALL: u32 = 0x10
 /// `a`: kind of call, see [[Module.way]], `b`: index or reference, `c`: list.
 const CALL_INDIRECT: u32 = 0x11
+/// Only as the index or reference of a call, if there are any homes. `a`: what it is, `b`: how many.
+const HOMES: u32 = 0xda
 /// `a`: offset, `b`: list of the operands, of which the first is the address, `c`: number of the instruction.
 const ATOMIC: u32 = 0xff
 /// `a`: number of the instruction, `b`: list of the operands. Has two results.
 const DOUBLE: u32 = 0xd8
 /// `a`: reference that must not be null, `b`: [[Ty.place]] of its type.
 const SOME: u32 = 0xd9
+/// `a`: object, `b`: place of the field, `c`: how it is stored; see `FIELDS`.
+const FIELD: u32 = 0xc5
+/// `a`: array, `b`: index, `c`: how elements are stored.
+const ELEMENT: u32 = 0xc7
+/// `a`: reference, a variable or a constant, `b`: number of a type, `c`: see `IS_EQ`.
+const IS: u32 = 0xcc
+/// `a`: `externref`, `b`: how many homes there are. Only as the value of a `SET_SLOT`.
+const TO_ANY: u32 = 0xcd
+/// `a`: reference.
+const TO_EXTERN: u32 = 0xcf
 /// `a`: condition, `b` and `c`: values.
 const SELECT: u32 = 0x1b
 /// `a`: number.
@@ -144,6 +181,9 @@ fn Arena.node(mut arena: Arena, node: Node) -> NodeId {
 
 @inline
 fn Arena.get(arena: Arena, id: NodeId) -> Node { arena.nodes[id.raw] }
+
+@inline
+fn Arena.set(mut arena: Arena, id: NodeId, node: Node) { arena.nodes[id.raw] = node }
 
 /// Makes room for a list, whose items `set_item` fills in.
 @inline

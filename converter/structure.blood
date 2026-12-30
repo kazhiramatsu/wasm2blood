@@ -18,7 +18,7 @@ const NONE: u32 = 0xffff_ffff
 
 /// How a basic block ends.
 @derive(Copy)
-priv enum End {
+enum End {
     /// Leaves the function by its last statement.
     Stop
     Jump { to: u32 }
@@ -28,7 +28,10 @@ priv enum End {
 }
 
 @derive(Copy)
-priv struct Basic {
+struct Loop { head: u32, id: NodeId }
+
+@derive(Copy)
+struct Basic {
     /// Range of `flow`.
     first: u32 = 0
     last: u32 = 0
@@ -96,9 +99,9 @@ priv enum Way {
 }
 
 pub struct Structure {
-    priv blocks: Vec<Basic> = []
+    blocks: Vec<Basic> = []
     /// The statements of all blocks.
-    priv flow: Vec<NodeId> = []
+    flow: Vec<NodeId> = []
     /// Blocks that the arms of tables lead to.
     priv targets: Vec<u32> = []
     /// The block being filled, or `NONE` after a jump.
@@ -106,7 +109,9 @@ pub struct Structure {
     /// The first block of the loop being read, or `NONE`.
     priv inside: u32 = NONE
     /// For the first block of a loop, that of the loop around it.
-    priv around: Vec<u32> = []
+    around: Vec<u32> = []
+    /// Those first blocks, and the statements that the loops are.
+    loops: Vec<Loop> = []
     /// Where a jump to each label leads.
     priv labels: Vec<u32> = []
     priv reads: Vec<Read> = []
@@ -130,7 +135,7 @@ pub struct Structure {
     // Only used by `find_order`, and kept so that it need not allocate for each function.
     priv visits: Vec<Visit> = []
     priv seen: Vec<bool> = []
-    priv ways: Vec<Successor> = []
+    ways: Vec<Successor> = []
     /// How often a jump to each block will be written, jumps back aside, and those jumps: `from[b]` starts a list.
     priv times: Vec<u32> = []
     priv from: Vec<u32> = []
@@ -171,7 +176,7 @@ priv fn Structure.start(mut s: Structure, block: u32) {
     s.current = block
 }
 
-priv fn Structure.finish(mut s: Structure, end: End) {
+fn Structure.finish(mut s: Structure, end: End) {
     if s.current != NONE {
         s.blocks[s.current].last = s.flow.len().to_u32()
         s.blocks[s.current].end = end
@@ -184,7 +189,10 @@ priv fn Structure.set_label(mut s: Structure, label: u32, block: u32) {
     s.labels[label] = block
 }
 
-priv fn Structure.read(mut s: Structure, ir: Arena, body: ListId) {
+/// Collects the blocks. The first one is where the function starts. The last one stays open if the function may reach its end, which
+/// only one without a result does.
+fn Structure.read(mut s: Structure, ir: Arena, body: ListId) {
+    s.loops.clear()
     s.blocks.clear()
     s.flow.clear()
     s.targets.clear()
@@ -238,6 +246,7 @@ priv fn Structure.read_stmt(mut s: Structure, ir: Arena, id: NodeId) {
             s.reads.push(.Leave { outer: s.inside })
             while s.around.len() <= head { s.around.push(NONE) }
             s.around[head] = s.inside
+            s.loops.push(Loop { head, id })
             s.inside = head
             s.blocks[head].inside = head
             s.reads.push(.Items { list: list_id(n.b), index: 0 })
@@ -320,7 +329,7 @@ priv fn Structure.skip_empty_blocks(mut s: Structure) {
 // ---- the order of the blocks ----
 
 /// Collects in `ways` the blocks that `block` may continue with, and how often the jump to each will be written.
-priv fn Structure.successors(mut s: Structure, ir: Arena, block: u32) {
+fn Structure.successors(mut s: Structure, ir: Arena, block: u32) {
     s.ways.clear()
     match s.blocks[block].end {
         .Stop => ()
@@ -347,7 +356,7 @@ priv fn Structure.successors(mut s: Structure, ir: Arena, block: u32) {
 }
 
 @derive(Copy)
-priv struct Successor { to: u32, times: u32 }
+struct Successor { to: u32, times: u32 }
 
 /// The first block of the innermost loop around `block`. A loop is around its own first block only if `own` is set.
 priv fn Structure.loop_around(s: Structure, block: u32, own: bool) -> u32 {
