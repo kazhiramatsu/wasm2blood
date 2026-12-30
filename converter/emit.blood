@@ -1449,6 +1449,15 @@ priv fn scalar_operand(ir: Arena, id: NodeId) -> bool {
     }
 }
 
+/// A load or an atomic update. Waiting and notifying must take the lock themselves.
+priv fn scalar_access(ir: Arena, v: Node) -> bool {
+    if v.kind >= 0x28 && v.kind <= 0x35 { return scalar_operand(ir, node_id(v.b)) }
+    if v.kind != ATOMIC || v.c < FIRST_ACCESS { return false }
+    let operands = list_id(v.b)
+    for i in 0..ir.count(operands) { if !scalar_operand(ir, ir.item(operands, i)) { return false } }
+    true
+}
+
 /// End just past the last scalar access, before any call, branch, wait or
 /// operation on the page count. Lower spills operands of shared accesses.
 priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
@@ -1462,8 +1471,7 @@ priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
             accesses += 1
         } else if n.kind == SET_SLOT || n.kind == SET_LOCAL {
             let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
-            let v = ir.get(value)
-            if v.kind >= 0x28 && v.kind <= 0x35 && scalar_operand(ir, node_id(v.b)) { stop = i + 1; accesses += 1 }
+            if scalar_access(ir, ir.get(value)) { stop = i + 1; accesses += 1 }
             else if first == i || !scalar_operand(ir, value) { break }
         } else { break }
     }
