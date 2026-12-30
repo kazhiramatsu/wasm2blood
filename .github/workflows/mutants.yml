@@ -32,7 +32,10 @@ jobs:
             git apply -R "$patch"
             # A wrong answer or trap, not merely a package that does not build.
             if grep -q '^FAILED .* gave ' mutant.log; then
-              echo "found   $name ($(grep -c '^FAILED' mutant.log) wrong answers)"
+              found=$(grep -c '^FAILED' mutant.log)
+              echo "found   $name ($found wrong answers)"
+              # Fewer would be found by luck, and lost with the next change of the fuzzer.
+              if [ "$found" -lt 10 ]; then echo "WEAK    $name"; missed=1; fi
             else
               echo "MISSED  $name"; tail -3 mutant.log; missed=1
             fi

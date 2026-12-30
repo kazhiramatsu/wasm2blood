@@ -40,11 +40,13 @@ pub fn generate(random: &mut Random) -> Vec<u8> {
         let signature = signatures[FIRST as usize + index].clone();
         let mut locals = signature.params.clone();
         locals.extend((0..1 + random.below(7)).map(|_| pick(random, &TYPES)));
+        let witness = locals.len();
+        locals.push(I64);
         // Only earlier functions are called, so there is no recursion.
         let callable = signatures[..FIRST as usize + index].to_vec();
         let budget = 100 + random.below(900);
         let branchy = random.below(3) == 0;
-        let mut body = Body { out: vec![], random, signatures: callable, locals, labels: vec![], result: signature.result, budget, branchy };
+        let mut body = Body { out: vec![], random, signatures: callable, locals, labels: vec![], witness, result: signature.result, budget, branchy };
         body.function(signature.params.len());
         bodies.push(body.out);
     }
@@ -197,6 +199,8 @@ struct Body<'a> {
     locals: Vec<u8>,
     /// What a jump to each enclosing label carries. Loops are never carried anything.
     labels: Vec<Option<u8>>,
+    /// A variable that only [`Body::probe`] changes.
+    witness: usize,
     result: u8,
     /// Bytes after which only the simplest values and no statements follow, as building takes most of the time.
     budget: usize,
@@ -263,7 +267,7 @@ impl Body<'_> {
     }
 
     fn any_local(&mut self, ty: u8) -> Option<usize> {
-        let all: Vec<usize> = (0..self.locals.len()).filter(|&i| self.locals[i] == ty).collect();
+        let all: Vec<usize> = (0..self.locals.len()).filter(|&i| self.locals[i] == ty && i != self.witness).collect();
         if all.is_empty() { None } else { Some(pick(self.random, &all)) }
     }
 
@@ -277,12 +281,31 @@ impl Body<'_> {
         }
     }
 
+    /// `witness = rotl(witness, 7) ^ x`, where `x` is what a single instruction gives. Most other results are lost on their
+    /// way through the next instructions, those of floating point above all, and mistakes with them.
+    fn probe(&mut self) {
+        let ty = pick(self.random, &TYPES);
+        self.local(0x20, self.witness);
+        self.out.extend([0x42, 7, 0x89]);
+        match self.random.below(3) {
+            0 => self.unary(ty, 0),
+            1 => self.convert(ty, 0),
+            _ => self.binary(ty, 0),
+        }
+        self.bits(ty);
+        self.out.push(0x85);
+        self.local(0x21, self.witness);
+    }
+
     fn nested(&mut self, depth: usize) {
         let count = 1 + self.random.below(4);
         self.statements(count, depth - 1);
     }
 
     fn statement(&mut self, depth: usize) {
+        if self.random.below(5) == 0 {
+            return self.probe();
+        }
         let nests = depth > 0 && self.branchy && self.random.below(2) == 0;
         match if nests { 9 + self.random.below(8) } else { self.random.below(if depth == 0 { 9 } else { 18 }) } {
             0..=3 => {
@@ -770,8 +793,27 @@ impl Body<'_> {
             F32 => 0x8b + self.random.below(7) as u8,
             _ => 0x99 + self.random.below(7) as u8,
         };
-        self.value(if op == 0x50 { I64 } else { ty }, depth);
+        if matches!(op, 0x8d..=0x90 | 0x9b..=0x9e) && self.random.below(3) > 0 {
+            self.halves(ty, depth);
+        } else {
+            self.value(if op == 0x50 { I64 } else { ty }, depth);
+        }
         self.out.push(op);
+    }
+
+    /// A multiple of 0.5 from -8 to 7.5, for what rounds: most other numbers here are whole ones, or too large for a fraction.
+    fn halves(&mut self, ty: u8, depth: usize) {
+        self.value(I32, depth);
+        self.out.extend([0x41, 0x1f, 0x71, 0x41, 0x10, 0x6b]); // & 31, - 16
+        if ty == F32 {
+            self.out.extend([0xb2, 0x43]);
+            self.out.extend(0.5f32.to_le_bytes());
+            self.out.push(0x94);
+        } else {
+            self.out.extend([0xb7, 0x44]);
+            self.out.extend(0.5f64.to_le_bytes());
+            self.out.push(0xa2);
+        }
     }
 
     fn convert(&mut self, ty: u8, depth: usize) {
