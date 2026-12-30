@@ -45,42 +45,46 @@ impl Svg {
         writeln!(self.0, "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{color}\" {style}/>", from.0, from.1, to.0, to.1).unwrap();
     }
 
+    /// A point of a series. The shape tells it apart where the color does not.
+    fn mark(&mut self, (x, y): (f64, f64), shape: &str, color: &str, surface: &str, title: &str) {
+        writeln!(
+            self.0,
+            "<path transform=\"translate({x:.1} {y:.1})\" d=\"{shape}\" fill=\"{color}\" stroke=\"{surface}\" stroke-width=\"2\" paint-order=\"stroke\"><title>{title}</title></path>"
+        )
+        .unwrap();
+    }
+
     fn finish(mut self) -> String {
         self.0 += "</svg>\n";
         self.0
     }
 }
 
+/// A circle, a square and a triangle, of about the same area.
+const SHAPES: [&str; 3] = ["M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z", "M-4.5 -4.5h9v9h-9z", "M0 -6l6 10.4h-12z"];
+
 const REFERENCE: &str = "stroke-width=\"1.5\" stroke-dasharray=\"6 4\"";
 
 /// Every workload in the latest commit, relative to another engine.
 pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String> {
     let value = |tool: &str, workload: &str, what: &str| ratio(results, "run", (tool, base), workload, what);
-    // WAVM keeps a whole compiler in memory, so its peak says nothing about the code.
-    let native = base == "wavm";
     let panels: Vec<(&str, &str)> = [("Run time", "ms"), ("Peak memory", "peak_mb"), ("Instructions", "minstr")]
         .into_iter()
-        .filter(|p| value("blood", WORKLOADS[0], p.1).is_some() && !(native && p.1 == "peak_mb"))
+        .filter(|p| value("blood", WORKLOADS[0], p.1).is_some())
         .collect();
     if panels.is_empty() {
         return None;
     }
     let (name, subtitle) = match base {
         "go" => ("wasm2go -pure", "The mode that writes Go source. Same Wasm, same input. Left of the dashed line, wasm2blood wins."),
-        "goasm" => ("wasm2go default", "The mode that writes assembly. Same Wasm, same input. Left of the dashed line, wasm2blood wins."),
-        _ => ("WAVM", "WAVM compiled ahead of time; only execution counts. Vertical marks: the same C source built natively."),
+        _ => ("wasm2go default", "The mode that writes assembly. Same Wasm, same input. Left of the dashed line, wasm2blood wins."),
     };
     let (top, row, left) = (84.0, 26.0, 96.0);
     let height = top + row * WORKLOADS.len() as f64 + 20.0;
     let title = format!("Compared with {name} ({name} = 1.00, shorter is better)");
     let mut svg = Svg::new(theme, height, &title, subtitle);
     let width = (WIDTH - left - 16.0) / panels.len() as f64;
-    let most = panels
-        .iter()
-        .flat_map(|p| WORKLOADS.iter().map(|w| (*w, p.1)))
-        .flat_map(|(w, what)| [value("blood", w, what), value("native", w, what).filter(|_| native)])
-        .flatten()
-        .fold(1.0, f64::max);
+    let most = panels.iter().flat_map(|p| WORKLOADS.iter().map(|w| (*w, p.1))).filter_map(|(w, what)| value("blood", w, what)).fold(1.0, f64::max);
     for (i, workload) in WORKLOADS.iter().enumerate() {
         svg.text(left - 10.0, top + row * i as f64 + 15.0, 12, theme.ink, "end", workload);
     }
@@ -103,11 +107,61 @@ pub fn comparison(theme: &Theme, results: &Results, base: &str) -> Option<String
             )
             .unwrap();
             svg.text(x + width - 24.0, y + 12.0, 12, theme.ink, "end", &format!("{blood:.2}"));
-            let native = if native { value("native", workload, what) } else { None };
-            if let Some(native) = native {
-                let at = x + native * scale;
-                svg.line((at, y - 2.0), (at, y + 18.0), theme.surface, "stroke-width=\"6\"");
-                svg.line((at, y - 2.0), (at, y + 18.0), theme.ink, "stroke-width=\"2.5\"");
+        }
+    }
+    Some(svg.finish())
+}
+
+/// What other runtimes and native code need for every workload, relative to wasm2blood.
+pub fn runtimes(theme: &Theme, results: &Results) -> Option<String> {
+    let value = |tool: &str, workload: &str, what: &str| ratio(results, "run", (tool, "blood"), workload, what);
+    let engines = [("WAVM", "wavm"), ("Wasmer", "wasmer"), ("Wasmtime", "wasmtime")];
+    // The runtimes keep a compiler or its libraries in memory, so their peak says nothing about the code.
+    let panels = [("Run time", "ms"), ("Instructions", "minstr")];
+    let all = || panels.iter().flat_map(|p| WORKLOADS.iter().map(|w| (*w, p.1)));
+    let values = || all().flat_map(|(w, what)| ["wavm", "wasmer", "wasmtime", "native"].map(|e| value(e, w, what))).flatten();
+    if !engines.iter().all(|e| all().all(|(w, what)| value(e.1, w, what).is_some())) {
+        return None;
+    }
+    let step = 0.25;
+    let (least, most) = ((values().fold(1.0, f64::min) / step).floor() * step, (values().fold(1.0, f64::max) / step).ceil() * step);
+    let (top, row, left, gap) = (108.0, 26.0, 96.0, 36.0);
+    let end = top + row * WORKLOADS.len() as f64;
+    let subtitle = "Compiled ahead of time (WAVM and Wasmer with LLVM, Wasmtime with Cranelift), so only the execution counts.";
+    let mut svg = Svg::new(theme, end + 34.0, "Compared with other runtimes (wasm2blood = 1.00, further right is slower)", subtitle);
+    let mut at = left;
+    for ((name, _), (shape, color)) in engines.iter().zip(SHAPES.iter().zip(theme.series)) {
+        svg.mark((at + 5.0, 66.0), shape, color, theme.surface, "");
+        svg.text(at + 15.0, 70.0, 12, theme.ink, "start", name);
+        at += 34.0 + 7.5 * name.len() as f64;
+    }
+    svg.line((at + 5.0, 58.0), (at + 5.0, 74.0), theme.ink, "stroke-width=\"2.5\"");
+    svg.text(at + 13.0, 70.0, 12, theme.ink, "start", "the same C source, built natively");
+    for (i, workload) in WORKLOADS.iter().enumerate() {
+        svg.text(left - 10.0, top + row * i as f64 + 17.0, 12, theme.ink, "end", workload);
+    }
+    let width = (WIDTH - left - 24.0 - gap) / 2.0;
+    for (p, (title, what)) in panels.iter().enumerate() {
+        let start = left + (width + gap) * p as f64;
+        let x = |v: f64| start + width * (v - least) / (most - least);
+        svg.text(start, top - 10.0, 12, theme.quiet, "start", title);
+        for tick in 0..=((most - least) / step).round() as u32 {
+            let v = least + f64::from(tick) * step;
+            let one = (v - 1.0).abs() < 1e-9;
+            svg.line((x(v), top), (x(v), end), if one { theme.quiet } else { theme.grid }, if one { REFERENCE } else { "stroke-width=\"1\"" });
+            if tick % 2 == 0 || one {
+                svg.text(x(v), end + 16.0, 11, theme.quiet, "middle", &format!("{v:.2}"));
+            }
+        }
+        for (i, workload) in WORKLOADS.iter().enumerate() {
+            let y = top + row * i as f64 + 13.0;
+            if let Some(native) = value("native", workload, what) {
+                svg.line((x(native), y - 9.0), (x(native), y + 9.0), theme.ink, "stroke-width=\"2.5\"");
+            }
+            for ((name, engine), (shape, color)) in engines.iter().zip(SHAPES.iter().zip(theme.series)) {
+                if let Some(v) = value(engine, workload, what) {
+                    svg.mark((x(v), y), shape, color, theme.surface, &format!("{workload} {title}, {name}: {v:.2}"));
+                }
             }
         }
     }

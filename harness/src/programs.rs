@@ -1,4 +1,4 @@
-//! Builds the benchmark programs: the same workloads through wasm2blood, through wasm2go, on WAVM and in plain C.
+//! Builds the benchmark programs: the same workloads through wasm2blood, through wasm2go, on other runtimes and in plain C.
 
 use crate::{
     Result, fail,
@@ -6,7 +6,7 @@ use crate::{
 };
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -36,6 +36,9 @@ const PACKAGES: [(&str, &str, &[&str]); 13] = [
 /// converting and ships what that produced as assembly; `-pure` leaves Go source.
 pub const GO_MODES: [(&str, &[&str]); 2] = [("go", &["-pure"]), ("goasm", &[])];
 
+/// Runtimes that have a program of their own in `programs/`, next to WAVM.
+pub const RUNTIMES: [&str; 2] = ["wasmer", "wasmtime"];
+
 const MODULES: [&str; 7] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite"];
 
 impl Programs {
@@ -49,7 +52,7 @@ impl Programs {
         programs.write_data(tools)?;
         std::thread::scope(|scope| -> Result<()> {
             let go = scope.spawn(|| programs.build_go(tools).map_err(|e| e.to_string()));
-            let others = scope.spawn(|| programs.build_wavm(tools).and_then(|_| programs.build_native(tools)).map_err(|e| e.to_string()));
+            let others = scope.spawn(|| programs.build_others(tools).map_err(|e| e.to_string()));
             programs.build_blood(tools)?;
             go.join().unwrap()?;
             Ok(others.join().unwrap()?)
@@ -65,6 +68,11 @@ impl Programs {
         let mut engines = vec![("blood", self.blood()), ("go", self.command("go/bench")), ("goasm", self.command("goasm/bench"))];
         if tools.wavm().is_some() {
             engines.push(("wavm", self.command("wavm-bench")));
+        }
+        for name in RUNTIMES {
+            if tools.runtime(name).is_some() {
+                engines.push((name, self.command(&format!("{name}-bench"))));
+            }
         }
         let native = match workload {
             // The original library, as built into this harness.
@@ -119,6 +127,49 @@ impl Programs {
             fs::write(dir.join("go.mod"), "module bench\n\ngo 1.26\n")?;
             fs::write(dir.join("main.go"), include_str!("../programs/bench.go"))?;
             run(tools.go().current_dir(&dir).args(["build", "-o", "bench", "."]))?;
+        }
+        Ok(())
+    }
+
+    fn build_others(&self, tools: &Tools) -> Result<()> {
+        self.build_wavm(tools)?;
+        for name in RUNTIMES {
+            if let Some(dir) = tools.runtime(name) {
+                self.build_runtime(tools, name, &dir)?;
+            }
+        }
+        self.build_native(tools)
+    }
+
+    /// The program that runs the workloads on a runtime, and the modules as that runtime's machine code.
+    fn build_runtime(&self, tools: &Tools, name: &str, dir: &Path) -> Result<()> {
+        let (bench, code) = (self.dir.join(format!("{name}-bench")), self.dir.join(name));
+        fs::create_dir_all(&code)?;
+        run(Command::new("clang++")
+            .args(["-std=c++17", "-O2", "-I"])
+            .arg(dir.join("include"))
+            .arg(tools.root.join(format!("harness/programs/{name}.cpp")))
+            .arg("-L")
+            .arg(dir.join("lib"))
+            .arg(format!("-l{name}"))
+            .arg(format!("-Wl,-rpath,{}", dir.join("lib").display()))
+            .arg("-o")
+            .arg(&bench))?;
+        for module in MODULES {
+            let (from, to) = (tools.module(module), code.join(format!("{module}.bin")));
+            run(&mut match name {
+                // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
+                "wasmer" => {
+                    let mut c = Command::new(dir.join("bin/wasmer"));
+                    c.env("WASMER_DIR", self.dir.join("wasmer-home")).args(["compile", "--llvm"]).arg(from).arg("-o").arg(to);
+                    c
+                }
+                _ => {
+                    let mut c = Command::new(&bench);
+                    c.arg("compile").arg(from).arg(to);
+                    c
+                }
+            })?;
         }
         Ok(())
     }

@@ -91,6 +91,11 @@ jobs:
         with:
           path: .tools/wavm
           key: wavm-${{ env.WAVM_COMMIT }}-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: cargo harness runtimes
       - name: Allow reading the CPU's instruction counter
         run: sudo sysctl -w kernel.perf_event_paranoid=2
 

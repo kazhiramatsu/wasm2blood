@@ -49,6 +49,8 @@ const GO: (&str, &str) = ("blood", "go");
 /// wasm2go without `-pure`.
 const GOASM: (&str, &str) = ("blood", "goasm");
 const WAVM: (&str, &str) = ("blood", "wavm");
+const WASMER: (&str, &str) = ("blood", "wasmer");
+const WASMTIME: (&str, &str) = ("blood", "wasmtime");
 const NATIVE: (&str, &str) = ("blood", "native");
 
 fn worst(results: &Results, group: &str, pair: (&str, &str), names: &[&str], what: &str) -> Option<f64> {
@@ -72,10 +74,10 @@ const MEMORY: f64 = 0.06;
 
 /// Whether a KPI sums up all workloads, so that adding one changes it.
 fn covers_workloads(id: &str) -> bool {
-    ["run.", "goasm.", "wavm.", "native."].iter().any(|p| id.starts_with(p)) && ![".convert.", ".whole."].iter().any(|p| id.contains(p))
+    ["run.", "goasm.", "wavm.", "wasmer.", "wasmtime.", "native."].iter().any(|p| id.starts_with(p)) && ![".convert.", ".whole."].iter().any(|p| id.contains(p))
 }
 
-pub const KPIS: [Kpi; 38] = [
+pub const KPIS: [Kpi; 44] = [
     Kpi {
         id: "workloads",
         title: "Workloads",
@@ -300,6 +302,60 @@ pub const KPIS: [Kpi; 38] = [
         noise: COUNT,
         how: "Geometric mean of the instruction ratios for the same work",
         value: |r| mean(r, "run", WAVM, &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "wasmer.time.mean",
+        title: "Run time vs Wasmer (mean)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.9),
+        noise: TIME,
+        how: "Geometric mean of the ratios to the time that Wasmer needs for the same Wasm, compiled ahead of time with LLVM, its best compiler. Only execution is measured",
+        value: |r| mean(r, "run", WASMER, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wasmer.time.worst",
+        title: "Run time vs Wasmer (worst)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "Worst time ratio among the 8 workloads",
+        value: |r| worst(r, "run", WASMER, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wasmer.count.mean",
+        title: "Instructions vs Wasmer (mean)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.9),
+        noise: COUNT,
+        how: "Geometric mean of the instruction ratios for the same work",
+        value: |r| mean(r, "run", WASMER, &WORKLOADS, "minstr"),
+    },
+    Kpi {
+        id: "wasmtime.time.mean",
+        title: "Run time vs Wasmtime (mean)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.8),
+        noise: TIME,
+        how: "Geometric mean of the ratios to the time that Wasmtime needs for the same Wasm, compiled ahead of time with its default settings. Only execution is measured",
+        value: |r| mean(r, "run", WASMTIME, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wasmtime.time.worst",
+        title: "Run time vs Wasmtime (worst)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(1.0),
+        noise: TIME,
+        how: "Worst time ratio among the 8 workloads",
+        value: |r| worst(r, "run", WASMTIME, &WORKLOADS, "ms"),
+    },
+    Kpi {
+        id: "wasmtime.count.mean",
+        title: "Instructions vs Wasmtime (mean)",
+        kind: Kind::Goal,
+        limit: Limit::AtMost(0.8),
+        noise: COUNT,
+        how: "Geometric mean of the instruction ratios for the same work",
+        value: |r| mean(r, "run", WASMTIME, &WORKLOADS, "minstr"),
     },
     Kpi {
         id: "native.time.mean",
@@ -539,12 +595,14 @@ pub fn details(results: &Results) -> String {
         }
         out.push('\n');
     }
-    out += "| Run | Time, ms (blood / WAVM / native) | Million instructions (blood / WAVM / native) | Peak, MB (blood / WAVM / native) |\n|---|---|---|---|\n";
+    let engines = [("blood", "blood"), ("wavm", "WAVM"), ("wasmer", "Wasmer"), ("wasmtime", "Wasmtime"), ("native", "native")];
+    let names = engines.map(|e| e.1).join(" / ");
+    writeln!(out, "| Run | Time, ms ({names}) | Million instructions ({names}) | Peak, MB ({names}) |\n|---|---|---|---|").unwrap();
     for name in WORKLOADS {
         write!(out, "| {name} |").unwrap();
         for what in ["ms", "minstr", "peak_mb"] {
             let side = |tool: &str| get(results, &format!("run.{tool}.{name}.{what}")).map_or("—".into(), |v| format!("{v:.1}"));
-            write!(out, " {} / {} / {} |", side("blood"), side("wavm"), side("native")).unwrap();
+            write!(out, " {} |", engines.map(|e| side(e.0)).join(" / ")).unwrap();
         }
         out.push('\n');
     }

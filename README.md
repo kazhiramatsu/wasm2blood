@@ -119,18 +119,21 @@ This is how the ratios have changed since the first commit:
 
 GitHub Actions repeats all measurements on every push to `main`. The [`kpi` branch](../../tree/kpi) holds the current numbers in [KPI.md](../kpi/KPI.md) and the data behind the charts in [history.tsv](../kpi/history.tsv).
 
-### Compared with WAVM and native code
+### Compared with other runtimes and native code
 
-[WAVM](https://github.com/WAVM/WAVM) is a Wasm runtime that optimizes with LLVM. We measure ourselves against it because it was the [fastest runtime in a recent benchmark](https://00f.net/2026/06/23/webassembly-runtimes-2026/) of Wasm without extensions. It compiles ahead of time here, and only the execution counts.
+[Wasmtime](https://github.com/bytecodealliance/wasmtime) and [Wasmer](https://github.com/wasmerio/wasmer) are two widely used runtimes. [WAVM](https://github.com/WAVM/WAVM) was the [fastest one in a recent benchmark](https://00f.net/2026/06/23/webassembly-runtimes-2026/) of Wasm without extensions, but has not changed since April 2026. All three compile ahead of time here, and only the execution counts.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../kpi/wavm-dark.svg">
-  <img alt="Run time and instructions of each workload, relative to WAVM, with marks for native builds" src="../kpi/wavm-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../kpi/runtimes-dark.svg">
+  <img alt="Run time and instructions of each workload on WAVM, Wasmer, Wasmtime and as native code, relative to wasm2blood" src="../kpi/runtimes-light.svg">
 </picture>
 
-wasm2blood is on par or faster in all eight workloads.
+wasm2blood is on par or faster in all eight workloads. "On par" means within 3% either way: that is where WAVM and Wasmer are for `sha256` and `blake3`, WAVM also for `md5`, `crc32` and `sqlite`, and Wasmtime for `crc32`.
 
-The "native" marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official library as built by Rust's `zstd` crate. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
+- Wasmer 7.6.0 uses LLVM, its best compiler, and Wasmtime 52.0.1 its default settings.
+- A call from the host into the module takes about 0.11 µs with Wasmer's C API and 0.02 µs with the other two. That is part of the time of every workload, but only matters for `json_small`, where it makes up about 7% of Wasmer's time.
+
+The black marks show how much room is left. They stand for the same C source compiled with `clang -O3`, except for `zstd`, where they stand for the official library as built by Rust's `zstd` crate. There is no mark for SQLite. The native zstd is much faster, probably because its 64-bit build reads 64 bits at a time and the Wasm version only 32.
 
 ### Translating and building
 

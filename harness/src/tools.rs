@@ -14,6 +14,15 @@ const WASM2GO: &str = "v0.9.1";
 const WAVM: &str = "https://github.com/WAVM/WAVM/releases/download/nightly%2F2026-04-05/wavm-nightly-2026-04-05-macos-arm64.tar.gz";
 const WAVM_SHA: &str = "282a2ced65ffcce9a7e15bf7c1f4160fa7e49d439ab6c4efd5fafda2c37d2c86";
 
+/// The other runtimes to compare with, each on a line for every platform: name, version, platform, SHA-256, address.
+const RUNTIMES: &str = include_str!("../runtimes.txt");
+
+/// The lines of `RUNTIMES` for this platform.
+fn runtimes() -> impl Iterator<Item = [&'static str; 5]> {
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    RUNTIMES.lines().filter_map(|l| l.split(' ').collect::<Vec<_>>().try_into().ok()).filter(move |r: &[&str; 5]| r[2] == platform)
+}
+
 /// The WebAssembly specification with its tests, at the tag wg-2.0.
 pub const SPEC: &str = "fffc6e12fa454e475455a7b58d3b5dc343980c10";
 
@@ -60,6 +69,35 @@ impl Tools {
     /// WAVM's install directory, where there is one.
     pub fn wavm(&self) -> Option<PathBuf> {
         Some(self.dir.join("wavm")).filter(|d| d.join("bin/wavm").exists())
+    }
+
+    /// Where another runtime is, if `cargo harness runtimes` has fetched it.
+    pub fn runtime(&self, name: &str) -> Option<PathBuf> {
+        let [name, version, ..] = runtimes().find(|r| r[0] == name)?;
+        Some(self.dir.join(format!("runtimes/{name}-{version}"))).filter(|d| d.exists())
+    }
+
+    /// Fetches the other runtimes. Only measuring needs them, and one of them has 300 MB.
+    pub fn setup_runtimes(&self) -> Result<()> {
+        for [name, version, _, sha, url] in runtimes() {
+            if self.runtime(name).is_none() {
+                let archive = self.download(url, sha)?;
+                let unpacked = self.dir.join("runtimes/unpack");
+                fs::create_dir_all(&unpacked)?;
+                run(Command::new("tar").arg("xf").arg(&archive).arg("-C").arg(&unpacked))?;
+                fs::remove_file(archive)?;
+                // The archive may or may not have a top-level directory.
+                let inner = fs::read_dir(&unpacked)?.filter_map(|e| Some(e.ok()?.path())).find(|p| p.join("include").is_dir());
+                let from = inner.unwrap_or(unpacked);
+                // The programs link with the shared library. The static ones have a gigabyte.
+                for file in fs::read_dir(from.join("lib"))?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "a")) {
+                    fs::remove_file(file)?;
+                }
+                fs::rename(from, self.dir.join(format!("runtimes/{name}-{version}")))?;
+            }
+            println!("{name} {version}");
+        }
+        Ok(())
     }
 
     pub fn fixture(&self, name: &str) -> PathBuf {

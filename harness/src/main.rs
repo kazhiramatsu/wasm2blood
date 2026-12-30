@@ -29,6 +29,7 @@ const USAGE: &str = "\
 usage: cargo harness COMMAND
 
   setup                          download the pinned Blood, wasm2go and sample modules into .tools
+  runtimes                       download the other runtimes that `measure` compares with
   blood [--update]               is there a newer release of Blood? Pins it if asked to
   check                          formatting, lints and all tests
   measure [--out DIR]            measure the KPIs, judge them, add this commit to the history, draw the charts
@@ -71,6 +72,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode> {
     let out = option("--out").map_or(tools.root.join("target/kpi"), PathBuf::from);
     match args.first().map(String::as_str) {
         Some("setup") => tools.setup()?,
+        Some("runtimes") => tools.setup_runtimes()?,
         Some("blood") => release::check(&tools, args.iter().any(|a| a == "--update"))?,
         Some("check") => return check(&tools),
         Some("measure") => return measure(&tools, &out, option("--rounds").map_or(Ok(5), |n| n.parse())?),
@@ -231,8 +233,13 @@ fn render(out: &Path) -> Result<()> {
     draw_progress(out, &history::read(&out.join("history.tsv"))?)?;
     let results = read_results(&out.join("results.tsv"))?;
     for theme in &chart::THEMES {
-        for (file, base) in [("comparison", "go"), ("goasm", "goasm"), ("wavm", "wavm")] {
-            if let Some(chart) = chart::comparison(theme, &results, base) {
+        let charts = [
+            ("comparison", chart::comparison(theme, &results, "go")),
+            ("goasm", chart::comparison(theme, &results, "goasm")),
+            ("runtimes", chart::runtimes(theme, &results)),
+        ];
+        for (file, chart) in charts {
+            if let Some(chart) = chart {
                 fs::write(out.join(format!("{file}-{}.svg", theme.name)), chart)?;
             }
         }
