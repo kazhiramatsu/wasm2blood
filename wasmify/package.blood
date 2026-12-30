@@ -1,0 +1,7 @@
+Package {
+    name: "protoc_gen_wasmify_blood"
+    version: "0.1.0"
+    entry: "protoc_gen_wasmify_blood.main"
+    caps: [.Stdio]
+    deps: []
+}

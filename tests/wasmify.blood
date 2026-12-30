@@ -1,0 +1,84 @@
+/// Uses a C++ library through the package that the plugin in `wasmify/` has made; see `wasmify.rs`.
+namespace app
+
+/// A logger whose level is its number.
+layer Loggers: calc.LoggerCallbacks needs { std.sys.Stdio } {
+  fn level(number: i32) -> i32 { number }
+  fn log(number: i32, message: str) { let _ = try std.sys.Stdio.write_out("logger $number: $message\n") }
+}
+
+/// A shape whose area is half its number.
+layer Shapes: calc.ShapeCallbacks {
+  fn area(number: i32) -> f64 { number.to_f64() / 2.0 }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, calc.Error } {
+  provide { simplelib.Wasi.Nothing, calc.Callbacks, Loggers, Shapes, calc.TextNodeCallbacks.Nothing } {
+    let lib = calc.Library.new()
+    functions(mut lib)?
+    objects(mut lib)?
+    base_classes(mut lib)?
+    callbacks(mut lib)?
+  }
+}
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+fn functions(mut lib: calc.Library) needs { simplelib.Wasi, simplelib.Callbacks, std.sys.Stdio } fails { calc.Error, std.sys.IoError } {
+  say("add ${lib.add(20.0, 22.0)?}, version ${lib.version()?}")?
+  // Lists, and structs without methods, are copied.
+  let results = lib.aggregate_results([1.5, 2.0])?
+  say("results ${results[0].value} ${results[1].value}, of nothing ${lib.aggregate_results([])?.len()}")?
+  say(lib.format_result(calc.Result { ok: true, value: 2.5 })?)?
+}
+
+fn objects(mut lib: calc.Library) needs { simplelib.Wasi, simplelib.Callbacks, std.sys.Stdio } fails { calc.Error, std.sys.IoError } {
+  let calculator = calc.Calculator.new(mut lib)?
+  for value in [1.5f64, 2.5, 3.5] { calculator.add_to_history(mut lib, value)? }
+  let before = calculator.get_history(mut lib)?
+  calculator.clear_history(mut lib)?
+  say("history $before, then ${calculator.get_history(mut lib)?}")?
+  calculator.set_name(mut lib, "greeter")?
+  say("name ${calculator.name(mut lib)?}")?
+  calculator.free(mut lib)
+
+  let counter = calc.StatefulCounter.new2(mut lib, 42)?
+  for value in [10i32, 20i32, 30i32] { counter.add(mut lib, value)? }
+  say("total ${counter.total(mut lib)?} after ${counter.call_count(mut lib)?} calls of ${counter.id(mut lib)?}")?
+
+  // An object that only its library can delete, and one that may be missing.
+  let factory = calc.ManagedFactory.new(mut lib)?
+  if factory.make(mut lib, 7, "persist")? is .Some(child) { say("child ${child.kind(mut lib)?} ${child.tag(mut lib)?}")? }
+}
+
+fn base_classes(mut lib: calc.Library) needs { simplelib.Wasi, simplelib.Callbacks, std.sys.Stdio } fails { calc.Error, std.sys.IoError } {
+  let dog = calc.Dog.new(mut lib)?
+  dog.set_species(mut lib, "canis")?
+  dog.set_legs(mut lib, 4)?
+  dog.set_breed(mut lib, "shiba")?
+  dog.set_bark_volume(mut lib, -7)?
+  say("dog ${dog.species(mut lib)?} ${dog.legs(mut lib)?} ${dog.breed(mut lib)?} ${dog.bark_volume(mut lib)?} ${dog.as_animal().species(mut lib)?}")?
+
+  let product = calc.Product.new(mut lib)?
+  product.set_named_name(mut lib, "tea")?
+  product.set_stock(mut lib, 3)?
+  say("product ${product.named_name(mut lib)?} ${product.stock(mut lib)?}")?
+}
+
+fn callbacks(mut lib: calc.Library) needs { simplelib.Wasi, simplelib.Callbacks, std.sys.Stdio } fails { calc.Error, std.sys.IoError } {
+  let shapes = calc.ShapeBox.new(mut lib)?
+  let circle = calc.Circle.new(mut lib, 1.0)?
+  let own = calc.Shape.from_callback(mut lib, 11)?
+  shapes.add(mut lib, circle.as_shape())?
+  shapes.add(mut lib, own)?
+  let square = calc.Square.new(mut lib, 3.0)?
+  shapes.add_unique(mut lib, square.as_shape())?
+  say("${shapes.size(mut lib)?} shapes")?
+  for i in 0i32..2i32 {
+    if shapes.get(mut lib, i)? is .Some(shape) { say("area ${shape.area(mut lib)?}, a circle: ${shape.to_circle(mut lib)? is .Some(_)}")? }
+  }
+  say(calc.HeadingNode.new(mut lib, 2, "title")?.render(mut lib)?)?
+
+  let logger = calc.Logger.from_callback(mut lib, 7)?
+  say("level ${lib.run_with_logger(logger, "hello from Blood")?}")?
+}
