@@ -315,6 +315,52 @@ priv fn Body.ty(mut b: Body) -> u8 { if b.types == 5 && b.random.below(6) == 0 {
 /// One of the types of numbers.
 priv fn Body.number(mut b: Body) -> u8 { TYPES[b.random.below(4)] }
 
+/// One for three vectors: half of the time `bitselect`, or else one of relaxed SIMD.
+priv fn Body.ternary(mut b: Body, depth: u64) {
+    b.value(V128, depth)
+    b.value(V128, depth)
+    // The products for `dot` are only certain if the second operand has no more than 7 bits.
+    let op = TERNARY[b.below(TERNARY.len())]
+    if op == 0x113 { b.put(LOW7) }
+    b.value(V128, depth)
+    b.put([0xfd])
+    unsigned(mut b.out, op)
+    if op >= 0x105 && op <= 0x108 { b.put([0x10, if op < 0x107 { LANES32 } else { LANES64 }]) }
+}
+
+/// One of relaxed SIMD for two vectors, with operands for which there is only one result.
+priv fn Body.relaxed(mut b: Body, depth: u64) {
+    let op = RELAXED[b.below(RELAXED.len())]
+    // No NaN and no zero: without the upper bit of the exponent, but with its lowest one.
+    let (keep, set): (Vec<u8>, Vec<u8>) = match op {
+        0x10d | 0x10e => ([0xff, 0xff, 0xff, 0xbf, 0xff, 0xff, 0xff, 0xbf], [0, 0, 0x80, 0, 0, 0, 0x80, 0])
+        0x10f | 0x110 => ([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbf], [0, 0, 0, 0, 0, 0, 0x10, 0])
+        // Not -32768.
+        0x111 => ([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], [1, 0, 1, 0, 1, 0, 1, 0])
+        _ => ([], [])
+    }
+    for _ in 0..2 {
+        b.value(V128, depth)
+        if keep.is_empty() { continue }
+        for (bits, how) in [(keep.clone(), 78u8), (set.clone(), 80)] {
+            b.put([0xfd, 12])
+            b.put(bits)
+            b.put(bits)
+            b.put([0xfd, how])
+        }
+    }
+    if op == 0x112 { b.put(LOW7) }
+    b.out.push(0xfd)
+    unsigned(mut b.out, op)
+}
+
+/// Of the vector on the stack, the lower 7 bits of each byte.
+const LOW7: [u8; 20] = [0xfd, 12, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 0xfd, 78]
+const TERNARY: [u64; 14] = [82, 82, 82, 82, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10a, 0x10b, 0x10c, 0x113, 0x113]
+/// Those for two vectors, and those that make integers.
+const RELAXED: [u64; 8] = [0x100, 0x10d, 0x10e, 0x10f, 0x110, 0x111, 0x112, 0x112]
+const TO_INTEGERS: [u64; 4] = [0x101, 0x102, 0x103, 0x104]
+
 /// An instruction for vectors, followed by what makes its NaNs the same.
 priv fn Body.vector(mut b: Body, op: u8) {
     b.out.push(0xfd)
@@ -1089,6 +1135,10 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
 
 priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {
     if ty == V128 {
+        if b.below(12) == 0 {
+            b.relaxed(depth)
+            return
+        }
         b.value(V128, depth)
         if b.below(5) == 0 { b.statements(1, 0) }
         b.value(V128, depth)
@@ -1160,10 +1210,7 @@ priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
         let op = VECTOR[b.below(VECTOR.len())]
         match b.below(9) {
             0 => {
-                b.value(V128, depth)
-                b.value(V128, depth)
-                b.value(V128, depth)
-                b.vector(82)
+                b.ternary(depth)
             }
             1 | 2 => {
                 b.value(V128, depth)
@@ -1178,6 +1225,11 @@ priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
                     b.vector(if ty == F32 { 19 } else { 20 })
                 } else {
                     b.value(V128, depth)
+                }
+                if b.below(16) == 0 {
+                    b.out.push(0xfd)
+                    unsigned(mut b.out, TO_INTEGERS[b.below(4)])
+                    return
                 }
                 b.vector(op)
             }

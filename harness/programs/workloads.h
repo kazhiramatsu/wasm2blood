@@ -141,10 +141,10 @@ static uint64_t simd(const char* name, int reps)
 	return fnv(data(Export("output")()), 1 << 18);
 }
 
-// The loops in simd_ops.c, each with its time and what it left.
-static void loops(int reps, int count, char** names)
+// The loops in simd_ops.c or relaxed_ops.c, each with its time and what it left.
+static void loops(const char* module, int reps, int count, char** names)
 {
-	load("simd_ops");
+	load(module);
 	int32_t p = Export("output")();
 	for(int i = 0; i < count; ++i)
 	{
@@ -165,13 +165,13 @@ int main(int argc, char** argv)
 		return 0;
 	}
 #endif
-	if(argc > 3 && !strcmp(argv[1], "loops"))
+	if(argc > 4 && !strcmp(argv[1], "loops"))
 	{
-		loops(atoi(argv[2]), argc - 3, argv + 3);
+		loops(argv[2], atoi(argv[3]), argc - 4, argv + 4);
 		fflush(stdout);
 		_Exit(0);
 	}
-	check(argc == 3, "usage: PROGRAM WORKLOAD REPETITIONS, or PROGRAM loops REPETITIONS LOOP...");
+	check(argc == 3, "usage: PROGRAM WORKLOAD REPETITIONS, or PROGRAM loops MODULE REPETITIONS LOOP...");
 	std::string w = argv[1];
 	int reps = atoi(argv[2]);
 	uint64_t h = 0;

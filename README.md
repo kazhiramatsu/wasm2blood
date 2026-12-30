@@ -148,7 +148,7 @@ The black marks show how much room is left. They stand for the same C source com
 
 ### SIMD
 
-Seven small programs written with SIMD instructions, and 40 loops that each repeat one kind of them, measure how well `v128` code is translated. Together, the loops use all 236 instructions.
+Seven small programs written with SIMD instructions, and 50 loops that each repeat one kind of them, measure how well `v128` code is translated. Together, the loops use all 256 instructions, including the 20 of relaxed SIMD.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../kpi/simd-dark.svg">
@@ -156,8 +156,8 @@ Seven small programs written with SIMD instructions, and 40 loops that each repe
 </picture>
 
 - **Programs**: none is slower than in Wasmer or Wasmtime. For `matmul`, Wasmer is on par, and for `mesh`, Wasmtime is.
-- **Loops**: on average, they take 0.48 times as long as in Wasmer and 0.93 times as long as in Wasmtime. 33 of the 40 are at most 5% slower than in either of them, mostly on par with Wasmtime, because both use the same instructions of the processor.
-- **Slower than Wasmtime**: `minmax_f32` and `minmax_f64` (about 3.1 times the time), `nearest` (2.3), `pairwise` (2.1), `q15mulr` (2.0), `dot` (1.2) and `pminmax` (1.1). `nearest` also takes twice as long as in Wasmer. Blood has no operation for the instructions of the processor that these need, or, for `pminmax`, LLVM adds copies of registers that the source cannot prevent. [KPI.md](../kpi/KPI.md) gives the reason for each. We measure them again with each new release of Blood.
+- **Loops**: on average, they take 0.41 times as long as in Wasmer and 0.95 times as long as in Wasmtime. 40 of the 50 are at most 5% slower than in either of them, mostly on par with Wasmtime, because both use the same instructions of the processor.
+- **Slower than Wasmtime**: `minmax_f32` and `minmax_f64` (about 3.1 times the time), `nearest` (2.3), `pairwise` (2.1), `q15mulr` (2.0), `relaxed_q15mulr` (1.8), `relaxed_minmax_f32` and `relaxed_minmax_f64` (1.3), `dot` (1.2) and `pminmax` (1.1). `nearest` also takes twice as long as in Wasmer. Blood has no operation for the instructions of the processor that these need, or, for `pminmax`, LLVM adds copies of registers that the source cannot prevent. [KPI.md](../kpi/KPI.md) gives the reason for each. We measure them again with each new release of Blood.
 
 ### Translating and building
 
@@ -209,7 +209,7 @@ wasm2blood translates WebAssembly 2.0 completely. This is how far it is with wha
 | Multiple results | Wasm 2.0 | ✅ works | of functions and blocks, also parameters of blocks |
 | Reference types | Wasm 2.0 | ✅ works | also several tables in a module; how the host sees references is described [below](#references) |
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
-| Relaxed SIMD | Wasm 3.0 | next | among others, multiplication and addition in one step |
+| Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | later | without them, a C++ exception ends the program |
 | Threads | own proposal | later | shared memory and atomic instructions |
 | Tail calls | Wasm 3.0 | later | |
@@ -225,12 +225,13 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, contain 52,313 assertions. With `--strict`, wasm2blood runs 47,937 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD from version 3.0 contain 52,300 assertions. With `--strict`, wasm2blood runs 50,997 of them and passes them all. The others are out of scope because they
 
-- use features listed above as not supported,
-- link several modules together that share a memory, a table or variables (see below),
-- test the text format, while wasm2blood only reads binaries, or
-- expect a stack overflow where Blood needs no stack (see below).
+- test the text format, while wasm2blood only reads binaries (1,095),
+- link several modules together that share a memory, a table or variables (181, see below),
+- call something invalid that is valid since version 3.0 (21),
+- expect a stack overflow where Blood needs no stack (5, see below), or
+- fill a table with a reference that the module imports (1).
 
 CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
 

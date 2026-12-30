@@ -11,9 +11,22 @@ const LOOPS: [str; 40] = [
     "minmax_f64", "pminmax", "round", "nearest", "to_float", "to_int", "load_wide", "load_one", "store_lane", "splat", "lanes_int"
     "lanes_float"
 ]
+/// The same for relaxed SIMD, in `tests/fixtures/src/relaxed_ops.c`. WAVM and wasm2go do not know its instructions.
+const RELAXED_LOOPS: [str; 10] = [
+    "relaxed_madd_f32", "relaxed_madd_f64", "relaxed_minmax_f32", "relaxed_minmax_f64", "relaxed_select", "relaxed_swizzle", "relaxed_to_int"
+    "relaxed_q15mulr", "relaxed_dot", "relaxed_dot_add"
+]
+
+/// All loops that an engine can run.
+fn loops_for(engine: str) -> Vec<str> {
+    let all = LOOPS.to_vec()
+    if engine == "blood" || RUNTIMES.to_vec().contains(engine) { for name in RELAXED_LOOPS { all.push(name.clone()) } }
+    all
+}
+
 /// Loops in which Blood itself, not the translation, keeps wasm2blood from being the fastest, and why. `loop.slower` leaves them
 /// out, but they are part of every mean and each report names them. Each new release of Blood is a reason to try them again.
-const SKIPPED: [(str, str); 7] = [
+const SKIPPED: [(str, str); 10] = [
     ("minmax_f32", "Blood has no minimum and maximum of lanes in which NaN wins, `fmin` and `fmax` on ARM, so they take comparisons and selections")
     ("minmax_f64", "the same with lanes of 64 bits")
     ("nearest", "Blood has no rounding to the nearest even number, `frintn` on ARM, so it takes two additions and a selection")
@@ -21,6 +34,9 @@ const SKIPPED: [(str, str); 7] = [
     ("dot", "Blood has no addition of neighbouring lanes, `addp` on ARM, and LLVM only finds it if another instruction hides the products")
     ("q15mulr", "Blood has no rounded and saturated product of lanes, `sqrdmulh` on ARM, so it takes products of twice the width")
     ("pminmax", "Blood leaves the order of instructions to LLVM, whose choice costs one more copy of a register in each round")
+    ("relaxed_minmax_f32", "for the same reason as minmax_f32")
+    ("relaxed_minmax_f64", "for the same reason as minmax_f32")
+    ("relaxed_q15mulr", "for the same reason as q15mulr")
 ]
 
 fn is_skipped(name: str) -> bool {

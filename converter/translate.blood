@@ -230,7 +230,7 @@ priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, all
 priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> Outcome needs { std.sys.Fs } {
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
-    let lower = Lower {}
+    let lower = Lower { strict: p.strict }
     let emit = Emit { out: std.bytes.Bytes.new(), strict: p.strict, state_machines: p.state_machines, comparing: p.comparing.clone() }
     while queue.take() is .Some(index) {
         let job = all.jobs[index]

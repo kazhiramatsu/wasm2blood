@@ -151,7 +151,7 @@ test "unsupported functions are named" {
     provide { Machine } {
         let t = tools()
         let wasm = t.assemble("${t.scratch("unsupported")?}/m", r#"(module
-            (func (export "bad") (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_s (local.get 0))) (func (export "good")))"#)?
+            (func (export "bad") (return_call $good)) (func $good (export "good")))"#)?
         let refused = t.translate(wasm, [])?
         assert !refused.ok && refused.err.contains("1 function(s)") && refused.err.contains("bad")
         assert count(t.translate(wasm, ["--allow-unsupported"])?.err, "traps when called: function #") == 1

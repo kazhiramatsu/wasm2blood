@@ -20,12 +20,13 @@ priv fn packages() -> Vec<Package> {
         Package { name: "cjson_strict", module: "cjson", options: ["--strict"] }
         Package { name: "simd", module: "simd", options: [] }
         Package { name: "simd_ops", module: "simd_ops", options: [] }
+        Package { name: "relaxed_ops", module: "relaxed_ops", options: [] }
         Package { name: "heap_stress", module: "heap_stress", options: [] }
         Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
     ]
 }
 
-/// The modules that every engine runs.
+/// The modules that every engine runs. Those in `RUNTIMES` have one more.
 const MODULES: [str; 9] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite", "simd", "simd_ops"]
 
 /// wasm2go's two kinds of output. By default it runs the Go compiler while converting and ships what that produced as
@@ -111,7 +112,7 @@ priv fn bench_source(template: str) -> str {
     let (out, calls, block, kind) = ("", "", "", "")
     for line in template.lines() {
         if kind.is_empty() {
-            for k in ["HASH", "ZSTD", "CJSON", "HEAP"] { if line.starts_with("// $k ") { kind = k.clone() } }
+            for k in ["HASH", "ZSTD", "CJSON", "HEAP", "LOOPS"] { if line.starts_with("// $k ") { kind = k.clone() } }
             if kind.is_empty() { out.push("$line\n") }
             continue
         }
@@ -134,6 +135,12 @@ priv fn bench_source(template: str) -> str {
                 let release = if fast { "cjson_fast.arena_reset(mut i, mark)" } else { "$name.del(mut i, r)" }
                 out.push(block.replace("NAME", name).replace("RELEASE", release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" }))
             }
+        } else if kind == "LOOPS" {
+            for (module, names) in [("simd_ops", LOOPS.to_vec()), ("relaxed_ops", RELAXED_LOOPS.to_vec())] {
+                let runs = ""
+                for name in names { runs.push("  if name == \"$name\" { $module.$name(mut i, rounds) }\n") }
+                out.push(block.replace("NAME", module).replace("  // EACH\n", runs))
+            }
         } else {
             for (name, package) in [("heap", "heap_stress"), ("heap_own", "heap_stress_own")] {
                 out.push(block.replace("run_NAME", "run_$name").replace("NAME", package))
@@ -142,13 +149,12 @@ priv fn bench_source(template: str) -> str {
         kind = ""
         block = ""
     }
-    let (programs, dispatch, loops) = ("", "", "")
+    let (programs, dispatch) = ("", "")
     for name in SIMD {
         programs.push("    if name == \"$name\" { simd.$name(mut i) }\n")
         dispatch.push("  if name == \"$name\" { run_simd(name, reps)? }\n")
     }
-    for name in LOOPS { loops.push("  if name == \"$name\" { simd_ops.$name(mut i, rounds) }\n") }
-    out.replace("  // DISPATCH\n", calls).replace("    // SIMD\n", programs).replace("  // PROGRAMS\n", dispatch).replace("  // LOOPS\n", loops)
+    out.replace("  // DISPATCH\n", calls).replace("    // SIMD\n", programs).replace("  // PROGRAMS\n", dispatch)
 }
 
 priv fn Tools.build_go(t: Tools) needs { Machine } fails { Failure } {
@@ -183,11 +189,13 @@ priv fn Tools.build_runtime(t: Tools, name: str, dir: str) needs { Machine } fai
         "-std=c++17", "-O2", "-I", "$dir/include", t.at("harness/programs/$name.cpp"), "-L", "$dir/lib", "-l$name"
         "-Wl,-rpath,$dir/lib", "-o", "$bench"
     ]))?
-    for module in MODULES {
+    let modules = MODULES.to_vec()
+    modules.push("relaxed_ops")
+    for module in modules {
         let (from, to) = (t.module(module), "$code/$module.bin")
         if name == "wasmer" {
             // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
-            run(program("$dir/bin/wasmer", ["compile", "--llvm", from, "-o", to]).set("WASMER_DIR", t.programs("wasmer-home")))?
+            run(program("$dir/bin/wasmer", ["compile", "--llvm", "--enable-relaxed-simd", from, "-o", to]).set("WASMER_DIR", t.programs("wasmer-home")))?
         } else {
             run(program(bench, ["compile", from, to]))?
         }

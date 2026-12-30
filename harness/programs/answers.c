@@ -43,7 +43,10 @@ int main(int argc, char **argv) {
   if (argc != 4) fail("usage: answers MODULE CALLS MEMORY");
   size_t size;
   char *wasm = load(argv[1], &size), *calls = load(argv[2], &(size_t){0});
-  wasm_engine_t *engine = wasm_engine_new();
+  // Relaxed SIMD may give one of several results. This is the one that is the same everywhere.
+  wasm_config_t *config = wasm_config_new();
+  wasmtime_config_wasm_relaxed_simd_deterministic_set(config, true);
+  wasm_engine_t *engine = wasm_engine_new_with_config(config);
   wasmtime_context_t *context = wasmtime_store_context(wasmtime_store_new(engine, NULL, NULL));
   wasmtime_module_t *module;
   if (wasmtime_module_new(engine, (uint8_t *)wasm, size, &module)) fail("Wasmtime refuses the module");

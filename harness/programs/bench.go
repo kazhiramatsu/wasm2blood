@@ -169,11 +169,12 @@ func loops(reps int, names []string) {
 }
 
 func main() {
-	reps := must(strconv.Atoi(os.Args[2]))
 	if os.Args[1] == "loops" {
-		loops(reps, os.Args[3:])
+		// The third argument is the module: always simd_ops, as wasm2go does not know relaxed SIMD.
+		loops(must(strconv.Atoi(os.Args[3])), os.Args[4:])
 		return
 	}
+	reps := must(strconv.Atoi(os.Args[2]))
 	var best int64
 	var check uint64
 	switch os.Args[1] {
