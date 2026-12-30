@@ -76,6 +76,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str(MEMORY)
     if p.strict { out.push_str(STRICT) }
     if p.inits { out.push_str(SEGMENTS) }
+    if p.module.memories.len() > 1 { out.push_str(MEMORIES) }
     if p.module.keeps { out.push_str(TABLES) }
     if p.exceptions { write_exceptions(mut out, p.module) }
     if p.vectors { out.push_str(SIMD) }
@@ -118,11 +119,15 @@ priv fn allocator_fields(p: Plan) -> Vec<Field> {
     let fields: Vec<Field> = []
     for name in zeros.split(" ") { fields.push(Field { name: name.clone(), value: "0i32" }) }
     if p.allocator == .Auto {
-        fields.push(Field { name: "heap", value: if p.module.host_memory { "pages << 16i32" } else { "${(p.module.pages << 16).to_i32()}i32" } })
+        let memory = p.module.first_memory()
+        fields.push(Field { name: "heap", value: if memory.host { "pages << 16i32" } else { "${(memory.pages << 16).to_i32()}i32" } })
         fields.push(Field { name: "low", value: "65536i32" })
     }
     fields
 }
+
+/// The one that the allocator and the host functions work with. Modules without any have an empty one.
+priv fn Module.first_memory(m: Module) -> Memory { if m.memories.is_empty() { Memory { pages: 0, max: 65536, host: false } } else { m.memories[0] } }
 
 priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
@@ -131,9 +136,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let fields = allocator_fields(p)
     // The pages that the allocator reserves after the initial memory.
     let extra: u64 = if p.allocator == .Original { 0 } else { 1 }
-    let pages = p.module.pages
+    let memory = p.module.first_memory()
+    let pages = memory.pages
     // The old heap inside the initial memory is no longer touched, so the arena may use as much elsewhere.
-    let max = p.module.max_pages ?? 65536
+    let max = memory.max
     max = if extra > 0 { least(max + pages + extra, 65535) } else { least(max, 65536) }
 
     out.push_str("/// Global variables and allocator state.\npub struct G { priv pages: i32, priv max_pages: i32")
@@ -148,6 +154,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.tables.len() { if p.module.kept[i] { out.push_str(", priv t$i: Vec<${p.module.tables[i].ty.name()}>") } }
     for i in 0..p.module.tables.len() { if p.module.kept[i] && p.module.tables[i].host { out.push_str(", priv most$i: i32") } }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", priv e$i: i32") } }
+    for i in 1..p.module.memories.len() { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
     if p.exceptions { out.push_str(", priv thrown: Exception") }
     for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
@@ -162,8 +169,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" {\n")
     out.push_str("  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n")
     write_values(mut out, p.module, wasm, p.imports)
-    let most = if extra == 0 { "most" } else { "(if most > ${65535 - pages - extra}i32 { 65535i32 } else { most + ${pages + extra}i32 })" }
-    out.push_str(if p.module.host_memory { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
+    let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
+    out.push_str(if memory.host { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
     if files { out.push_str(", files: wasi_files(directories)") }
@@ -174,6 +181,11 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.module.kept[i] { out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), ${table.ty.zero()})" } else { ", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})" }) }
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
+    for i in 1..p.module.memories.len() {
+        let other = p.module.memories[i]
+        out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
+        out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${least(other.max, 65536)}i32" })
+    }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for i in 0..p.module.globals.len() {
         out.push_str(", g$i: ")
@@ -183,16 +195,17 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.data.len() {
         let d = p.module.data[i]
         if d.base is .Some(code) {
-            let size = if p.module.host_memory { "pages.to_u32().to_u64() << 16u64" } else { "${pages << 16}u64" }
+            let of = p.module.memories[d.memory]
+            let size = if of.host { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             out.push_str("  let b$i: u64 = ${p.module.code_text(wasm, code)}.to_u32().to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
         }
     }
     for i in 0..p.data_files.len() {
         out.push_str("  data_$i(mut ")
         match p.data_files[i].into {
-            .Memory => out.push_str("mem)\n")
+            .Memory(memory) => out.push_str("${memory_name(memory)})\n")
             .Passive => out.push_str("g.passive)\n")
-            .Segment(s) => out.push_str("mem[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
+            .Segment(s) => out.push_str("${memory_name(p.module.data[s].memory)}[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
         }
     }
     for i in 0..p.module.elements.len() {
@@ -206,12 +219,16 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if first is .Some(func) { out.push_str(if p.asks.func(func).throws { "  f$func(mut mem, mut g) catch { _ => { assert false } }\n" } else { "  f$func(mut mem, mut g)\n" }) }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
+    for i in 1..p.module.memories.len() { write_accessors(mut out, i) }
     out.push_str(ACCESSORS)
     write_exports(mut out, p, wasm, initializer)
     out.push_str("\n")
     write_dispatchers(mut out, p, wasm)
     if p.module.keeps { write_items(mut out, p.module) }
 }
+
+/// What `new` calls a memory.
+priv fn memory_name(memory: u32) -> str { if memory == 0 { "mem" } else { "g.m$memory" } }
 
 /// Whether instructions may still copy from an element segment at the start.
 priv fn Module.is_kept(m: Module, segment: u64) -> bool { m.keeps && m.elements[segment].mode == .Passive && m.elements[segment].items.len > 0 }
@@ -251,6 +268,15 @@ pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
 pub fn memory_pages(i: Instance) -> i32 { i.g.pages }
 "
 
+/// What the caller can do with a memory that is not the first.
+priv fn write_accessors(mut out: std.bytes.Bytes, memory: u64) {
+    out.push_str("/// What there is for the first memory below, for memory $memory.\npub fn write_bytes_$memory(mut i: Instance, at: i32, bytes: [u8]) {\n  let from: u64 = at.to_u32().to_u64()\n")
+    out.push_str("  let _n: u64 = std.slice.copy_from(mut i.g.m$memory[from..from + bytes.len()], bytes)\n}\n")
+    out.push_str("pub fn bytes_$memory(i: Instance, at: i32, len: i32) -> [u8] from { i } {\n  let from: u64 = at.to_u32().to_u64()\n  i.g.m$memory[from..from + len.to_u32().to_u64()]\n}\n")
+    out.push_str("pub fn read_bytes_$memory(i: Instance, at: i32, len: i32) -> Vec<u8> { bytes_$memory(i, at, len).to_vec() }\n")
+    out.push_str("pub fn memory_pages_$memory(i: Instance) -> i32 { i.g.pages$memory }\n\n")
+}
+
 /// `_initialize` of a WASI reactor runs static constructors and must come before any other call.
 priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
     match m.export_named(wasm, "_initialize") {
@@ -264,6 +290,7 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>) {
     let reserved = reserved_names(p.name)
+    for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
     if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
     for export in p.module.exports {
@@ -543,7 +570,7 @@ priv fn hash_of(name: str) -> u64 {
 /// only get a `_` that it does not need.
 priv fn reserved_names(package: str) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, STRICT, SEGMENTS, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
+    for text in [MEMORY, STRICT, SEGMENTS, MEMORIES, TABLES, SIMD, STRICT_SIMD, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first && (try part.find("(")) is .Ok(end) { let _ = names.insert(hash_of(part[..end])) }
@@ -591,9 +618,9 @@ priv fn write_escaped(mut out: std.bytes.Bytes, name: str) {
 @derive(Copy)
 pub struct Piece { at: u64, bytes: Span }
 
-/// What a file of data is for: the memory, `G.passive`, or the part of the memory for one segment, whose place is not known yet.
+/// What a file of data is for: a memory, `G.passive`, or the part of the memory for one segment, whose place is not known yet.
 @derive(Copy, Eq)
-pub enum Into { Memory, Passive, Segment(u32) }
+pub enum Into { Memory(u32), Passive, Segment(u32) }
 
 /// A run of pieces.
 @derive(Copy)
@@ -606,8 +633,8 @@ fn split_data(m: Module, wasm: [u8], mut pieces: Vec<Piece>) -> Vec<DataFile> {
     for passive in [false, true] {
         let i: u64 = 0
         while i < m.data.len() {
-            let into: Into = if passive { .Passive } else if m.data[i].base is .Some(_) { .Segment(i.to_u32()) } else { .Memory }
-            while i < m.data.len() && (m.data[i].passive != passive || into == .Passive || m.data[i].base is .None && into == .Memory || into == .Segment(i.to_u32())) {
+            let into: Into = if passive { .Passive } else if m.data[i].base is .Some(_) { .Segment(i.to_u32()) } else { .Memory(m.data[i].memory) }
+            while i < m.data.len() && (m.data[i].passive != passive || into == .Passive || m.data[i].base is .None && into == .Memory(m.data[i].memory) || into == .Segment(i.to_u32())) {
                 if m.data[i].passive == passive { m.data[i].cut(wasm, mut pieces) }
                 i += 1
             }

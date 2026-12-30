@@ -46,6 +46,8 @@ const SET_SLOTS: u32 = 0xe7
 const EVAL: u32 = 0xe2
 /// `a`: list.
 const SEQ: u32 = 0xe3
+/// `a`: address, `b`: memory. Stands for an address wherever that is not one in the first memory.
+const IN_MEMORY: u32 = 0xfb
 /// `a`, `b`, `c`: the operands. Stores, 0x36 to 0x3e, hold the offset, the address and the value.
 const MEM_COPY: u32 = 0xe5
 const MEM_FILL: u32 = 0xe6
@@ -84,8 +86,9 @@ const SELECT: u32 = 0x1b
 /// `a`: number.
 const LOCAL: u32 = 0x20
 const GLOBAL: u32 = 0x23
+/// `a`: memory.
 const MEM_SIZE: u32 = 0x3f
-/// `a`: pages.
+/// `a`: pages, `b`: memory.
 const MEM_GROW: u32 = 0x40
 /// `a`: index, `c`: table.
 const TABLE_GET: u32 = 0x25
@@ -151,6 +154,13 @@ fn Arena.item(arena: Arena, list: ListId, index: u32) -> NodeId { NodeId { raw: 
 /// Every list has a single owner, so nothing else observes this.
 @inline
 fn Arena.drop_last(mut arena: Arena, list: ListId) { arena.lists[list.raw] -= 1 }
+
+/// The memory that an address is in.
+@inline
+fn Arena.memory_of(arena: Arena, address: NodeId) -> u32 {
+    let n = arena.get(address)
+    if n.kind == IN_MEMORY { n.b } else { 0 }
+}
 
 fn Arena.reset(mut arena: Arena) {
     arena.nodes.clear()

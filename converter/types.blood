@@ -151,7 +151,6 @@ pub enum Reason {
     Signature
     ValueType
     Bulk
-    Memories
     Exceptions
     CallRef
     References
@@ -165,7 +164,6 @@ fn Reason.text(u: Reason) -> str {
         .Signature => "typed reference in the signature"
         .ValueType => "typed reference"
         .Bulk => "unknown opcode"
-        .Memories => "several memories"
         .Exceptions => "exception with a typed reference or another exception in it"
         .CallRef => "call of a typed function reference"
         .References => "reference type operation"

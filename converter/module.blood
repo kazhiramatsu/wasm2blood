@@ -50,10 +50,15 @@ pub struct Segment { ty: Ty, mode: Mode, items: Span, table: u32 = 0, at: u32 = 
 @derive(Copy)
 pub struct Entry { index: u32, func: u32 }
 
-/// `at` is the place in memory, unless the expression `base` gives that. For passive ones, it is the place in `G.passive`, which has
+/// `at` is the place in the memory, unless the expression `base` gives that. For passive ones, it is the place in `G.passive`, which has
 /// them all.
 @derive(Copy)
-pub struct Data { at: u32, bytes: Span, passive: bool = false, base: Option<Span> = .None }
+pub struct Data { at: u32, bytes: Span, passive: bool = false, base: Option<Span> = .None, memory: u32 = 0 }
+
+/// If it is an import (`host`), it may have more than `pages` at the start. `data_end` is where the last one of the active segments ends
+/// whose place is known.
+@derive(Copy)
+pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0 }
 
 /// What an exception is one of. `ty` is the canonical type of its values. Tags are the same if their `id`, from 1 on, is: only imports
 /// with the same name are.
@@ -82,9 +87,9 @@ pub struct Module {
     globals: Vec<Global> = []
     bodies: Vec<Span> = []
     tables: Vec<Table> = []
-    memories: u32 = 0
-    /// The memory is an import, so that it may have more than `pages` at the start.
-    host_memory: bool = false
+    memories: Vec<Memory> = []
+    /// The one that is exported as `memory`, which WASI works with.
+    main_memory: u32 = 0
     tags: Vec<Tag> = []
     /// The first ones are imports, with these names.
     tag_imports: Vec<Import> = []
@@ -93,8 +98,6 @@ pub struct Module {
     exception_words: u32 = 0
     /// Whether every exception has the first tag.
     is_only_tag: bool = false
-    pages: u64 = 0
-    max_pages: Option<u64> = .None
     /// The filled entries of the first table at the start, by index.
     table: Vec<Entry> = []
     elements: Vec<Segment> = []
@@ -108,8 +111,6 @@ pub struct Module {
     kept: Vec<bool> = []
     keeps: bool = false
     data: Vec<Data> = []
-    /// Where the last one of the active ones ends whose place is known.
-    data_end: u64 = 0
     /// The size of all passive ones.
     passive_size: u64 = 0
     data_count: Option<u32> = .None
@@ -209,7 +210,6 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
     }
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
-    if m.memories > 1 { fail Error { message: "several memories are not supported" } }
     m.has_files = m.opens_files(wasm)
     m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
     if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
@@ -286,9 +286,8 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
                 .Table(m.tables.len().to_u32() - 1)
             }
             2 => {
-                m.read_memory(mut r)?
-                m.host_memory = true
-                .Memory
+                m.read_memory(mut r, true)?
+                .Memory(m.memories.len().to_u32() - 1)
             }
             3 => {
                 let (ty, mutable) = m.global_type(mut r)?
@@ -305,7 +304,7 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
         // Whoever imports something twice expects that a change of one shows in the other.
         for h in m.hosts {
             let same = match (h.item, item) {
-                (.Memory, .Memory) => true
+                (.Memory(_), .Memory(_)) => true
                 (.Table(_), .Table(_)) => true
                 (.Global(_), .Global(index)) => m.globals[index].mutable
                 _ => false
@@ -390,15 +389,13 @@ priv fn Module.read_table(mut m: Module, mut r: Reader, host: bool) fails { Faul
     m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host })
 }
 
-fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r)? } }
+fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r, false)? } }
 
-priv fn Module.read_memory(mut m: Module, mut r: Reader) fails { Fault, Error } {
+priv fn Module.read_memory(mut m: Module, mut r: Reader, host: bool) fails { Fault, Error } {
     let flags = r.byte()?
     if flags > 1 { fail Error { message: "64-bit and shared memories are not supported" } }
     let (min, max) = r.limits(flags == 1, 65536)?
-    m.pages = min
-    m.max_pages = max
-    m.memories += 1
+    m.memories.push(Memory { pages: min, max: max ?? 65536, host })
 }
 
 fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
@@ -428,7 +425,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
         let count = match kind {
             0 => m.funcs.len()
             1 => m.tables.len()
-            2 => m.memories.to_u64()
+            2 => m.memories.len()
             3 => m.globals.len()
             4 => m.tags.len()
             _ => fail Fault.Index
@@ -439,6 +436,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             m.exports.push(Export { name, func: index })
             m.declare(index)
         }
+        if kind == 2 && is_text(r.bytes, name, "memory") { m.main_memory = index }
         if kind == 4 { m.tag_exports.push(TagExport { name, tag: index }) }
         if kind == 3 { m.global_exports.push(GlobalExport { name, global: index }) }
     }
@@ -588,17 +586,17 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
             continue
         }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
-        if memory >= m.memories { fail Fault.NoMemory }
+        if memory >= m.memories.len() { fail Fault.NoMemory }
         let init = m.constant(mut r, .I32)?
         let bytes = r.span()?
         match init {
             .Known(bits) => {
                 let end = bits.low + bytes.len.to_u64()
-                if end > m.pages << 16 && !m.host_memory { fail Error { message: "a data segment does not fit in the initial memory" } }
-                m.data_end = std.num.max(m.data_end, end)
-                m.data.push(Data { at: bits.low.to_u32(), bytes })
+                if end > m.memories[memory].pages << 16 && !m.memories[memory].host { fail Error { message: "a data segment does not fit in the initial memory" } }
+                m.memories[memory].data_end = std.num.max(m.memories[memory].data_end, end)
+                m.data.push(Data { at: bits.low.to_u32(), bytes, memory })
             }
-            .Code(code) => m.data.push(Data { at: 0, bytes, base: .Some(code) })
+            .Code(code) => m.data.push(Data { at: 0, bytes, base: .Some(code), memory })
             .Import => ()
         }
     }

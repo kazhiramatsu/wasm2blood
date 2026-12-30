@@ -340,6 +340,32 @@ priv fn init_all(move w: [u8], all: [u8], from: u64, size: i32, d: i32, s: i32, 
 }
 "##
 
+const MEMORIES: str = r##"
+// Several memories. Only modules that have them get this. The functions above work with any of them: they check the length of a view
+// that has not been checked.
+
+/// `memory.grow` for one that is not the first.
+priv fn grow_other(mut now: i32, most: i32, pages: i32) -> i32 {
+  let old: i32 = now
+  if pages.to_u32().to_u64() + old.to_u32().to_u64() > most.to_u32().to_u64() { return -1 }
+  now = old + pages
+  old
+}
+
+/// `memory.copy` from one to another.
+@inline(never)
+priv fn copy_between(mut m: [u8], from: [u8], d: i32, s: i32, n: i32) {
+  let (to, at, count): (u64, u64, u64) = (d.to_u32().to_u64(), s.to_u32().to_u64(), n.to_u32().to_u64())
+  let _n: u64 = std.slice.copy_from(mut m[to..to + count], from[at..at + count])
+}
+@inline(always)
+priv fn copy_between_in(mut m: [u8], from: [u8], d: i32, s: i32, n: i32, pages: i32, from_pages: i32) {
+  let count: u64 = n.to_u32().to_u64()
+  assert d.to_u32().to_u64() + count <= pages.to_u32().to_u64() << 16u64 && s.to_u32().to_u64() + count <= from_pages.to_u32().to_u64() << 16u64
+  copy_between(mut m, from, d, s, n)
+}
+"##
+
 const TABLES: str = r##"
 // Tables that change or that instructions read. A `funcref` is 0 for null, or the number of a function plus one. An `externref` is
 // 0 for null too, and all other numbers are up to the host. An index beyond the end traps.

@@ -440,14 +440,10 @@ fn Validator.close(mut v: Validator, m: Module) -> Block fails { Fault } {
 /// Reads alignment and offset.
 fn Validator.memory_argument(mut v: Validator, m: Module, mut r: Reader, most: u8) fails { Fault } {
     let align = r.u32()?
-    let memory = 0u32
-    if align & 64 != 0 {
-        memory = r.u32()?
-        v.scanning = false
-    }
+    let memory = if align & 64 != 0 { r.u32()? } else { 0u32 }
     if (align & ~64u32) > most { fail Fault.Alignment }
     let _offset = r.u32()?
-    if memory >= m.memories { fail Fault.NoMemory }
+    if memory >= m.memories.len() { fail Fault.NoMemory }
 }
 
 fn Validator.access(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { Fault } {
@@ -469,7 +465,7 @@ fn Validator.local(v: Validator, mut r: Reader) -> Ty fails { Fault } {
 }
 
 fn memory_index(m: Module, mut r: Reader) fails { Fault } {
-    if r.u32()? >= m.memories { fail Fault.NoMemory }
+    if r.u32()? >= m.memories.len() { fail Fault.NoMemory }
 }
 
 fn table_index(m: Module, mut r: Reader) -> u32 fails { Fault } {

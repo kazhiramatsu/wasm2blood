@@ -1,9 +1,9 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -688,7 +688,6 @@ priv fn Lower.prefixed(mut w: Lower, mut r: Reader) fails { Unsupported, Fault }
-     let n = w.pop().id
-     let b = w.pop().id
+@@ -932,7 +932,6 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
      let a = w.pop().id
+     a = w.in_memory(a, memory)
+     b = w.in_memory(b, from)
 -    w.spill_memory(w.stack.len())
      w.stmt(Node { kind: if op == 10 { MEM_COPY } else { MEM_FILL }, a: a.raw, b: b.raw, c: n.raw }, 0)
  }

@@ -2,7 +2,7 @@
 //
 // CALLS is a file with one call per line: the export's name as `=` and hexadecimal digits, then an argument such as `i32:5`
 // for each parameter, as the bits of the number. For each call, this prints the results in the same form, with spaces in between, and then a hash of
-// the memory that is exported as MEMORY (a name in the same form, or `-` for none). The first trap ends it, but not an exception:
+// the memories that are exported as MEMORY (names in the same form, one after another, or `-` for none). The first trap ends it, but not an exception:
 // that gives `thrown`. Prints `refused` if there is no instance.
 #include <inttypes.h>
 #include <stdio.h>
@@ -57,10 +57,14 @@ int main(int argc, char **argv) {
     puts("refused");
     return 0;
   }
-  wasmtime_extern_t memory = {.kind = WASMTIME_EXTERN_FUNC};
-  if (strcmp(argv[3], "-")) {
-    size_t n = name(argv[3]);
-    if (!wasmtime_instance_export_get(context, &instance, argv[3], n, &memory)) fail("no memory");
+  wasmtime_extern_t memories[16];
+  int hashed = 0;
+  // A name may be empty.
+  for (char *next, *text = argv[3]; text && *text == '='; text = next) {
+    next = strchr(text + 1, '=');
+    char *one = next ? strndup(text, next - text) : text;
+    size_t n = name(one);
+    if (hashed == 16 || !wasmtime_instance_export_get(context, &instance, one, n, &memories[hashed++])) fail("no memory");
   }
   for (char *rest, *line = strtok_r(calls, "\n", &rest); line; line = strtok_r(NULL, "\n", &rest)) {
     char *more, *function = strtok_r(line, " ", &more);
@@ -132,12 +136,12 @@ int main(int argc, char **argv) {
       }
       putchar(i + 1 < given ? ' ' : '\n');
     }
-    if (memory.kind == WASMTIME_EXTERN_MEMORY) {
-      const uint8_t *data = wasmtime_memory_data(context, &memory.of.memory);
-      uint64_t hash = 14695981039346656037u;
-      for (size_t i = 0, end = wasmtime_memory_data_size(context, &memory.of.memory); i < end; i++) hash = (hash ^ data[i]) * 1099511628211u;
-      printf("%" PRIu64 "\n", hash);
+    uint64_t hash = 14695981039346656037u;
+    for (int n = 0; n < hashed; n++) {
+      const uint8_t *data = wasmtime_memory_data(context, &memories[n].of.memory);
+      for (size_t i = 0, end = wasmtime_memory_data_size(context, &memories[n].of.memory); i < end; i++) hash = (hash ^ data[i]) * 1099511628211u;
     }
+    if (hashed) printf("%" PRIu64 "\n", hash);
   }
   return 0;
 }
