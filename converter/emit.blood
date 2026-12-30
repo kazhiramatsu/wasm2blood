@@ -64,6 +64,7 @@ pub struct Emit {
     outlined: bool = false
     /// The next function needs an `f`.
     through_f: bool = false
+    mark: u32 = 0
     /// The services that the function needs.
     asks: Needs = Needs {}
     /// The function being written, and the first one that is no import.
@@ -181,7 +182,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.func = func
     e.imported = m.imported()
     if e.through_f { write_wrapper(mut e.out, m, func, t, e.asks) }
-    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
+    e.put(if e.outlined { "@inline(never) @overflow(wrap)\n" } else if e.mark == 2 { "@inline(always) @overflow(wrap)\n" } else { "@overflow(wrap)\n" })
     write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {

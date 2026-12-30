@@ -9,6 +9,8 @@ pub struct Calls {
     words: Vec<u32>
     /// Functions with more than [[MAX_DIRECT]] calls.
     busy: Vec<u32>
+    /// How often each function is called.
+    sites: Vec<u32>
 }
 
 /// Functions with more calls go through `f`, because handing the view on by value takes Blood's borrow checker time that is
@@ -23,7 +25,7 @@ fn Calls.start(g: Calls, func: u32) -> u32 { g.starts[func] }
 @inline
 fn Calls.at(g: Calls, index: u32) -> u32 { g.words[index] }
 
-fn Calls.new() -> Calls { Calls { starts: [], words: [0], busy: [] } }
+fn Calls.new() -> Calls { Calls { starts: [], words: [0], busy: [], sites: [] } }
 
 /// Notes the calls of the function after the last one noted. Each list must be sorted.
 fn Calls.record(mut c: Calls, direct: Vec<u32>, indirect: Vec<u32>) {
@@ -46,6 +48,7 @@ fn Calls.merge(mut c: Calls, more: Calls) {
     c.words.reserve(more.words.len())
     for i in 1..more.words.len() { c.words.push(more.words[i]) }
     c.busy.append_copy(more.busy)
+    if c.sites.is_empty() { c.sites = more.sites.clone() } else { for i in 0..more.sites.len() { c.sites[i] += more.sites[i] } }
 }
 
 /// What is reachable from `queue`. The calls of the functions in `cut` do not count.
@@ -226,6 +229,59 @@ fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> V
     }
     leading_to(g, m, small, cut, move targets).types
 }
+
+/// Functions that Blood is to inline wherever they are called: 2. Decides like LLVM would if it saw the whole module: from the
+/// innermost functions outwards, by the size that a function has with everything that was inlined into it.
+fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> {
+    let count = m.funcs.len()
+    let chosen: Vec<u32> = Vec.filled(count, 0u32)
+    let callers: Vec<u32> = Vec.filled(count, 0)
+    let sizes: Vec<u32> = Vec.filled(count, 0)
+    for func in m.imported()..count.to_u32() {
+        let start = g.start(func)
+        sizes[func] = size_of(m, func)
+        if !live[func] || start == 0 { continue }
+        for i in 0..g.at(start) { callers[g.at(start + 2 + i)] += 1 }
+    }
+    let seen: Vec<bool> = Vec.filled(count, false)
+    // The way from the root, with the number of the next call to follow.
+    let path: Vec<Span> = []
+    for root in m.imported()..count.to_u32() {
+        if !live[root] || seen[root] { continue }
+        seen[root] = true
+        path.push(Span { at: root, len: 0 })
+        while !path.is_empty() {
+            let last = path.len() - 1
+            let func = path[last].at
+            let start = g.start(func)
+            let next = path[last].len
+            if start != 0 && next < g.at(start) {
+                path[last].len = next + 1
+                let to = g.at(start + 2 + next)
+                if to >= m.imported() && !seen[to] {
+                    seen[to] = true
+                    path.push(Span { at: to, len: 0 })
+                }
+                continue
+            }
+            path.truncate(last)
+            let itself = false
+            if start != 0 {
+                for i in 0..g.at(start) {
+                    let to = g.at(start + 2 + i)
+                    if to == func { itself = true }
+                    if chosen[to] == 2 { sizes[func] += sizes[to] }
+                }
+            }
+            if !outlined[func] && !itself && sizes[func] <= ONCE && (ANY || callers[func] == 1) && g.sites[func] > 0 && sizes[func] * (g.sites[func] - 1) <= GROWTH { chosen[func] = 2 }
+        }
+    }
+    chosen
+}
+
+const ANY: bool = false
+const GROWTH: u32 = 0
+const ONCE: u32 = 600
 
 /// Everything that may be called from outside the call graph: exports, start and any function in a table.
 fn roots(m: Module) -> Vec<u32> {
