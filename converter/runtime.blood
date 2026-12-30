@@ -913,3 +913,33 @@ priv fn wasi_wait(m: [u8], from: u64) -> u64 needs { Wasi } {
   if timeout > now { timeout - now } else { 0 }
 }
 "##
+
+const CALLBACKS: str = r##"
+/// The methods of objects that the module sees as its own but the host implements, such as an abstract class of a C++
+/// library that wasmify has wrapped.
+pub service Callbacks {
+  /// Calls method `method` of the object with the number `object`. The request and the answer are messages in the wire
+  /// format of Protocol Buffers. An empty answer has the default value in every field.
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8>
+}
+
+/// For hosts without such objects. Every answer is empty.
+pub layer Callbacks.Nothing: Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> { [] }
+}
+
+priv fn callbacks_answer(m: [u8], pages: i32, object: i32, method: i32, at: i32, len: i32) -> Vec<u8> needs { Callbacks } {
+  let from = at.to_u32().to_u64()
+  let end = from + len.to_u32().to_u64()
+  assert end <= pages.to_u32().to_u64() << 16
+  Callbacks.invoke(object, method, m[from..end])
+}
+
+/// The address and the length of the answer in one number, or 0 if it is empty or there was no memory for it.
+priv fn callbacks_place(mut m: [u8], answer: Vec<u8>, at: i32) -> i64 {
+  if at == 0i32 { return 0i64 }
+  let from = at.to_u32().to_u64()
+  let _n: u64 = std.slice.copy_from(mut m[from..from + answer.len()], answer)
+  (from << 32 | answer.len()).to_i64()
+}
+"##

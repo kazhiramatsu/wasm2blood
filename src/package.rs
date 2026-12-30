@@ -1,8 +1,10 @@
 //! Everything in the output package except function bodies.
 
 use crate::{
+    callbacks,
     emit::signature,
     module::{FuncType, Import, Module},
+    services::{self, Needs},
     translate::{Allocator, Plan},
     wasi::{self, Call},
 };
@@ -48,6 +50,9 @@ pub fn write_support(plan: &Plan, write: Sink) -> io::Result<()> {
     if has_wasi(plan) {
         write("wasi.blood", &wasi(plan))?;
     }
+    if (0..plan.module.imports.len()).any(|i| plan.live[i] && callbacks::allocator(plan.module, i).is_some()) {
+        write("callbacks.blood", &callbacks(plan))?;
+    }
     let imports = imports(plan);
     if !imports.is_empty() {
         write(
@@ -78,9 +83,8 @@ fn library(plan: &Plan, data_files: usize) -> String {
     out += " }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n";
 
     let initializer = initializer(module);
-    let needs = |asks: bool| if asks { " needs { Wasi }" } else { "" };
-    let asks = module.start.into_iter().chain(initializer).any(|func| plan.asks.func(func));
-    writeln!(out, "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance{} {{", needs(asks)).unwrap();
+    let asks = module.start.into_iter().chain(initializer).fold(Needs::default(), |asks, func| asks.and(plan.asks.func(func)));
+    writeln!(out, "/// Creates an instance with its data in place and its initializers run.\npub fn new() -> Instance{} {{", asks.clause()).unwrap();
     out += "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n";
     write!(out, "  let g: G = G {{ pages: {}i32, max_pages: {max}i32", initial + extra_pages).unwrap();
     fields.iter().for_each(|&(f, v)| write!(out, ", {f}: {}i32", v as i32).unwrap());
@@ -134,7 +138,7 @@ fn library(plan: &Plan, data_files: usize) -> String {
         ty.params.iter().enumerate().for_each(|(i, t)| write!(out, ", p{i}: {}", t.name()).unwrap());
         out += ")";
         ty.result.iter().for_each(|t| write!(out, " -> {}", t.name()).unwrap());
-        writeln!(out, "{} {{ f{func}(mut i.mem, mut i.g{}) }}", needs(plan.asks.func(*func)), arguments(ty)).unwrap();
+        writeln!(out, "{} {{ f{func}(mut i.mem, mut i.g{}) }}", plan.asks.func(*func).clause(), arguments(ty)).unwrap();
     }
 
     out += "\n";
@@ -204,12 +208,12 @@ fn imports(plan: &Plan) -> String {
     let names = import_names(plan);
     for i in (0..plan.module.imports.len()).filter(|&i| plan.live[i]) {
         let name = &names[i];
-        if wasi::call(plan.module, i).is_some() || !seen.insert(name) {
+        if services::has(plan.module, i) || !seen.insert(name) {
             continue;
         }
         let ty = plan.module.func_type(i as u32);
         out.push('\n');
-        signature(&mut out, (name, None), "m", "", ty, false);
+        signature(&mut out, (name, None), "m", "", ty, Needs::default());
         let zero = ty.result.map_or(String::new(), |t| format!("\n  {}", t.zero()));
         if is_notice(plan.module, i) {
             out += "\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n";
@@ -244,6 +248,25 @@ fn wasi(plan: &Plan) -> String {
             }
             Call::Fails(number) => writeln!(out, " {number}i32 }}").unwrap(),
         }
+    }
+    out
+}
+
+/// The runtime for methods that the host implements, and a function for each import of the module, of which there is one.
+fn callbacks(plan: &Plan) -> String {
+    let mut out = header(plan);
+    out += callbacks::RUNTIME;
+    let mut seen = HashSet::new();
+    let names = import_names(plan);
+    for i in (0..plan.module.imports.len()).filter(|&i| plan.live[i]) {
+        let Some(allocator) = callbacks::allocator(plan.module, i).filter(|_| seen.insert(&names[i])) else { continue };
+        let ty = plan.module.func_type(i as u32);
+        out += "\n";
+        signature(&mut out, (&names[i], None), "m", "", ty, plan.asks.func(i as u32));
+        writeln!(out, "\n  let answer = callbacks_answer(m, g.pages{})", arguments(ty)).unwrap();
+        out += "  if answer.is_empty() { return 0i64 }\n";
+        writeln!(out, "  let at = f{allocator}(mut m, mut g, answer.len().to_u32().to_i32())").unwrap();
+        out += "  callbacks_place(mut m, answer, at)\n}\n";
     }
     out
 }
@@ -369,10 +392,10 @@ fn identifier(name: &str) -> String {
 /// Names that exports must not take: the public API and every runtime function.
 fn reserved_names(package: &str) -> HashSet<String> {
     let runtime = [MEMORY, STRICT, HEAP, FAST].into_iter().flat_map(|text| text.split("fn ").skip(1)).filter_map(|rest| rest.split('(').next());
-    let wasi = wasi::RUNTIME.split("fn ").skip(1).filter_map(|rest| rest.split('(').next()).filter(|name| name.starts_with("wasi_"));
+    let services = [wasi::RUNTIME, callbacks::RUNTIME].into_iter().flat_map(|text| text.split("priv fn ").skip(1)).filter_map(|rest| rest.split('(').next());
     runtime
-        .chain(wasi)
-        .chain(["Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package])
+        .chain(services)
+        .chain(["Callbacks", "Wasi", "LEN", "G", "Instance", "new", "bytes", "read_bytes", "write_bytes", "memory_pages", package])
         .map(String::from)
         .collect()
 }

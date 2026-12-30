@@ -62,8 +62,8 @@ pub struct Emit {
     state_machines: bool
     /// Do not let Blood inline the next function.
     outlined: bool = false
-    /// The function needs the service for WASI.
-    asks: bool = false
+    /// The services that the function needs.
+    asks: Needs = Needs {}
     /// The function being written, and the types of its parameters.
     priv func: u32 = 0
     priv params: Vec<Ty> = []
@@ -112,9 +112,9 @@ fn Emit.function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, 
     false
 }
 
-/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: it needs the
-/// service for WASI.
-fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, extra: str, t: FuncType, asks: bool) {
+/// `priv fn f7(mut m: [u8], mut g: G, p0: i32) -> i32 {`, where `memory` names the first parameter. `asks`: the
+/// services that it needs.
+fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option<u32>, memory: str, extra: str, t: FuncType, asks: Needs) {
     out.push_str("priv fn ")
     out.push_str(name)
     if index is .Some(i) { out.push_u64(i.to_u64()) }
@@ -133,7 +133,8 @@ fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option
         out.push_str(" -> ")
         out.push_str(ty.name())
     }
-    out.push_str(if asks { " needs { Wasi } {" } else { " {" })
+    out.push_str(asks.clause())
+    out.push_str(" {")
 }
 
 fn write_arguments(mut out: std.bytes.Bytes, t: FuncType) {

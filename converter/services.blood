@@ -1,0 +1,47 @@
+namespace wasm2blood
+
+// What a caller has to provide: the services that functions of the module come to, by themselves or through others.
+
+@derive(Copy)
+pub struct Needs { callbacks: bool = false, wasi: bool = false }
+
+/// The end of a signature.
+fn Needs.clause(n: Needs) -> str {
+    if n.callbacks && n.wasi { " needs { Callbacks, Wasi }" } else if n.callbacks { " needs { Callbacks }" } else if n.wasi { " needs { Wasi }" } else { "" }
+}
+
+fn Needs.and(n: Needs, other: Needs) -> Needs { Needs { callbacks: n.callbacks || other.callbacks, wasi: n.wasi || other.wasi } }
+
+priv fn Reached.func(r: Reached, func: u32) -> bool { func < r.funcs.len() && r.funcs[func] }
+
+priv fn Reached.ty(r: Reached, canonical: u32) -> bool { canonical < r.types.len() && r.types[canonical] }
+
+/// What comes to each service.
+pub struct Asks { callbacks: Reached, wasi: Reached }
+
+fn Asks.func(a: Asks, func: u32) -> Needs { Needs { callbacks: a.callbacks.func(func), wasi: a.wasi.func(func) } }
+
+fn Asks.ty(a: Asks, canonical: u32) -> Needs { Needs { callbacks: a.callbacks.ty(canonical), wasi: a.wasi.ty(canonical) } }
+
+/// The calls of the functions in `cut` do not count.
+fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
+    let answered: Vec<u32> = []
+    let targets: Vec<u32> = []
+    for i in 0..m.imported() {
+        if !live[i] { continue }
+        if answer_allocator(m, wasm, i) is .Some(_) { answered.push(i) }
+        if wasi_call(m, wasm, i) is .Some(.Known(name)) && !is_pure(name) { targets.push(i) }
+    }
+    let wasi = leading_to(g, m, live, cut, targets.clone())
+    // An answer needs memory, which is a call that the module does not show.
+    let hidden = false
+    for i in answered { if answer_allocator(m, wasm, i) is .Some(func) && wasi.func(func) { hidden = true } }
+    if hidden {
+        for i in answered { targets.push(i) }
+        wasi = leading_to(g, m, live, cut, move targets)
+    }
+    Asks { callbacks: leading_to(g, m, live, cut, move answered), wasi }
+}
+
+/// Whether the output implements an import itself.
+fn is_provided(m: Module, wasm: [u8], import: u32) -> bool { wasi_call(m, wasm, import) is .Some(_) || answer_allocator(m, wasm, import) is .Some(_) }

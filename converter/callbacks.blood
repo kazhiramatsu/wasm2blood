@@ -1,0 +1,47 @@
+namespace wasm2blood
+
+// Libraries wrapped by goccy's wasmify call methods that the host implements through an import, `wasmify.callback_invoke`.
+// The output implements it on top of a service, `Callbacks`, that the caller provides.
+
+/// For such an import, the exported function that gives the memory for an answer.
+fn answer_allocator(m: Module, wasm: [u8], import: u32) -> Option<u32> {
+    let i = m.imports[import]
+    if !is_text(wasm, i.from, "wasmify") || !is_text(wasm, i.name, "callback_invoke") { return .None }
+    let t = m.func_type(import)
+    if t.unsupported || t.params != 4 || t.results != 1 || m.values[t.at + 4] != .I64 { return .None }
+    for p in 0u32..4 { if m.values[t.at + p] != .I32 { return .None } }
+    for export in m.exports {
+        if !is_text(wasm, export.name, "wasm_alloc") { continue }
+        let t = m.func_type(export.func)
+        let fits = !t.unsupported && t.params == 1 && t.results == 1 && m.values[t.at] == .I32 && m.values[t.at + 1] == .I32
+        return if fits { .Some(export.func) } else { .None }
+    }
+    .None
+}
+
+fn has_callbacks(p: Plan, wasm: [u8]) -> bool {
+    for i in 0..p.module.imported() { if p.live.funcs[i] && answer_allocator(p.module, wasm, i) is .Some(_) { return true } }
+    false
+}
+
+/// The runtime for methods that the host implements, and a function for each import of the module, of which there is one.
+fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
+    write_header(mut out, p.name)
+    out.push_str(CALLBACKS)
+    let names = import_names(p.module, wasm)
+    let seen: Set<str> = Set.new()
+    for i in 0..p.module.imported() {
+        if !p.live.funcs[i] { continue }
+        if answer_allocator(p.module, wasm, i) is .Some(allocator) {
+            if !seen.insert(names[i].clone()) { continue }
+            let t = p.module.func_type(i)
+            out.push_str("\n")
+            write_signature(mut out, p.module, names[i], .None, "m", "", t, p.asks.func(i))
+            out.push_str("\n  let answer = callbacks_answer(m, g.pages")
+            write_arguments(mut out, t)
+            out.push_str(")\n  if answer.is_empty() { return 0i64 }\n")
+            out.push_str("  let at = f$allocator(mut m, mut g, answer.len().to_u32().to_i32())\n")
+            out.push_str("  callbacks_place(mut m, answer, at)\n}\n")
+        }
+    }
+}
