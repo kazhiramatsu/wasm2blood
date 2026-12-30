@@ -119,6 +119,24 @@ for count in (16, 8, 4, 2):
             answer = [z ^ (0 if y == w else (1 << bits) - 1) for z, y, w in zip(x, a, b)]
             test(name, [vector(shape, v) for v in (x, a, b)], vector(shape, answer))
 
+# Walking through memory with many steps for each round of a loop, forwards and backwards at once.
+walk = ' '.join('(i32.store8 (local.get $p) (i32.add (i32.load8_u (local.get $p)) (local.get $n))) (local.set $p (i32.add (local.get $p) (local.get $s))) '
+                '(local.set $q (i32.add (local.get $t) (local.get $q)))' for _ in range(6))
+function('walk', 'i32', f"""(local $q i32)
+    (loop {walk} (local.set $t (i32.xor (local.get $t) (i32.const 5))) (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (i32.add (i32.mul (local.get $p) (i32.const 1000)) (i32.add (local.get $q) (i32.load8_u (i32.const 21))))""",
+    '(param $p i32) (param $s i32) (param $t i32) (param $n i32)')
+functions.append('  (memory 1)')
+memory = bytearray(65536)
+for p, s, t, n in [(0, 1, 3, 1), (0, 3, 1, 9), (900, -7, 2, 20), (21, 0, 0, 2)]:
+    arguments, q = [f'(i32.const {x})' for x in (p, s, t, n)], 0
+    for left in range(n, 0, -1):
+        for _ in range(6):
+            memory[p] = (memory[p] + left) % 256
+            p, q = p + s, q + t
+        t ^= 5
+    test('walk', arguments, f'(i32.const {p * 1000 + q + memory[21]})')
+
 text = f';; Written by combined.py.\n(module\n{chr(10).join(functions)})\n\n{chr(10).join(tests)}\n'
 pathlib.Path(__file__).with_suffix('.wast').write_text(text)
 print(f'{len(functions)} functions, {len(tests)} tests')

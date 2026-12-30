@@ -53,6 +53,10 @@ priv enum Task {
 @derive(Copy)
 priv struct Variable { name: u8, index: u32, ty: Ty }
 
+/// `by` was added to `local` so many times, and has not changed in between.
+@derive(Copy)
+priv struct Step { local: u32 = 0xffff_ffff, by: u32 = 0xffff_ffff, count: u32 = 0 }
+
 /// Writes one function after the other to the end of `out`.
 pub struct Emit {
     out: std.bytes.Bytes
@@ -94,6 +98,8 @@ pub struct Emit {
     priv uses_memory: bool = false
     /// How many calls there are.
     priv calls: u32 = 0
+    /// What [[Emit.steps]] has seen lately.
+    priv steps: [Step; 4] = [Step {}; 4]
     /// State machines only: how deep a state may nest, how many states there are, and whether the current one has
     /// already ended with a jump.
     priv piece: u32 = 0
@@ -172,6 +178,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.calls = 0
     e.state_count = 0
     e.ended = false
+    e.steps = [Step {}; 4]
     e.locals.clear()
     for _ in 0..locals.len() { e.locals.push(false) }
     e.slots.clear()
@@ -955,7 +962,15 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put("v")
             e.number(n.a)
             e.put(" = ")
-            e.value(ir, node_id(n.b))
+            if e.steps(ir, n) is .Some(by) {
+                e.put("(std.i32.black_box(v")
+                e.number(n.a)
+                e.put(") + v")
+                e.number(by)
+                e.put(")")
+            } else {
+                e.value(ir, node_id(n.b))
+            }
         }
         SET_SLOT => {
             e.slot(n)
@@ -1024,8 +1039,35 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
     }
 }
 
+/// Unrolled loops walk through memory with `p = p + step`, many times in a row. LLVM would turn that into a variable of its own
+/// for each step: three instructions instead of one, and soon more variables than registers. It does so only if it can follow
+/// `p` through the loop, so the fourth step goes through `black_box`, which is no instruction. This is the local that is added,
+/// if `n` is that step.
+priv fn Emit.steps(mut e: Emit, ir: Arena, n: Node) -> Option<u32> {
+    let at = 4u64
+    for i in 0..4 {
+        if e.steps[i].by == n.a { e.steps[i].count = 0 }
+        if e.steps[i].local == n.a { at = i }
+    }
+    let sum = ir.get(node_id(n.b))
+    if sum.kind != 0x6a { return .None }
+    let (x, y) = (ir.get(node_id(sum.a)), ir.get(node_id(sum.b)))
+    if x.kind != LOCAL || y.kind != LOCAL || (x.a == n.a) == (y.a == n.a) { return .None }
+    let by = if x.a == n.a { y.a } else { x.a }
+    if at == 4 {
+        // Forget the one that came first.
+        for i in 1..4 { e.steps[i - 1] = e.steps[i] }
+        at = 3
+    }
+    let last = e.steps[at]
+    let count = if last.local == n.a && last.by == by { last.count + 1 } else { 1u32 }
+    e.steps[at] = Step { local: n.a, by, count }
+    if count == 4 && std.slice.any<Region>(e.regions, { r => r.is_loop }) { .Some(by) } else { .None }
+}
+
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
+    if is_loop { e.steps = [Step {}; 4] }
     e.put("while true {")
     e.open(WHILE_COST)
     e.stmts(ir, body)
