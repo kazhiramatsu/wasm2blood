@@ -65,6 +65,11 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "browser" => {
+            t.build_converter()?
+            let path = t.build_app(t.at("target/browser"), library("sample"), "", "  let _i = sample.new()\n", "")?
+            say("Built $path")
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
