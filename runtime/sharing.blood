@@ -50,20 +50,15 @@ priv fn shared_grow(m: SharedMemory, count: i32) -> i32 {
   }
 }
 
-pub fn memory_pages(i: Instance) -> i32 { shared_pages(i.g.shared) }
-
-/// An import may borrow the current memory while holding the lock.
-priv fn shared_view(mut ram: SharedBytes) -> [u8] from { ram } {
-  let end = ram.pages.to_u32().to_u64() << 16u64
-  ram.bytes[0u64..end]
-}
+/// The part of ram.bytes an import may use while holding the lock.
+priv fn shared_len(ram: SharedBytes) -> u64 { ram.pages.to_u32().to_u64() << 16u64 }
 
 /// A borrowed slice could outlive the lock. Return a copy instead.
 pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
   let from = at.to_u32().to_u64()
   let to = from + len.to_u32().to_u64()
   i.g.shared.state.with_mutex { mut ram =>
-    assert to <= ram.pages.to_u32().to_u64() << 16u64
+    assert to <= shared_len(ram)
     ram.bytes[from..to].to_vec()
   }
 }
@@ -72,7 +67,7 @@ pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
   let from = at.to_u32().to_u64()
   let to = from + bytes.len()
   i.g.shared.state.with_mutex { mut ram =>
-    assert to <= ram.pages.to_u32().to_u64() << 16u64
+    assert to <= shared_len(ram)
     let _n = std.slice.copy_from(mut ram.bytes[from..to], bytes)
   }
 }

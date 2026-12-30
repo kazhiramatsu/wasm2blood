@@ -104,13 +104,16 @@ test "an import can borrow shared bytes without exposing the object heap" {
         make_dir("$dir/ledger")?
         write_text("$dir/ledger/imports.blood", r#"namespace ledger
 priv fn import_host_offset() -> i32 { 11i32 }
+priv fn swap_byte(mut bytes: [u8], value: i32) -> i32 {
+  assert bytes.len() == 65536u64
+  let old = bytes[11]
+  bytes[11] = value.to_u8()
+  old.to_i32()
+}
 priv fn import_host_swap(mut g: G, value: i32) -> i32 {
   g.shared.state.with_mutex { mut ram =>
-    let bytes = shared_view(mut ram)
-    assert bytes.len() == 65536u64
-    let old = bytes[11]
-    bytes[11] = value.to_u8()
-    old.to_i32()
+    let n = shared_len(ram)
+    swap_byte(mut ram.bytes[0..n], value)
   }
 }
 "#)?
