@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -697,7 +697,7 @@ priv fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
+ 
+ /// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s
+ const OPERATORS: [str; 12] = [" + ", " - ", " * ", " / ", " / ", " % ", " % ", " & ", " | ", " ^ ", " << ", " >> "]
+-const FLOAT_CALLS: [str; 6] = ["std.f32.minimum(", "std.f32.maximum(", "std.f32.copysign(", "std.f64.minimum(", "std.f64.maximum(", "std.f64.copysign("]
++const FLOAT_CALLS: [str; 6] = ["std.f32.maximum(", "std.f32.maximum(", "std.f32.copysign(", "std.f64.maximum(", "std.f64.maximum(", "std.f64.copysign("]
+ 
+ priv fn is_integer(n: Node, value: u64) -> bool {
+     n.kind == I32 && n.a == value.to_u32() || n.kind == I64 && bits_of(n) == value

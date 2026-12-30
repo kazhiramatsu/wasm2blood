@@ -14,7 +14,6 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
   WAVM_COMMIT: 4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09 # nightly/2026-04-05
 
 jobs:
@@ -30,13 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tools
-      - run: cargo harness spec
+      - run: ./harness.sh spec
         if: matrix.part == 'official'
-      - run: cargo harness check
+      - run: ./harness.sh check
         if: matrix.part == 'others'
-      - run: cargo harness fuzz --seed ${{ github.run_number }}
+      - run: ./harness.sh fuzz --seed ${{ github.run_number }}
         if: ${{ matrix.part == 'others' && !cancelled() }}
-      - run: cargo harness compare # Also with the modules that `fuzz` made.
+      - run: ./harness.sh modules # Also those that `fuzz` made.
         if: ${{ matrix.part == 'others' && !cancelled() }}
 
   # WAVM publishes no build for Linux on ARM. Built once, in a job that may not write anything here.
@@ -95,7 +94,7 @@ jobs:
         with:
           path: .tools/runtimes
           key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
-      - run: cargo harness runtimes
+      - run: ./harness.sh runtimes
       - name: Allow reading the CPU's instruction counter
         run: sudo sysctl -w kernel.perf_event_paranoid=2
 
@@ -110,7 +109,7 @@ jobs:
           fi
 
       - name: Measure
-        run: cargo harness measure --out "$KPI"
+        run: ./harness.sh measure --out "$KPI"
 
       - name: Show the result
         if: always()
@@ -127,7 +126,7 @@ jobs:
             if git -C "$KPI" fetch --depth 1 origin kpi; then
               git -C "$KPI" checkout --force --detach FETCH_HEAD
             fi
-            cargo harness record --results target/harness/results.tsv --out "$KPI"
+            ./harness.sh record --results target/harness/results.tsv --out "$KPI"
             git -C "$KPI" add history.tsv results.tsv KPI.md '*.svg'
             git -C "$KPI" commit -m "KPI of ${GITHUB_SHA::7}"
             git -C "$KPI" push origin HEAD:refs/heads/kpi && exit 0

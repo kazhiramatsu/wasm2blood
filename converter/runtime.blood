@@ -1,6 +1,6 @@
 namespace wasm2blood
 
-// Made from `runtime/*.blood` by `cargo harness converter`. Do not edit.
+// Made from `runtime/*.blood` by `./harness.sh converter`. Do not edit.
 
 const MEMORY: str = r##"// Linear memory. LEN covers every 32-bit address plus a 23-bit offset, and pages are only backed by physical memory
 // once touched. With offsets masked to 23 bits, the compiler proves every access in bounds from the length alone, and

@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -652,7 +652,7 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
+         0xd0 | 0xd2 => e.converted(ir, n, ".to_i32()")
+         0xd1 | 0xd3 => e.converted(ir, n, ".to_u32().to_i32()")
+         0xd4 | 0xd6 => e.converted(ir, n, ".to_i64()")
+-        0xd5 | 0xd7 => e.converted(ir, n, ".to_u64().to_i64()")
++        0xd5 | 0xd7 => e.converted(ir, n, ".to_i64()")
+         // A statement in value position.
+         _ => { assert false }
+     }

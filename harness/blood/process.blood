@@ -1,0 +1,92 @@
+namespace harness
+
+// Runs a program and reads what the kernel counted for it. This process has to stay smaller than anything it measures: on
+// Linux, a program starts with the peak memory of the one that launched it.
+
+/// Room for `posix_spawn_file_actions_t`: 80 bytes on Linux, one pointer on macOS.
+@repr(C)
+struct SpawnActions { words: [u64; 16] }
+
+@repr(C)
+struct PipeEnds { read: i32, write: i32 }
+
+extern service Kernel {
+    fn pipe(mut p: PipeEnds) -> i32 fails { std.os.Errno } = "pipe"
+    fn read(fd: i32, @ptr mut to: [u8], size: u64) -> i64 fails { std.os.Errno } = "read"
+    fn close(fd: i32) -> i32 = "close"
+    fn begin(mut a: SpawnActions) -> i32 = "posix_spawn_file_actions_init"
+    fn end(mut a: SpawnActions) -> i32 = "posix_spawn_file_actions_destroy"
+    fn copy(mut a: SpawnActions, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    fn drop(mut a: SpawnActions, fd: i32) -> i32 = "posix_spawn_file_actions_addclose"
+    fn enter(mut a: SpawnActions, dir: std.ffi.CStr) -> i32 = "posix_spawn_file_actions_addchdir_np"
+    fn silence(mut a: SpawnActions, fd: i32, path: std.ffi.CStr, how: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen"
+    fn spawn(mut pid: i32, path: std.ffi.CStr, actions: SpawnActions, attributes: u64, @ptr arguments: [u64], @ptr variables: [u64]) -> i32 = "posix_spawnp"
+}
+
+pub struct Usage {
+    out: str
+    ms: f64
+    peak_mb: f64
+    /// Millions of instructions that the processor completed in user mode. Only Linux tells, and only with
+    /// `sysctl kernel.perf_event_paranoid` at 2 or less.
+    minstr: Option<f64>
+}
+
+/// Pointers to C strings, with a null pointer at the end.
+priv fn pointers(texts: Vec<str>) -> Vec<u64> needs { std.mem.Arena } fails { Failure } {
+    let all: Vec<u64> = []
+    for t in texts {
+        let text = std.ffi.CStr.from_str(t) catch { _ => fail Failure { message: "\"$t\" contains a zero" } }
+        all.push(text.as_ptr())
+    }
+    all.push(0)
+    all
+}
+
+/// Runs a program that has to succeed. Its messages are dropped.
+fn measure(p: Program) -> Usage needs { std.sys.Process, std.sys.Env, Kernel } fails { Failure } {
+    provide { std.mem.Arena } {
+        let arguments: Vec<str> = [p.path.clone()]
+        for a in p.arguments { arguments.push(a.clone()) }
+        let own = variables(p)
+        let (argv, envp) = (pointers(arguments)?, pointers(own)?)
+        let path = std.ffi.CStr.from_str(p.path) catch { _ => fail Failure { message: "a path contains a zero" } }
+        let dir = std.ffi.CStr.from_str(if p.dir.is_empty() { "." } else { p.dir }) catch { _ => fail Failure { message: "a path contains a zero" } }
+
+        let counters = std.perf.HwCounters.open_inherited()
+        defer counters.close()
+        let ends = PipeEnds { read: 0, write: 0 }
+        let _ = Kernel.pipe(mut ends) catch { _ => fail Failure { message: "no pipe" } }
+        let actions = SpawnActions { words: [0u64; 16] }
+        let _ = Kernel.begin(mut actions)
+        let _ = Kernel.copy(mut actions, ends.write, 1)
+        let _ = Kernel.silence(mut actions, 2, c"/dev/null", 1, 0)
+        let _ = Kernel.drop(mut actions, ends.read)
+        let _ = Kernel.drop(mut actions, ends.write)
+        let _ = Kernel.enter(mut actions, dir)
+        let pid = 0i32
+        let start = std.perf.now_ns()
+        let refused = Kernel.spawn(mut pid, path, actions, 0, argv, envp)
+        let _ = Kernel.close(ends.write)
+        let _ = Kernel.end(mut actions)
+        if refused != 0 {
+            let _ = Kernel.close(ends.read)
+            fail Failure { message: "${p.path} does not start (error $refused)" }
+        }
+        let text = std.bytes.Bytes.new()
+        let part: [u8; 4096] = [0u8; 4096]
+        while true {
+            let n = Kernel.read(ends.read, mut part, 4096) catch { _ => 0 }
+            if n <= 0 { break }
+            text.push_bytes(part[0..n.to_u64()])
+        }
+        let _ = Kernel.close(ends.read)
+        let (exit, usage) = std.perf.wait4_rusage(pid) catch { _ => fail Failure { message: "${p.path}: nothing to wait for" } }
+        let ms = (std.perf.now_ns() - start).to_f64() / 1e6
+        let out = text.to_str() catch { _ => "" }
+        if exit != .Code(0) { fail Failure { message: "${p.shown()} failed\n$out" } }
+        let counted = counters.read().instructions
+        let minstr: Option<f64> = if counted is .Some(n) { .Some(n.to_f64() / 1e6) } else { .None }
+        Usage { out, ms, peak_mb: (usage.peak_rss_bytes ?? 0).to_f64() / 1e6, minstr }
+    }
+}

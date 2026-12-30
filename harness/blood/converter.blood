@@ -1,0 +1,204 @@
+namespace harness
+
+// Builds the converter and tries it with every module there is.
+
+/// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
+const TEXTS: [str; 6] = ["memory", "strict", "heap", "fast", "wasi", "callbacks"]
+
+/// The source file with these constants.
+priv fn Tools.texts(t: Tools) -> str needs { std.sys.Fs } fails { Failure } {
+    let out = "namespace wasm2blood\n\n// Made from `runtime/*.blood` by `./harness.sh converter`. Do not edit.\n"
+    for name in TEXTS {
+        let text = read_text(t.at("runtime/$name.blood"))?
+        if text.contains("\"##") { fail Failure { message: "runtime/$name.blood contains the end of a raw string" } }
+        out.push("\nconst ${std.text.ascii_upper_str(name)}: str = r##\"$text\"##\n")
+    }
+    out
+}
+
+/// Builds the converter, with the constants brought up to date first.
+fn Tools.build_converter(t: Tools) needs { Machine } fails { Failure } {
+    let (path, text) = (t.at("converter/runtime.blood"), t.texts()?)
+    if read_text(path)? != text { write_text(path, text)? }
+    make_dir(t.at("target/converter"))?
+    run(t.blood(["build", "--release", "-o", t.converter()]).in_dir(t.at("converter")))?
+}
+
+/// Types, lints and all tests. Returns what failed.
+fn Tools.check(t: Tools) -> Vec<str> needs { Machine } fails { Failure } {
+    t.require()?
+    if read_text(t.at("converter/runtime.blood"))? != t.texts()? {
+        fail Failure { message: "converter/runtime.blood is outdated. Run `./harness.sh converter`." }
+    }
+    t.build_converter()?
+    let failed: Vec<str> = []
+    for package in ["converter", "wasmify", "harness"] {
+        for verb in ["check", "lint"] {
+            say("== blood $verb, in $package")
+            if !watch(t.blood([verb.clone(), "."]).in_dir(t.at(package)))? { failed.push("$verb of $package") }
+        }
+    }
+    say("== blood test, in harness")
+    if !watch(t.blood(["test", "--timeout", "600"]).in_dir(t.at("harness")))? { failed.push("tests") }
+    failed
+}
+
+// ---- every module ----
+
+/// How many damaged modules to try.
+const DAMAGED: u64 = 4000
+/// How many modules to try at once.
+const SHARE: u64 = 40
+
+/// Ways to translate.
+priv fn ways() -> Vec<Vec<str>> {
+    [
+        []
+        ["--strict", "--allow-unsupported"]
+        ["--restructure", "--allow-unsupported"]
+        ["--state-machines", "--keep-malloc", "--allow-unsupported"]
+        ["--fast", "--allow-unsupported"]
+    ]
+}
+
+/// Copies of small modules with a few bytes changed. Most are invalid, which the converter has to notice.
+priv fn damaged(modules: Vec<str>, dir: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let small: Vec<Vec<u8>> = []
+    for path in modules {
+        let bytes = read_bytes(path)?
+        if bytes.len() >= 20 && bytes.len() < 100_000 { small.push(bytes) }
+    }
+    // The same modules every time make mistakes easy to repeat.
+    let r = Random.new(1)
+    let paths: Vec<str> = []
+    for n in 0..if small.is_empty() { 0 } else { DAMAGED } {
+        let wasm = small[r.below(small.len())].clone()
+        for _ in 0..1 + r.below(3) {
+            let at = 8 + r.below(wasm.len() - 8)
+            let byte = wasm[at]
+            match r.below(6) {
+                0 => { let _ = wasm.remove(at) ?? 0 }
+                1 => wasm.insert(at, r.below(256).to_u8()) ?? ()
+                2 => { wasm[at] = byte ^ (1u8 << r.below(8).to_u8()) }
+                3 => { wasm[at] = if byte == 255 { 0 } else { byte + 1 } }
+                4 => { wasm[at] = 0xff }
+                _ => { wasm[at] = r.below(256).to_u8() }
+            }
+        }
+        let path = "$dir/damaged-$n.wasm"
+        write_bytes(path, wasm)?
+        paths.push(path)
+    }
+    paths
+}
+
+/// Whether two directories have the same files.
+priv fn same_files(a: str, b: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    let list = names(a)
+    if list != names(b) { return false }
+    for name in list { if read_bytes("$a/$name")? != read_bytes("$b/$name")? { return false } }
+    true
+}
+
+/// Where `wasm-tools validate` finds the first error, and which.
+priv fn first_error(done: Finished) -> Option<(u64, str)> {
+    let (what, rest) = cut(done.err, " (at offset 0x")?
+    let digits = cut(rest, ")")?.0
+    let at = std.num.parse_u64_radix(digits, 16) catch { _ => return .None }
+    .Some((at, what))
+}
+
+/// Opcodes of proposals that the converter does not support.
+priv fn is_foreign(op: u8) -> bool {
+    op >= 0x06 && op <= 0x0a || op >= 0x12 && op <= 0x15 || op == 0x18 || op == 0x19 || op == 0x1f || op >= 0xd3 && op <= 0xd6 || op == 0xfb || op == 0xfd || op == 0xfe
+}
+
+/// Whether the converter may accept a module with an error: it does not know the instructions of newer proposals and stops
+/// checking a function there, as such a function is never translated.
+priv fn Tools.is_behind_foreign_code(t: Tools, path: str, all: Finished) -> bool needs { Machine } fails { Failure } {
+    let known = finish(t.wasm_tools(["validate", "--features", "wasm2,-simd", path.clone()])?)?
+    let (.Some((error, what)), .Some((first, other))) = (first_error(all), first_error(known)) else { return false }
+    if first <= error && what != other { return true }
+    // The instruction itself is one that cannot be read.
+    let wasm = read_bytes(path)?
+    for at in (if error > 6 { error - 6 } else { 0 })..std.num.min(error + 1, wasm.len()) { if is_foreign(wasm[at]) { return true } }
+    false
+}
+
+/// Translates every module there is, or the given files, in many ways. Only valid modules may pass, nothing may crash, and how
+/// many threads did it must not show. Returns the mistakes.
+fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fails { Failure } {
+    let work = t.programs("modules")
+    let modules = only.clone()
+    if only.is_empty() {
+        remove(work)?
+        make_dir(work)?
+        modules = [t.sample("esbuild"), t.sample("sqlite")]
+        let _ = t.official_tests([])?
+        for dir in [t.fixture(""), t.programs("official/"), t.programs("fuzz/")] {
+            for name in names(dir) { if name.ends_with(".wasm") { modules.push("$dir$name") } }
+        }
+    }
+    let intact = modules.len()
+    if only.is_empty() { for path in damaged(modules, work)? { modules.push(path.clone()) } }
+
+    let (mistakes, accepted): (Vec<str>, u64) = ([], 0)
+    let from = 0u64
+    while from < modules.len() {
+        let end = std.num.min(from + SHARE, modules.len())
+        let checks: Vec<Program> = []
+        for n in from..end { checks.push(t.wasm_tools(["validate", "--features", "all,-memory64", modules[n].clone()])?) }
+        let valid = t.batch(checks, 0)?
+        // Of damaged modules there are many, and most are refused before the options matter.
+        let list = ways()
+        if from >= intact { list = [list[1].clone()] }
+        for w in 0..list.len() {
+            let runs: Vec<Program> = []
+            for n in from..end {
+                for (dir, threads) in [("a", "1"), ("b", if w == 0 { "3" } else { "2" })] {
+                    let out = "$work/$dir-${n - from}"
+                    remove(out)?
+                    runs.push(program(t.converter(), [modules[n].clone(), "-o", out, "--name", "m", "-j", threads.clone()]).with(list[w]))
+                }
+            }
+            let done = t.batch(runs, 0)?
+            for n in from..end {
+                let k = n - from
+                let (one, more) = (done[2 * k].clone(), done[2 * k + 1].clone())
+                let name = "${file_name(modules[n])} ${std.text.join(list[w], " ")}"
+                if one.code != .Some(0) && one.code != .Some(1) {
+                    mistakes.push("$name crashes: ${one.err}")
+                } else if one.code != more.code || one.err != more.err || !same_files("$work/a-$k", "$work/b-$k")? {
+                    mistakes.push("$name depends on the number of threads: ${one.code}, ${more.code}\n    ${one.err}\n    ${more.err}")
+                } else if one.ok && !valid[k].ok {
+                    if !t.is_behind_foreign_code(modules[n], valid[k])? { mistakes.push("$name is accepted, but invalid: ${valid[k].err.trim()}") }
+                } else if !one.ok && valid[k].ok && !one.err.contains("support") && !one.err.contains("cannot be translated") && !one.err.contains("--fast") {
+                    mistakes.push("$name is valid, but refused: ${one.err.trim()}")
+                }
+                if one.ok { accepted += 1 }
+            }
+        }
+        from = end
+    }
+    say("${modules.len()} modules, accepted $accepted times, ${mistakes.len()} mistakes")
+    mistakes
+}
+
+// ---- its speed ----
+
+/// Times the converter with different numbers of threads.
+fn Tools.time_converter(t: Tools, rounds: u64, mut r: Results) needs { Machine } fails { Failure } {
+    let dir = t.programs("converted")
+    make_dir(dir)?
+    for _ in 0..std.num.max(rounds, 3) * 3 {
+        for name in TIMED {
+            for threads in THREADS {
+                let u = measure(program(t.converter(), [
+                    t.module(name), "-o", "$dir/$name-timed", "--name", name.clone(), "--allow-unsupported", "-j", threads.clone()
+                ]))?
+                r.take("self.blood.$name.$threads", u)
+            }
+        }
+    }
+    r.set("self.blood.program_mb", read_bytes(t.converter())?.len().to_f64() / 1e6)
+}

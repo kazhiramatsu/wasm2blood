@@ -1,0 +1,661 @@
+namespace harness
+
+// Runs test files: translates their modules, builds them with Blood and compares every answer. A trap ends a Blood program, so
+// a program is started again for each command that traps, without that command.
+
+/// Differences that the normal mode accepts to be faster.
+const UNCHECKED: str = "by design: access beyond the memory's size, but within 4 GiB"
+const SIGNALING: str = "by design: a NaN that stays signaling"
+/// Blood may turn a function that calls itself into a loop. How deep calls may nest is up to each implementation.
+const LOOPED: str = "by design: recursion that needs no stack"
+const LINKED: str = "several modules linked together"
+
+/// Packages built into one program.
+const BATCH: u64 = 24
+/// Commands in one Blood function.
+const CHUNK: u64 = 40
+const SECOND: u64 = 1_000_000_000
+const LIMIT: u64 = 30 * SECOND
+/// Recursion without end runs out of stack in far less time than this, unless it became a loop.
+const RECURSION_LIMIT: u64 = 3 * SECOND
+const ENDLESS: str = "crash: does not end"
+/// Not an export: stands for a hash of the whole memory.
+const MEMORY_HASH: str = "$$memory"
+
+enum Expect {
+    /// A result under a mask.
+    Bits { mask: u64, want: u64 }
+    /// To come back without a result.
+    Nothing
+    Trap
+    /// An access beyond the current size of the memory.
+    OutOfBounds
+    /// Runs out of stack: a trap of its own, or a crash of the program. If it became a loop, it may also end, or never.
+    Exhaustion
+    Anything
+}
+
+/// `code` is a call. `answers` tells whether that is a number to print.
+struct Call { line: u64, code: str, answers: bool, expect: Expect }
+
+/// One module with the commands that use it. Nothing is shared between modules, so each gets its own process.
+struct Unit {
+    file: u64
+    line: u64
+    package: str
+    /// Creating the instance has to trap.
+    refuses: bool
+    calls: Vec<Call>
+}
+
+/// An exported function: what it is called in Blood and its result, or why it cannot be called.
+enum Target { Function { name: str, result: u8 }, Missing(str) }
+
+/// A module of a test: the unit with its exports, or why there is none.
+enum Loaded { Unit { at: u64, exports: Map<str, Target> }, Missing(str) }
+
+pub struct Outcome {
+    passed: u64 = 0
+    failures: Vec<str> = []
+    /// How many accesses beyond the size of the memory were tested, and how many of them trapped.
+    accesses: u64 = 0
+    stopped: u64 = 0
+    /// Why something was not tested, and how many assertions that were.
+    skipped: Map<str, u64>
+}
+
+fn Outcome.new() -> Outcome { Outcome { skipped: Map.new() } }
+
+fn Outcome.check(mut o: Outcome, ok: bool, message: str) { if ok { o.passed += 1 } else { o.failures.push(message.clone()) } }
+
+fn Outcome.skip(mut o: Outcome, why: str) { o.skipped.insert(why.clone(), 1 + (o.skipped.lookup(why) ?? 0)) }
+
+fn Outcome.skips(o: Outcome) -> u64 {
+    let all = 0u64
+    for n in o.skipped.values_view() { all += n }
+    all
+}
+
+// ---- translating ----
+
+struct Missing { why: str }
+
+/// Groups messages that differ only in names and numbers.
+priv fn reason(message: str) -> str {
+    if message.contains(" is not a function") { return "imported memories, tables and globals" }
+    let out = ""
+    for c in message.lines()[0].chars() {
+        let code: u32 = c
+        if code < 48 || code > 57 { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// What the converter made of a module, once that is known to be usable: its exported functions.
+priv fn exports(wasm: str, package: str, done: Finished) -> Map<str, Target> needs { std.sys.Fs } fails { Missing, Failure } {
+    if !done.ok { fail Missing { why: reason(done.err.replace("error: ", "")) } }
+    let o = outline(read_bytes(wasm)?)?
+    for module in o.imports { if module != "spectest" { fail Missing { why: LINKED } } }
+    // The test host's functions do nothing.
+    let imports = "$package/imports.blood"
+    if exists(imports) { write_text(imports, read_text(imports)?.replace("  assert false\n", ""))? }
+
+    // `warning: traps when called: function #7 (name): reason`
+    let unsupported: Map<str, str> = Map.new()
+    for line in done.err.lines() {
+        let .Some((_, rest)) = cut(line, "traps when called: function #") else { continue }
+        let digits = 0u64
+        while digits < rest.len() && rest.byte(digits) >= '0' && rest.byte(digits) <= '9' { digits += 1 }
+        unsupported.insert(rest[0..digits].clone(), if cut(rest, ": ") is .Some((_, why)) { reason(why) } else { reason(rest) })
+    }
+    // The converter writes the exports in their order, after its own functions.
+    let library = read_text("$package/lib.blood")?
+    let .Some((_, own)) = cut(library, "\npub fn memory_pages(") else { fail Failure { message: "$package has no memory_pages" } }
+    let written = own.split("\npub fn ")
+    let found: Map<str, Target> = Map.new()
+    let next = 1u64
+    for e in o.exports {
+        if e.item != .Function { continue }
+        if next >= written.len() { fail Failure { message: "$package lacks the export ${e.name}" } }
+        let name = written[next].split("(")[0].clone()
+        next += 1
+        if unsupported.lookup("${e.index}") is .Some(why) {
+            found.insert(e.name.clone(), .Missing(why))
+            continue
+        }
+        let results = o.signatures[o.functions[e.index]].results.clone()
+        found.insert(e.name.clone(), .Function { name, result: if results.is_empty() { 0 } else { results[0] } })
+    }
+    found
+}
+
+/// A step whose module has to be translated.
+struct Job { file: u64, step: u64, wasm: str, package: str }
+
+priv fn uses_module(kind: str) -> bool {
+    kind == "module" || kind == "assert_uninstantiable" || kind == "assert_invalid" || kind == "assert_malformed"
+}
+
+// ---- reading a test file ----
+
+/// The units of a run, and what is known of every test.
+struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome> }
+
+/// How a constant is written in Blood, after a comma.
+priv fn argument(c: Constant) -> Option<str> {
+    let .Some(value) = c.value else { return .None }
+    let text = value.as_str()?
+    if c.kind == "i32" { return .Some(", ${bits(text)? & 0xffff_ffff}u32.to_i32()") }
+    if c.kind == "i64" { return .Some(", ${bits(text)?}u64.to_i64()") }
+    if c.kind == "f32" { return .Some(", std.f32.from_bits(${bits(text)?}u32)") }
+    if c.kind == "f64" { return .Some(", std.f64.from_bits(${bits(text)?}u64)") }
+    .None
+}
+
+/// The bits of a number, which may be negative.
+priv fn bits(text: str) -> Option<u64> {
+    if text.starts_with("-") { .Some((std.num.parse_i64(text) catch { _ => return .None }).to_u64()) } else { .Some(std.num.parse_u64(text) catch { _ => return .None }) }
+}
+
+/// What a call has to give, or nothing if that cannot be compared.
+priv fn wanted(result: u8, expected: Vec<Constant>) -> Option<Expect> {
+    if result == 0 { return if expected.is_empty() { .Some(.Nothing) } else { .None } }
+    if expected.len() != 1 { return .None }
+    let c = expected[0].clone()
+    let kind = match result { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", _ => return .None }
+    if c.kind != kind { return .None }
+    let text = c.value?.as_str()?
+    if text == "nan:canonical" {
+        return .Some(if result == F32 { .Bits { mask: 0x7fff_ffff, want: 0x7fc0_0000 } } else { .Bits { mask: std.u64.MAX >> 1, want: 0x7ff8u64 << 48 } })
+    }
+    if text == "nan:arithmetic" {
+        return .Some(if result == F32 { .Bits { mask: 0x7fc0_0000, want: 0x7fc0_0000 } } else { .Bits { mask: 0x7ff8u64 << 48, want: 0x7ff8u64 << 48 } })
+    }
+    let want = bits(text)?
+    .Some(.Bits { mask: std.u64.MAX, want: if result == I32 { want & 0xffff_ffff } else { want } })
+}
+
+/// Reads the steps of one test, for whose modules there are `jobs`.
+priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Finished], current: Set<str>) needs { std.sys.Fs } fails { Failure } {
+    let o = Outcome.new()
+    let modules: Vec<Loaded> = []
+    let (named, registered): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+    let job = 0u64
+    for n in 0..source.steps.len() {
+        let step = source.steps[n].clone()
+        let mine = job < jobs.len() && jobs[job].step == n
+        if mine { job += 1 }
+        let kind = step.kind.clone()
+        if mine && made[job - 1].code != .Some(0) && made[job - 1].code != .Some(1) {
+            o.failures.push("${source.name}:${step.line}: the converter crashed: ${made[job - 1].err}")
+        }
+        if kind == "module" || kind == "assert_uninstantiable" {
+            if kind == "module" && step.name is .Some(name) { named.insert(name, modules.len()) }
+            if !mine {
+                // Only modules in text form are not translated.
+                o.skip("text format")
+                if kind == "module" { modules.push(.Missing("text format")) }
+                continue
+            }
+            // Modules that others import from change in ways that a translated package cannot follow.
+            let imports: Vec<str> = try { outline(read_bytes(jobs[job - 1].wasm)?)?.imports.clone() } catch { _ => [] }
+            for module in imports { if registered.lookup(module) is .Some(target) { modules[target] = .Missing(LINKED) } }
+            let unit = Unit { file: at, line: step.line, package: jobs[job - 1].package.clone(), refuses: kind != "module", calls: [] }
+            let loaded: Loaded = try {
+                .Unit { at: s.units.len(), exports: exports(jobs[job - 1].wasm, unit.package, made[job - 1])? }
+            } catch {
+                Missing { why } => .Missing(why)
+                Failure { message } => fail Failure { message }
+            }
+            if loaded is .Unit { .. } { s.units.push(move unit) }
+            if kind == "module" {
+                modules.push(move loaded)
+            } else if loaded is .Missing(why) {
+                // Segments that do not fit are noticed while translating.
+                if why.contains("does not fit") { o.passed += 1 } else { o.skip(why) }
+            }
+            continue
+        }
+        if kind == "assert_invalid" || kind == "assert_malformed" {
+            if !mine { o.skip("text format") }
+            // The converter takes modules by the current rules, which allow more than those of version 2.0.
+            else if current.contains(jobs[job - 1].wasm) { o.skip("valid since WebAssembly 3.0") }
+            else { o.check(!made[job - 1].ok, "${source.name}:${step.line}: accepted a module with \"${step.text}\"") }
+            continue
+        }
+        if kind == "register" {
+            let target: Option<u64> = if step.name is .Some(name) { named.lookup(name) } else if modules.is_empty() { .None } else { .Some(modules.len() - 1) }
+            if target is .Some(t) { registered.insert(step.known_as ?? "", t) }
+            continue
+        }
+        if kind == "assert_unlinkable" {
+            o.skip(LINKED)
+            continue
+        }
+        let .Some(action) = step.action else {
+            o.skip("other proposals")
+            continue
+        }
+        if action.kind != "invoke" {
+            o.skip("exported globals")
+            continue
+        }
+        let target: Option<u64> = if action.module is .Some(name) { named.lookup(name) } else if modules.is_empty() { .None } else { .Some(modules.len() - 1) }
+        let .Some(target) = target else {
+            o.skip("unknown module")
+            continue
+        }
+        let (unit, export) = match modules[target] {
+            .Missing(why) => {
+                o.skip(why)
+                continue
+            }
+            .Unit { at, exports } => (at, exports.lookup(action.field))
+        }
+        if action.field == MEMORY_HASH {
+            if wanted(I64, step.expected) is .Some(expect) {
+                s.units[unit].calls.push(Call { line: step.line, code: "fnv(PACKAGE.bytes(i, 0i32, PACKAGE.memory_pages(i) << 16i32))", answers: true, expect })
+            }
+            continue
+        }
+        match export {
+            .None => o.skip("not a function")
+            .Some(.Missing(why)) => {
+                o.skip(why)
+                // Without this change to a table, later commands would give other answers.
+                if why.contains("table") || why.contains("reference type operation") { modules[target] = .Missing(why) }
+            }
+            .Some(.Function { name, result }) => {
+                let arguments: Option<str> = .Some("")
+                for c in action.args {
+                    arguments = match (arguments, argument(c)) { (.Some(a), .Some(b)) => .Some("$a$b"), _ => .None }
+                }
+                let expect: Option<Expect> = if kind == "action" { .Some(.Anything) }
+                    else if kind == "assert_return" { wanted(result, step.expected) }
+                    else if kind == "assert_exhaustion" { .Some(.Exhaustion) }
+                    else if step.text.starts_with("out of bounds memory") { .Some(.OutOfBounds) }
+                    else { .Some(.Trap) }
+                match (arguments, expect) {
+                    (.Some(a), .Some(expect)) => {
+                        let bits = match result {
+                            I32 => ".to_u32().to_u64()", I64 => ".to_u64()", F32 => ".to_bits().to_u64()", F64 => ".to_bits()", _ => ""
+                        }
+                        s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)$bits", answers: result != 0, expect })
+                    }
+                    _ => o.skip("reference types")
+                }
+            }
+        }
+    }
+    s.outcomes.push(move o)
+}
+
+// ---- building ----
+
+/// Some of the units, and the workspace with their program.
+struct Group { dir: str, units: Vec<u64> }
+
+/// Moves the packages into the group's workspace and writes the program that runs their commands.
+priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fails { Failure } {
+    make_dir("${g.dir}/app")?
+    let (members, deps, code, calls) = ("", "", "", "")
+    for n in 0..g.units.len() {
+        let unit = s.units[g.units[n]].clone()
+        let package = file_name(unit.package)
+        rename("${from[n]}/$package", "${g.dir}/$package")?
+        members.push("\"$package\", ")
+        deps.push("Dep { name: \"$package\", source: .Path { path: \"../$package\" }, caps: [] }, ")
+        calls.push("  if unit == ${n}u64 {\n    let i: $package.Instance = $package.new()\n    out(0u64, 0u64)?\n")
+        for at in 0..unit.calls.len() {
+            let call = unit.calls[at].clone()
+            if at % CHUNK == 0 {
+                calls.push("    run_${n}_$at(mut i, skip)?\n")
+                code.push("priv fn run_${n}_$at(mut i: $package.Instance, skip: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {\n")
+            }
+            let text = call.code.replace("PACKAGE", package)
+            let body = if call.answers { "out(${at + 1}u64, $text)?" } else { "$text; out(${at + 1}u64, 0u64)?" }
+            code.push("  if wanted(skip, ${at}u64) { $body }\n")
+            if at % CHUNK == CHUNK - 1 || at == unit.calls.len() - 1 { code.push("}\n") }
+        }
+        calls.push("  }\n")
+    }
+    write_text("${g.dir}/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
+    write_text("${g.dir}/app/package.blood", "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"app.main\"\n    deps: [$deps]\n}\n")?
+    let main = r#"namespace app
+
+priv fn out(id: u64, bits: u64) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${id} ${bits}\n")? }
+@overflow(wrap)
+priv fn fnv(bytes: [u8]) -> u64 {
+  let h: u64 = 14695981039346656037u64
+  for i in 0u64..bytes.len() { h = (h ^ bytes[i].to_u64()) * 1099511628211u64 }
+  h
+}
+priv fn wanted(skip: [u8], id: u64) -> bool { id >= skip.len() || skip[id] == 48u8 }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+  let unit: u64 = std.num.parse_u64(std.sys.Env.arg(0u64).unwrap_or("0"))?
+  let skip: str = std.sys.Env.arg(1u64).unwrap_or("")
+"#
+    write_text("${g.dir}/app/main.blood", "$main$calls}\n$code")?
+}
+
+fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn parent(path: str) -> str { path[0..path.len() - file_name(path).len() - 1].clone() }
+
+/// Builds all units into programs. Returns the groups that work; what does not build counts as failed.
+priv fn Tools.build_units(t: Tools, mut s: Suite, work: str) -> Vec<Group> needs { Machine } fails { Failure } {
+    let (good, open, next): (Vec<Group>, Vec<Group>, u64) = ([], [], 0)
+    for at in 0..(s.units.len() + BATCH - 1) / BATCH {
+        let (units, from): (Vec<u64>, Vec<str>) = ([], [])
+        for u in at * BATCH..std.num.min((at + 1) * BATCH, s.units.len()) {
+            units.push(u)
+            from.push(parent(s.units[u].package))
+        }
+        let g = Group { dir: "$work/g$next", units }
+        next += 1
+        s.write(from, g)?
+        open.push(move g)
+    }
+    while !open.is_empty() {
+        let builds: Vec<Program> = []
+        for g in open { builds.push(t.blood(["build", "app.main", "-o", "app"]).in_dir("${g.dir}/app")) }
+        let (done, halves): (Vec<Finished>, Vec<Group>) = (t.batch(builds, 0)?, [])
+        for n in 0..open.len() {
+            let g = open[n].clone()
+            if done[n].ok {
+                good.push(move g)
+                continue
+            }
+            if g.units.len() == 1 {
+                let unit = s.units[g.units[0]].clone()
+                let shown = ""
+                let lines = "${done[n].out}${done[n].err}".lines()
+                for l in 0..std.num.min(lines.len(), 12) { shown.push("\n    ${lines[l]}") }
+                let place = "${unit.package}:${unit.line}: does not build"
+                s.outcomes[unit.file].failures.push("$place$shown")
+                for _ in 1..std.num.max(unit.calls.len(), 1) { s.outcomes[unit.file].failures.push(place.clone()) }
+                continue
+            }
+            // One bad package must not hide the others.
+            let half = g.units.len() / 2
+            for part in [g.units.view_of()[0..half].to_vec(), g.units.view_of()[half..g.units.len()].to_vec()] {
+                let from: Vec<str> = []
+                for _ in part { from.push(g.dir.clone()) }
+                let h = Group { dir: "$work/g$next", units: part.clone() }
+                next += 1
+                s.write(from, h)?
+                halves.push(move h)
+            }
+        }
+        open = move halves
+    }
+    good
+}
+
+// ---- running ----
+
+enum Answer { Bits(u64), Stopped(str), Missing }
+
+/// A unit's program and which commands to leave out, until all others have answered.
+struct Run {
+    unit: u64
+    program: str
+    index: u64
+    /// '1' for every command that is left out.
+    skip: Vec<u8>
+    limit: u64
+    answers: Vec<Answer>
+    /// Why there is no instance.
+    refused: Option<str>
+    done: bool
+}
+
+priv fn Run.new(unit: u64, g: Group, index: u64, skip: Vec<u8>, limit: u64) -> Run {
+    let answers: Vec<Answer> = []
+    for _ in skip { answers.push(.Missing) }
+    Run { unit, program: "${g.dir}/app/app", index, skip: skip.clone(), limit, answers, refused: .None, done: false }
+}
+
+/// Runs all of them to the end, side by side.
+priv fn Tools.settle(t: Tools, mut runs: Vec<Run>) needs { Machine } fails { Failure } {
+    while true {
+        let (open, programs): (Vec<u64>, Vec<Program>) = ([], [])
+        let limit = 0u64
+        for n in 0..runs.len() {
+            if runs[n].done { continue }
+            open.push(n)
+            limit = runs[n].limit
+            programs.push(program(runs[n].program, ["${runs[n].index}", std.text.from_utf8_slice(runs[n].skip) ?? ""]))
+        }
+        if open.is_empty() { return }
+        let done = t.batch(programs, limit)?
+        for k in 0..open.len() { runs[open[k]].take(done[k])? }
+    }
+}
+
+/// Reads the answers of one start of the program.
+priv fn Run.take(mut r: Run, done: Finished) fails { Failure } {
+    let first = if done.err.is_empty() { "" } else { done.err.lines()[0].clone() }
+    let stopped: Option<str> = if done.late { .Some(ENDLESS) } else if done.ok { .None } else if done.code == .Some(101) {
+        .Some(first.replace("blood trap: ", ""))
+    } else { .Some("crash: $first") }
+    let created = false
+    for line in done.out.lines() {
+        let .Some((id, value)) = cut(line, " ") else { continue }
+        let n = whole(id)?
+        created = true
+        if n > 0 { r.answers[n - 1] = .Bits(whole(value)?) }
+    }
+    if !created {
+        r.refused = .Some(stopped ?? "no output")
+        r.done = true
+        return
+    }
+    let .Some(why) = stopped else {
+        r.done = true
+        return
+    }
+    for at in 0..r.skip.len() {
+        if r.skip[at] == '0' && r.answers[at] is .Missing {
+            r.answers[at] = .Stopped(why)
+            r.skip[at] = '1'
+            return
+        }
+    }
+    fail Failure { message: "${r.program} ${r.index} stopped after the last command: $why" }
+}
+
+/// Whether the numbers differ only in the bit that makes a NaN a quiet one.
+priv fn only_signaling(got: u64, want: u64) -> bool {
+    want & 0x7f80_0000 == 0x7f80_0000 && got ^ want == 1u64 << 22 || want & (0x7ffu64 << 52) == 0x7ffu64 << 52 && got ^ want == 1u64 << 51
+}
+
+/// Runs every unit's commands and compares.
+priv fn Tools.run_units(t: Tools, mut s: Suite, groups: Vec<Group>, strict: bool) needs { Machine } fails { Failure } {
+    let (first, second, deep): (Vec<Run>, Vec<Run>, Vec<Run>) = ([], [], [])
+    for g in groups {
+        for index in 0..g.units.len() {
+            let u = g.units[index]
+            // In normal mode, a write beyond the memory's size succeeds and would change what later commands see.
+            let (later, recursion, unchecked): (Vec<u8>, Vec<u8>, bool) = ([], [], false)
+            for call in s.units[u].calls {
+                let (beyond, endless) = (!strict && call.expect is .OutOfBounds, call.expect is .Exhaustion)
+                later.push(if beyond || endless { '1' } else { '0' })
+                recursion.push(if endless { '1' } else { '0' })
+                if beyond { unchecked = true }
+            }
+            first.push(Run.new(u, g, index, later, LIMIT))
+            if s.units[u].refuses { continue }
+            if unchecked { second.push(Run.new(u, g, index, recursion, LIMIT)) }
+            for at in 0..recursion.len() {
+                if recursion[at] == '0' { continue }
+                let others = Vec.filled<u8>(recursion.len(), '1')
+                others[at] = '0'
+                deep.push(Run.new(u, g, index, others, RECURSION_LIMIT))
+            }
+        }
+    }
+    t.settle(mut first)?
+    t.settle(mut second)?
+    t.settle(mut deep)?
+
+    let answers: Map<u64, Vec<Answer>> = Map.new()
+    for r in first {
+        let unit = s.units[r.unit].clone()
+        let place = "${unit.package}:${unit.line}"
+        if unit.refuses || r.refused.is_some() {
+            s.outcomes[unit.file].check(unit.refuses && r.refused.is_some(), "$place: creating the instance: ${r.refused ?? "no trap"}")
+            if r.refused.is_some() { for _ in unit.calls { s.outcomes[unit.file].failures.push("$place: no instance") } }
+            continue
+        }
+        answers.insert(r.unit, r.answers.clone())
+    }
+    for r in [second, deep] {
+        for run in r {
+            let .Some(known) = answers.lookup(run.unit) else { continue }
+            for at in 0..known.len() { if known[at] is .Missing { known[at] = run.answers[at].clone() } }
+            answers.insert(run.unit, known)
+        }
+    }
+    for u in answers.keys_view() {
+        let unit = s.units[u].clone()
+        let given = answers.lookup(u) ?? []
+        for at in 0..unit.calls.len() { s.outcomes[unit.file].judge(unit, unit.calls[at], given[at], strict) }
+    }
+}
+
+priv fn Outcome.judge(mut o: Outcome, unit: Unit, call: Call, answer: Answer, strict: bool) {
+    let (got, why): (Option<u64>, str) = match answer { .Bits(b) => (.Some(b), ""), .Stopped(why) => (.None, why.clone()), .Missing => (.None, "crash: did not run") }
+    let trapped = got.is_none() && !why.starts_with("crash")
+    let ok = match call.expect {
+        // Not an assertion, but it must not stop the program.
+        .Anything => {
+            if got.is_some() { return }
+            false
+        }
+        .Nothing => got.is_some()
+        .Bits { mask, want } => {
+            let value = (got ?? 0) & mask
+            if !strict && got.is_some() && only_signaling(value, want) {
+                o.skip(SIGNALING)
+                return
+            }
+            got.is_some() && value == want
+        }
+        .OutOfBounds => {
+            o.accesses += 1
+            if got.is_none() { o.stopped += 1 }
+            if !strict && got.is_some() {
+                o.skip(UNCHECKED)
+                return
+            }
+            trapped
+        }
+        .Trap => trapped
+        .Exhaustion => {
+            if got.is_some() || why == ENDLESS {
+                o.skip(LOOPED)
+                return
+            }
+            true
+        }
+    }
+    let want = match call.expect { .Bits { want, .. } => "$want", .Nothing | .Anything => "no trap", _ => "a trap" }
+    let shown = if got is .Some(b) { "$b" } else { why }
+    o.check(ok, "line ${call.line}: ${call.code.replace("PACKAGE.", "")} gave $shown, expected $want (${unit.package})")
+}
+
+/// Runs the tests in one mode. Returns what became of each.
+fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs { Machine } fails { Failure } {
+    let work = t.programs("spec/${mode.name}")
+    remove(work)?
+    make_dir("$work/new")?
+    let (jobs, commands, checks, doubtful): (Vec<Job>, Vec<Program>, Vec<Program>, Vec<str>) = ([], [], [], [])
+    for at in 0..tests.len() {
+        for n in 0..tests[at].steps.len() {
+            let step = tests[at].steps[n].clone()
+            let .Some(wasm) = tests[at].binary(step) else { continue }
+            if !uses_module(step.kind) { continue }
+            let package = "$work/new/m${jobs.len()}"
+            commands.push(program(t.converter(), [
+                wasm.clone(), "-o", package.clone(), "--keep-malloc", "--allow-unsupported", "-j", "1"
+            ]).with(mode.arguments))
+            if step.kind == "assert_invalid" || step.kind == "assert_malformed" {
+                checks.push(t.wasm_tools(["validate", "--features", "wasm3", wasm.clone()])?)
+                doubtful.push(wasm.clone())
+            }
+            jobs.push(Job { file: at, step: n, wasm, package })
+        }
+    }
+    let current: Set<str> = Set.new()
+    let valid = t.batch(checks, 0)?
+    for n in 0..valid.len() { if valid[n].ok { let _ = current.insert(doubtful[n].clone()) } }
+    let made = t.batch(commands, LIMIT)?
+
+    let s = Suite { units: [], outcomes: [] }
+    let start = 0u64
+    for at in 0..tests.len() {
+        let end = start
+        while end < jobs.len() && jobs[end].file == at { end += 1 }
+        s.read(at, tests[at], jobs.view_of()[start..end], made.view_of()[start..end], current)?
+        start = end
+    }
+    let groups = t.build_units(mut s, work)?
+    t.run_units(mut s, groups, mode.arguments.contains("--strict"))?
+    s.outcomes.clone()
+}
+
+/// Runs test files in every mode, or in one, and keeps the numbers for `measure`. True if nothing failed.
+fn Tools.test_all(t: Tools, group: str, tests: Vec<Test>, only: str) -> bool needs { Machine } fails { Failure } {
+    let (r, good) = (Results.new(), true)
+    for mode in modes() {
+        if !only.is_empty() && mode.name != only { continue }
+        let outcomes = t.run_tests(mode, tests)?
+        let (passed, failed, accesses, stopped) = (0u64, 0u64, 0u64, 0u64)
+        let skipped: Map<str, u64> = Map.new()
+        say("\n${column(mode.name)}  passed  failed skipped")
+        for n in 0..tests.len() {
+            let o = outcomes[n].clone()
+            say("${column(tests[n].name)}${right(o.passed)}${right(o.failures.len())}${right(o.skips())}")
+            passed += o.passed
+            accesses += o.accesses
+            stopped += o.stopped
+            for why in o.skipped.keys_view() { skipped.insert(why.clone(), (skipped.lookup(why) ?? 0) + (o.skipped.lookup(why) ?? 0)) }
+            for f in o.failures {
+                failed += 1
+                if failed <= 200 { say("FAILED ${tests[n].name} $f") }
+            }
+        }
+        let total = 0u64
+        let reasons: Vec<str> = []
+        for why in skipped.keys_view() { reasons.push(why.clone()) }
+        reasons.sort()
+        for why in reasons {
+            say("skipped${right(skipped.lookup(why) ?? 0)}  $why")
+            total += skipped.lookup(why) ?? 0
+        }
+        say("${mode.name}: $passed passed, $failed failed, $total skipped")
+        for (what, n) in [("passed", passed), ("failed", failed), ("skipped", total), ("accesses", accesses), ("stopped", stopped)] {
+            r.set("$group.${mode.name}.$what", n.to_f64())
+        }
+        if failed > 0 { good = false }
+    }
+    write_results(t.programs("$group.tsv"), r)?
+    good
+}
+
+priv fn column(text: str) -> str {
+    let out = text.clone()
+    while out.len() < 28 { out.push(" ") }
+    out
+}
+
+priv fn right(n: u64) -> str {
+    let out = "$n"
+    while out.len() < 8 { out = " $out" }
+    out
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "harness"
+    version: "0.1.0"
+    entry: "harness.main"
+    src: "blood"
+    caps: [.Stdio, .Env, .Fs, .Process, .Scheduler]
+    ffi: Ffi { symbols: ["posix_spawnp", "posix_spawn_file_actions_*", "pipe", "read", "close"] }
+}

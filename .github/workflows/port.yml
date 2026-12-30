@@ -1,0 +1,58 @@
+name: Port
+
+# Temporary: the harness in Blood against the one in Rust, on the same host.
+on:
+  push:
+    branches: ["try/tidy*"]
+
+permissions:
+  contents: read
+
+env:
+  WAVM_COMMIT: 4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09 # nightly/2026-04-05
+
+jobs:
+  both:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-${{ env.WAVM_COMMIT }}-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: |
+          cat > one.c <<'C'
+          int main(void) { for (volatile int i = 0; i < 100000000; i++); }
+          C
+          clang -O1 one.c -o one
+          ./harness.sh time ./one
+          ./harness.sh time /bin/true
+          git fetch --depth 1 origin kpi && git worktree add --detach "$RUNNER_TEMP/new" FETCH_HEAD && git worktree add --detach "$RUNNER_TEMP/old" FETCH_HEAD
+      - name: New
+        run: |
+          time ./harness.sh measure --out "$RUNNER_TEMP/new" || true
+          mv target/harness target/harness-new
+      - name: Old
+        run: |
+          rustup show
+          time cargo harness measure --out "$RUNNER_TEMP/old" || true
+      - name: Compare
+        run: |
+          cp target/harness/results.tsv "$RUNNER_TEMP/old.tsv"
+          cp target/harness-new/results.tsv "$RUNNER_TEMP/new.tsv"
+          join -t "$(printf '\t')" -a 1 -a 2 -e none -o 0,1.2,2.2 "$RUNNER_TEMP/old.tsv" "$RUNNER_TEMP/new.tsv" |
+            awk -F '\t' '{ r = ($2 != "none" && $3 != "none" && $2 != 0) ? $3 / $2 : 0; printf "%-46s %14s %14s %8.3f\n", $1, $2, $3, r }'
+          echo; diff "$RUNNER_TEMP/old/KPI.md" "$RUNNER_TEMP/new/KPI.md" || true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: both
+          path: |
+            ${{ runner.temp }}/old/*
+            ${{ runner.temp }}/new/*
+            ${{ runner.temp }}/*.tsv

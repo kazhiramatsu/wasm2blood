@@ -1,0 +1,11 @@
+--- a/converter/emit.blood
++++ b/converter/emit.blood
+@@ -540,7 +540,7 @@ priv fn around(op: u32) -> Around {
+         0xc0 => (0, 44)
+         0xc1 => (0, 45)
+         0xc2 => (0, 46)
+-        0xc3 => (0, 47)
++        0xc3 => (0, 46)
+         0xc4 => (0, 48)
+         _ => (0, 0)
+     }

@@ -1,0 +1,366 @@
+namespace harness
+
+// Translates real C libraries, builds them with Blood as a dependency of a small program, and compares the program's output with
+// values computed by independent implementations (see `tests/fixtures/README.md`).
+
+/// Hashes "abc", then 128 KiB of a pattern in 16 KiB updates. Prints the first bytes of each digest.
+priv fn hash(name: str, init: str, last: str, before: str, digest: str) -> str {
+    r#"
+  let i: hash_NAME.Instance = hash_NAME.new()
+  let p: i32 = hash_NAME.Hash_GetBuffer(mut i)
+BEFORE  hash_NAME.Hash_Init(mut iINIT)
+  hash_NAME.write_bytes(mut i, p, b"abc")
+  hash_NAME.Hash_Update(mut i, 3i32)
+  hash_NAME.Hash_Final(mut iLAST)
+  let small: u64 = hex(hash_NAME.read_bytes(i, p, DIGESTi32))
+BEFORE  hash_NAME.Hash_Init(mut iINIT)
+  for _k in 0u64..8u64 {
+    hash_NAME.write_bytes(mut i, p, pattern())
+    hash_NAME.Hash_Update(mut i, 16384i32)
+  }
+  hash_NAME.Hash_Final(mut iLAST)
+  std.sys.Stdio.write_out("${small} ${hex(hash_NAME.read_bytes(i, p, DIGESTi32))}\n")?
+"#.replace("BEFORE", before).replace("NAME", name).replace("INIT", init).replace("LAST", last).replace("DIGEST", digest)
+}
+
+priv fn hashed(name: str, init: str, last: str) -> str needs { Machine } fails { Failure } {
+    tools().run_app("hash_$name", library("hash_$name"), hash(name, init, last, "", "8"))?
+}
+
+test "sha256" { provide { Machine } { assert hashed("sha256", ", 256i32", "")? == "${0xba7816bf8f01cfeau64} ${0x9da12ab2cd07bf79u64}\n" } }
+
+test "md5" { provide { Machine } { assert hashed("md5", "", "")? == "${0x900150983cd24fb0u64} ${0x32bf21a5ac18f917u64}\n" } }
+
+test "blake3" { provide { Machine } { assert hashed("blake3", ", 0i32", ", 32i32")? == "${0x6437b3ac38465133u64} ${0x3be81e118bfa0b3au64}\n" } }
+
+test "crc32" {
+    provide { Machine } {
+        // The digest has four bytes; the rest of the buffer still holds input.
+        let body = hash("crc32", ", (-306674912i32)", "", "", "4")
+        assert tools().run_app("hash_crc32", library("hash_crc32"), body)? == "${0x352441c2u64} ${0x25f70869u64}\n"
+    }
+}
+
+test "xxhash64" {
+    provide { Machine } {
+        // The seed is read from the buffer.
+        let seed = "  hash_xxhash64.write_bytes(mut i, p, b\"\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\")\n"
+        let body = hash("xxhash64", "", "", seed, "8")
+        assert tools().run_app("hash_xxhash64", library("hash_xxhash64"), body)? == "${0x44bc2cf5ad770999u64} ${0x92613613fc489f44u64}\n"
+    }
+}
+
+priv fn decompresses(name: str, options: Vec<str>) -> bool needs { Machine } fails { Failure } {
+    let text = tools().run_app(name, Library { module: "zstd", options: options.clone() }, r#"
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i: zstd.Instance = zstd.new()
+  for _k in 0u64..3u64 {
+    let a: i32 = zstd.malloc(mut i, src.len().to_i32())
+    zstd.write_bytes(mut i, a, src)
+    let b: i32 = zstd.malloc(mut i, 400000i32)
+    let n: i32 = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    std.sys.Stdio.write_out("${n} ${fnv(zstd.read_bytes(i, b, n))}\n")?
+    zstd.free(mut i, b)
+    zstd.free(mut i, a)
+  }
+"#)?
+    let once = "394954 12829312558434908914\n"
+    text == "$once$once$once"
+}
+
+test "zstd decompresses" { provide { Machine } { assert decompresses("zstd", [])? } }
+
+test "zstd strict" { provide { Machine } { assert decompresses("zstd_strict", ["--strict"])? } }
+
+// Built from the control flow alone, which real code only needs when it nests very deeply.
+test "zstd restructured" { provide { Machine } { assert decompresses("zstd_restructured", ["--restructure"])? } }
+
+// Every statement that can be cut into states is, which real code only needs when it nests very deeply.
+test "zstd as state machines" { provide { Machine } { assert decompresses("zstd_flat", ["--state-machines"])? } }
+
+// The module starts with 16 MiB, so a 20 MB buffer makes it grow and call `emscripten_notify_memory_growth`.
+test "zstd works after memory grows" {
+    provide { Machine } {
+        assert tools().run_app("zstd_grow", library("zstd"), r#"
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i: zstd.Instance = zstd.new()
+  let before: i32 = zstd.memory_pages(i)
+  let a: i32 = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b: i32 = zstd.malloc(mut i, 20000000i32)
+  let n: i32 = zstd.ZSTD_decompress(mut i, b, 20000000i32, a, src.len().to_i32())
+  std.sys.Stdio.write_out("${n} ${fnv(zstd.read_bytes(i, b, n))} ${zstd.memory_pages(i) > before}")?
+"#)? == "394954 12829312558434908914 true"
+    }
+}
+
+/// Parses a document, walks it, prints it back and frees it, `rounds` times. Returns the memory size if the results are right.
+priv fn cjson(name: str, options: Vec<str>, rounds: u64, before: str, after: str) -> u64 needs { Machine } fails { Failure } {
+    let body = r#"
+  provide { cjson.Wasi.Nothing } {
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/records.json")?
+  let i: cjson.Instance = cjson.new()
+  let s: i32 = cjson.buf_(mut i, src.len().to_i32())
+  cjson.write_bytes(mut i, s, src)
+  let sum: u32 = 0u32
+  let printed: u32 = 0u32
+  BEFORE
+  for _k in 0u64..ROUNDSu64 {
+    let r: i32 = cjson.parse(mut i, s, src.len().to_i32())
+    sum = cjson.sum(mut i, r).to_u32()
+    printed = cjson.print(mut i, r).to_u32()
+    cjson.del(mut i, r)
+    AFTER
+  }
+  std.sys.Stdio.write_out("${sum} ${printed} ${cjson.memory_pages(i)}")?
+  }
+"#.replace("BEFORE", before).replace("AFTER", after).replace("ROUNDS", "$rounds")
+    let words = tools().run_app(name, Library { module: "cjson", options: options.clone() }, body)?.split(" ")
+    if words[0] != "1805876950" || words[1] != "1961072208" { fail Failure { message: "$name: wrong results" } }
+    whole(words[2])?
+}
+
+test "cJSON with the reclaiming arena" {
+    // The memory must not grow with every round.
+    provide { Machine } { assert cjson("cjson_auto_5", [], 5, "", "")? == cjson("cjson_auto_300", [], 300, "", "")? }
+}
+
+test "cJSON strict" { provide { Machine } { assert cjson("cjson_strict", ["--strict"], 5, "", "")? > 0 } }
+
+test "cJSON with its own malloc" { provide { Machine } { assert cjson("cjson_original", ["--keep-malloc"], 5, "", "")? > 0 } }
+
+test "cJSON with --fast needs resets" {
+    provide { Machine } {
+        // A reset gives memory back, and without one, `free` does nothing.
+        assert cjson("cjson_fast", ["--fast"], 300, "let mark: i32 = cjson.arena_mark(i)", "cjson.arena_reset(mut i, mark)")? < 40
+        assert cjson("cjson_fast_no_reset", ["--fast"], 40, "", "")? > 200
+    }
+}
+
+test "the heap keeps contents and reuses memory" {
+    provide { Machine } {
+        let lines = tools().run_app("heap", library("heap_stress"), r#"
+  let i: heap_stress.Instance = heap_stress.new()
+  let a: i32 = heap_stress.stress(mut i, 400000i32, 1i32)
+  std.sys.Stdio.write_out("random ${a} ${heap_stress.memory_pages(i)}\n")?
+  let j: heap_stress.Instance = heap_stress.new()
+  let b: i32 = heap_stress.pin(mut j)
+  std.sys.Stdio.write_out("pinned ${b} ${heap_stress.memory_pages(j)}\n")?
+  let k: heap_stress.Instance = heap_stress.new()
+  let c: i32 = heap_stress.phase(mut k)
+  std.sys.Stdio.write_out("sizes ${c} ${heap_stress.memory_pages(k)}\n")?
+  let l: heap_stress.Instance = heap_stress.new()
+  let d: i32 = heap_stress.grow_buffers(mut l, 5i32)
+  let early: i32 = heap_stress.memory_pages(l)
+  let e: i32 = heap_stress.grow_buffers(mut l, 300i32)
+  std.sys.Stdio.write_out("growing ${d + e} ${heap_stress.memory_pages(l)} ${early}\n")?
+"#)?.lines()
+        assert lines.len() == 4
+        // Errors found by the program itself, then a page limit: a leak would need thousands.
+        let limits: Vec<(str, u64)> = [("random", 600), ("pinned", 350), ("sizes", 520), ("growing", 300)]
+        for n in 0..4 {
+            let words = lines[n].split(" ")
+            assert words[0] == limits[n].0 && words[1] == "0" && whole(words[2])? < limits[n].1
+        }
+    }
+}
+
+// ---- far deeper than Blood accepts: `if`s, blocks and loops around each other, with jumps that leave many at once ----
+
+const DEPTH: u32 = 400
+
+/// Where the jump at depth `d` goes.
+priv fn jump_target(d: u32) -> u32 { if d > 150 { d / 40 * 40 - 120 + 13 } else { d } }
+
+/// `r` collects the path taken, `c` counts loop ends.
+priv fn deep_wat(d: u32) -> str {
+    if d == DEPTH { return r#"(local.set $r (i32.add (local.get $r) (i32.const 1)))"# }
+    let inner = deep_wat(d + 1)
+    let mark = "(local.set $$r (i32.add (i32.mul (local.get $$r) (i32.const 31)) (i32.const $d)))"
+    let part = d % 40
+    if part == 7 {
+        "(loop $$l$d $inner (local.set $$c (i32.add (local.get $$c) (i32.const 1))) (br_if $$l$d (i32.and (i32.lt_u (local.get $$c) (i32.const 40)) (i32.eqz (i32.rem_u (local.get $$c) (i32.const 3)))))) $mark"
+    } else if part == 13 || part == 26 {
+        "(block $$b$d (br_if $$b$d (i32.eq (local.get $$k) (i32.const $d))) $inner $mark (br_if $$b${jump_target(d)} (i32.eq (local.get $$k) (i32.const ${1000 + d}))) $mark) $mark"
+    } else if d % 2 == 0 {
+        "(if (i32.gt_u (local.get $$n) (i32.const $d)) (then $inner $mark) (else $mark $mark))"
+    } else {
+        "(if (i32.gt_u (local.get $$n) (i32.const $d)) (then $mark $inner))"
+    }
+}
+
+@overflow(wrap)
+priv fn marked(r: u32, d: u32) -> u32 { r * 31 + d }
+
+/// The same program in Blood. Returns the label a jump is on its way to.
+priv fn deep_run(d: u32, n: u32, k: u32, mut r: u32, mut c: u32) -> Option<u32> {
+    if d == DEPTH {
+        r += 1
+        return .None
+    }
+    let part = d % 40
+    if part == 7 {
+        while true {
+            if deep_run(d + 1, n, k, mut r, mut c) is .Some(to) { return .Some(to) }
+            c += 1
+            if c >= 40 || c % 3 != 0 { break }
+        }
+    } else if part == 13 || part == 26 {
+        let to = deep_block(d, n, k, mut r, mut c)
+        if to is .Some(label) && label != d { return to }
+    } else if d % 2 == 0 {
+        if n > d {
+            if deep_run(d + 1, n, k, mut r, mut c) is .Some(to) { return .Some(to) }
+        } else {
+            r = marked(r, d)
+        }
+    } else {
+        if n > d {
+            r = marked(r, d)
+            return deep_run(d + 1, n, k, mut r, mut c)
+        }
+        return .None
+    }
+    r = marked(r, d)
+    .None
+}
+
+priv fn deep_block(d: u32, n: u32, k: u32, mut r: u32, mut c: u32) -> Option<u32> {
+    if k == d { return .Some(d) }
+    if deep_run(d + 1, n, k, mut r, mut c) is .Some(to) { return .Some(to) }
+    r = marked(r, d)
+    if k == 1000 + d { return .Some(jump_target(d)) }
+    r = marked(r, d)
+    .None
+}
+
+test "very deep nesting becomes a state machine" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("deep")?
+        let _ = t.assemble("$dir/deep_nesting", "(module (func (export \"f\") (param $$n i32) (param $$k i32) (result i32) (local $$r i32) (local $$c i32) ${deep_wat(0)} (local.get $$r)))")?
+        let (body, want) = ("  let i: deep_nesting.Instance = deep_nesting.new()\n", "")
+        for n in [0u32, 1, 6, 8, 14, 33, 150, 399, 1000] {
+            for k in [0u32, 13, 26, 53, 213, 346, 1013, 1173, 1253, 1386] {
+                body.push("  std.sys.Stdio.write_out(\"$${deep_nesting.f(mut i, ${n}i32, ${k}i32)}\\n\")?\n")
+                let (r, c) = (0u32, 0u32)
+                assert deep_run(0, n, k, mut r, mut c).is_none()
+                want.push("${r.to_i32()}\n")
+            }
+        }
+        assert output(program(t.build_app(dir, library("deep_nesting"), "", body, "")?, []))? == want
+    }
+}
+
+// Offsets of up to 23 bits are covered by the unused space behind the memory, larger ones are added to the address.
+test "constant offsets reach the right bytes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("offsets")?
+        let offsets: [u32; 7] = [0, 65535, 65536, 8_388_600, 8_388_607, 8_388_608, 12_000_000]
+        let functions = ""
+        for offset in offsets {
+            functions.push(r#"(func (export "wN") (param i32 i64) (i64.store offset=N (local.get 0) (local.get 1)))
+               (func (export "bN") (param i32 i32) (i32.store8 offset=N (local.get 0) (local.get 1)))
+               (func (export "rN") (param i32) (result i64) (i64.load offset=N (local.get 0)))
+               (func (export "hN") (param i32) (result i32) (i32.load16_s offset=N (local.get 0)))"#.replace("N", "$offset"))
+        }
+        let _ = t.assemble("$dir/offsets", "(module (memory (export \"memory\") 200) $functions)")?
+        let (body, want) = ("  let i: offsets.Instance = offsets.new()\n", "")
+        // Written through the offset and read by address, and the other way round.
+        for n in 0..7 {
+            let (offset, base, value) = (offsets[n], 1000 + n.to_u32() * 16, 0x1122_3344_5566_7780u64 + n)
+            body.push("  offsets.w$offset(mut i, ${base}i32, ${value}i64)\n")
+            body.push("  std.sys.Stdio.write_out(\"$${offsets.r0(mut i, ${base + offset}i32)}\\n\")?\n")
+            body.push("  offsets.b0(mut i, ${base + offset + 1}i32, 255i32)\n")
+            body.push("  std.sys.Stdio.write_out(\"$${offsets.r$offset(mut i, ${base}i32)}\\n\")?\n")
+            body.push("  std.sys.Stdio.write_out(\"$${offsets.h$offset(mut i, ${base}i32)}\\n\")?\n")
+            want.push("$value\n${value | 0xff00}\n${n.to_i64() - 128}\n")
+        }
+        // An address past 4 GiB must not wrap around to the start of the memory.
+        body.push("  std.sys.Stdio.write_out(\"$${offsets.r12000000(mut i, -16i32)}\\n\")?\n")
+        let done = finish(program(t.build_app(dir, library("offsets"), "", body, "")?, []))?
+        assert done.out == want && !done.ok
+    }
+}
+
+test "WASI goes through the service" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wasi")?
+        let _ = t.assemble("$dir/wasi", read_text(t.fixture("wasi.wat"))?)?
+        // Twice the same, first with nothing at all, then with what this process has.
+        let calls = r#"
+    let i: wasi.Instance = wasi.new()
+    std.sys.Stdio.write_out("NAME: ${wasi.pure(mut i, 14i32)} ${wasi.hello(mut i)}\n")?
+    std.sys.Stdio.write_out("args ${wasi.args(mut i)} env ${wasi.env(mut i) > 0i32} status ${wasi.status(mut i)}\n")?
+    std.sys.Stdio.write_out("files ${wasi.directories(mut i)} bad ${wasi.bad(mut i)} ${wasi.bad_out(mut i)}\n")?
+    let year: i64 = 31556952000000000i64
+    std.sys.Stdio.write_out("wall ${wasi.time(mut i, 0i32) > 50i64 * year} steady ${wasi.time(mut i, 1i32) > 0i64}\n")?
+    std.sys.Stdio.write_out("dice ${wasi.dice(mut i) != wasi.dice(mut i)}\n")?
+    let before: i64 = wasi.time(mut i, 1i32)
+    let events: i32 = wasi.sleep(mut i, 20000000i64)
+    std.sys.Stdio.write_out("events $events slept ${wasi.time(mut i, 1i32) - before >= 20000000i64}\n")?
+    std.sys.Stdio.write_out("read ${wasi.cat(mut i)}\n")?
+    wasi.end(mut i, 1i32, 5i32)
+"#
+        let end = "    wasi.end(mut i, 0i32, 7i32)\n    std.sys.Stdio.write_out(\"not reached\")?\n"
+        let body = "  provide { wasi.Wasi.Nothing } {${calls.replace("NAME", "nothing")}  }\n  provide { wasi.Wasi.Process } {${calls.replace("NAME", "process")}$end  }\n"
+        let app = t.build_app(dir, library("wasi"), "", body, ", std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random")?
+        write_text("$dir/input", "one\ntwo, which does not fit into the first of the two buffers that `cat` has\n")?
+        // A shell gives it the input and the name that it is started by.
+        let done = finish(program("/bin/bash", ["-c", "exec -a name \"$$0\" first 2 < \"$$1\"", app, "$dir/input"]))?
+        assert done.code == .Some(7)
+        assert done.out == "nothing: 42 12
+args 0 env false status 8
+files 8 bad 21 21
+wall false steady false
+dice true
+events 1 slept false
+read 0
+hello, wasi
+process: 42 12
+args 3013 env true status 8
+files 8 bad 21 21
+wall true steady true
+dice true
+events 1 slept true
+one
+two, which does not fit into the first of the two buffers that `cat` has
+read 77
+"
+    }
+}
+
+test "callbacks go to the host" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callbacks")?
+        let _ = t.assemble("$dir/callbacks", read_text(t.fixture("callbacks.wat"))?)?
+        let objects = r#"
+layer Objects: callbacks.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    let answer: Vec<u8> = request.to_vec()
+    for _i in 0i32..object * 10i32 + method { answer.push(33u8) }
+    answer
+  }
+}
+"#
+        let body = r#"
+  let i: callbacks.Instance = callbacks.new()
+  provide { callbacks.Callbacks.Nothing } {
+    std.sys.Stdio.write_out("nothing ${callbacks.ask(mut i, 1i32, 2i32)} used ${callbacks.used(mut i)}\n")?
+  }
+  provide { Objects } {
+    let answer = callbacks.ask(mut i, 1i32, 2i32).to_u64()
+    let (at, len) = ((answer >> 32).to_u32().to_i32(), (answer & 0xffff_ffffu64).to_u32().to_i32())
+    std.sys.Stdio.write_out(callbacks.bytes(i, at, len))?
+    std.sys.Stdio.write_out(" used ${callbacks.used(mut i)}\n")?
+    std.sys.Stdio.write_out("no memory ${callbacks.ask(mut i, 100i32, 0i32)}\n")?
+    std.sys.Stdio.write_out("outside ${callbacks.outside(mut i)}\n")?
+  }
+"#
+        let done = finish(program(t.build_app(dir, library("callbacks"), objects, body, "")?, []))?
+        assert done.code == .Some(101) && done.out == "nothing 0 used 0\nrequest!!!!!!!!!!!! used 19\nno memory 0\n"
+    }
+}

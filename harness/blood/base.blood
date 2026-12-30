@@ -1,0 +1,165 @@
+namespace harness
+
+/// Why a command ended early, in words.
+@derive(Show)
+pub struct Failure { message: str }
+
+/// Files, processes, the environment and the terminal: everything here works with all of them.
+pub layer Machine = { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, Kernel }
+
+fn problem(e: std.sys.IoError) -> Failure { Failure { message: "${e.path}: ${e.kind}" } }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Failure { message: "$path: $kind" }
+        std.Malformed { .. } => fail Failure { message: "$path is not text" }
+    }
+}
+
+fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { e => fail problem(e) }
+}
+
+fn write_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write(path, bytes) catch { e => fail problem(e) }
+}
+
+fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    write_bytes(path, std.bytes.of_str(text))?
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
+}
+
+fn make_dir(path: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail problem(e) }
+}
+
+/// Removes a file or a directory, if there is one.
+fn remove(path: str) needs { std.sys.Fs } fails { Failure } {
+    if !exists(path) { return }
+    std.sys.Fs.remove_tree(path) catch { e => fail problem(e) }
+}
+
+fn rename(from: str, to: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.rename(from, to) catch { e => fail problem(e) }
+}
+
+/// The names in a directory, sorted. One that does not exist has none.
+fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for entry in (std.sys.Fs.list(dir) ?? []) { found.push(entry.name.clone()) }
+    found.sort()
+    found
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => () } }
+
+fn warn(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// A program with its arguments. It inherits the environment, unless `environment` sets a variable to something else.
+pub struct Program {
+    path: str
+    arguments: Vec<str> = []
+    dir: str = ""
+    /// Each as `NAME=value`.
+    environment: Vec<str> = []
+}
+
+fn program(path: str, arguments: Vec<str>) -> Program { Program { path: path.clone(), arguments: arguments.clone() } }
+
+fn Program.with(move p: Program, more: Vec<str>) -> Program {
+    for a in more { p.arguments.push(a.clone()) }
+    p
+}
+
+fn Program.in_dir(move p: Program, dir: str) -> Program {
+    p.dir = dir.clone()
+    p
+}
+
+fn Program.set(move p: Program, name: str, value: str) -> Program {
+    p.environment.push("$name=$value")
+    p
+}
+
+fn Program.shown(p: Program) -> str {
+    let text = p.path.clone()
+    for a in p.arguments { text.push(" $a") }
+    text
+}
+
+/// The variables that a program starts with.
+fn variables(p: Program) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = entry.key.to_str() catch { _ => continue() }
+        let value = entry.value.to_str() catch { _ => continue() }
+        let replaced = false
+        for own in p.environment { if own.starts_with("$name=") { replaced = true } }
+        if !replaced { all.push("$name=$value") }
+    }
+    for own in p.environment { all.push(own.clone()) }
+    all
+}
+
+/// What a program did. The exit code is `.None` if a signal ended it, as when it ran out of time.
+pub struct Finished { ok: bool, code: Option<u8>, late: bool, out: str, err: str }
+
+fn Program.command(p: Program) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(p.path)
+    c.args = p.arguments.clone()
+    c.cwd = p.dir.clone()
+    if !p.environment.is_empty() { c.env = .Some(variables(p)) }
+    c
+}
+
+fn finished(done: std.sys.Output) -> Finished {
+    let code: Option<u8> = match done.status { .Code(code) => .Some(code), _ => .None }
+    Finished { ok: done.status == .Code(0), code, late: done.timed_out, out: done.stdout.clone(), err: done.stderr.clone() }
+}
+
+/// Runs a program and waits for it, whatever its exit code is.
+fn finish(p: Program) -> Finished needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    finished(std.sys.Process.run_status(p.command()) catch { e => fail Failure { message: "${p.path}: ${e.kind}" } })
+}
+
+/// What a program prints. Its messages show only if it fails.
+fn output(p: Program) -> str needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let done = finish(p)?
+    if !done.ok { fail Failure { message: "${p.shown()} failed\n${done.out}${done.err}" } }
+    done.out.clone()
+}
+
+fn run(p: Program) needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let _ = output(p)?
+}
+
+/// Runs a program that shows what it does. True if it succeeds.
+fn watch(p: Program) -> bool needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let c = p.command()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let done = std.sys.Process.run_status(c) catch { e => fail Failure { message: "${p.path}: ${e.kind}" } }
+    done.status == .Code(0)
+}
+
+/// A number from text that is known to hold one.
+fn number(text: str) -> f64 fails { Failure } {
+    std.num.parse_f64(text.trim()) catch { _ => fail Failure { message: "\"$text\" is no number" } }
+}
+
+fn whole(text: str) -> u64 fails { Failure } {
+    std.num.parse_u64(text.trim()) catch { _ => fail Failure { message: "\"$text\" is no whole number" } }
+}
+
+fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(x, decimals) }
+
+/// The two parts of `text` around the first `mark`.
+fn cut(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) catch { _ => return .None }
+    .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
+}

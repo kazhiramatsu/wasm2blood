@@ -1,0 +1,200 @@
+namespace harness
+
+// Builds the benchmark programs: the same workloads through wasm2blood, through wasm2go, on other runtimes and in plain C.
+
+/// A Blood package of the benchmark: its name, the module and the converter's options.
+struct Package { name: str, module: str, options: Vec<str> }
+
+priv fn packages() -> Vec<Package> {
+    [
+        Package { name: "hash_sha256", module: "hash_sha256", options: [] }
+        Package { name: "hash_md5", module: "hash_md5", options: [] }
+        Package { name: "hash_crc32", module: "hash_crc32", options: [] }
+        Package { name: "hash_blake3", module: "hash_blake3", options: [] }
+        Package { name: "zstd", module: "zstd", options: [] }
+        Package { name: "cjson", module: "cjson", options: [] }
+        Package { name: "cjson_fast", module: "cjson", options: ["--fast"] }
+        Package { name: "cjson_own", module: "cjson", options: ["--keep-malloc"] }
+        Package { name: "zstd_strict", module: "zstd", options: ["--strict"] }
+        Package { name: "sqlite", module: "sqlite", options: [] }
+        Package { name: "cjson_strict", module: "cjson", options: ["--strict"] }
+        Package { name: "heap_stress", module: "heap_stress", options: [] }
+        Package { name: "heap_stress_own", module: "heap_stress", options: ["--keep-malloc"] }
+    ]
+}
+
+/// The modules that every engine runs.
+const MODULES: [str; 7] = ["hash_sha256", "hash_md5", "hash_crc32", "hash_blake3", "zstd", "cjson", "sqlite"]
+
+/// wasm2go's two kinds of output. By default it runs the Go compiler while converting and ships what that produced as
+/// assembly; `-pure` leaves Go source.
+struct GoMode { name: str, options: Vec<str> }
+
+fn go_modes() -> Vec<GoMode> { [GoMode { name: "go", options: ["-pure"] }, GoMode { name: "goasm", options: [] }] }
+
+/// Where the programs are.
+fn Tools.programs(t: Tools, path: str) -> str { t.at("target/harness/$path") }
+
+fn Tools.bench(t: Tools, path: str) -> Program { program(t.programs(path), []).in_dir(t.programs("")) }
+
+/// An engine and the program that runs the workloads on it.
+struct Engine { name: str, program: Program }
+
+fn Tools.engines(t: Tools, workload: str) -> Vec<Engine> needs { std.sys.Fs } fails { Failure } {
+    let all = [
+        Engine { name: "blood", program: t.bench("blood/app/bench") }
+        Engine { name: "go", program: t.bench("go/bench") }
+        Engine { name: "goasm", program: t.bench("goasm/bench") }
+    ]
+    if t.wavm().is_some() { all.push(Engine { name: "wavm", program: t.bench("wavm-bench") }) }
+    for name in RUNTIMES {
+        if t.runtime(name)?.is_some() { all.push(Engine { name: name.clone(), program: t.bench("$name-bench") }) }
+    }
+    // Of SQLite, only the module is at hand, not the source it was made from.
+    if workload != "sqlite" {
+        all.push(Engine { name: "native", program: t.bench("native/${if workload == "json_small" { "json" } else { workload }}") })
+    }
+    all
+}
+
+fn Tools.build_programs(t: Tools) needs { Machine } fails { Failure } {
+    t.build_native()?
+    t.write_data(t.programs("data"), t.programs("native/zstd"))?
+    t.build_blood()?
+    t.build_go()?
+    t.build_wavm()?
+    for name in RUNTIMES { if t.runtime(name)? is .Some(dir) { t.build_runtime(name, dir)? } }
+}
+
+priv fn Tools.build_blood(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.programs("blood")
+    make_dir("$dir/app")?
+    let (members, deps) = ("", "")
+    for p in packages() {
+        let imports = "$dir/${p.name}/imports.blood"
+        remove(imports)?
+        run(program(t.converter(), [t.module(p.module), "-o", "$dir/${p.name}"]).with(p.options))?
+        if p.name == "sqlite" { write_text(imports, sqlite_imports(read_text(imports)?)?)? }
+        members.push("\"${p.name}\", ")
+        deps.push("Dep { name: \"${p.name}\", source: .Path { path: \"../${p.name}\" }, caps: [] }, ")
+    }
+    write_text("$dir/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
+    write_text("$dir/app/package.blood", "Package {\n    name: \"bench\"\n    version: \"0.1.0\"\n    entry: \"bench.main\"\n    deps: [$deps]\n}\n")?
+    write_text("$dir/app/main.blood", bench_source(read_text(t.at("harness/programs/bench.blood"))?))?
+    run(t.blood(["build", "bench.main", "--symbols", "-o", "bench"]).in_dir("$dir/app"))?
+}
+
+/// What SQLite needs besides WASI for a database in memory: no files, and a clock that stands still.
+priv fn sqlite_imports(stubs: str) -> str fails { Failure } {
+    let out = ""
+    for stub in stubs.split("\n}\n") {
+        if stub.trim().is_empty() { continue }
+        let answer = if stub.contains("___syscall_openat(") { "-44i32" } else { "0i32" }
+        out.push(stub.replace("  assert false\n", "").replace("  0i32", "  $answer"))
+        out.push("\n}\n")
+    }
+    if !out.contains("-44i32") { fail Failure { message: "unexpected imports of SQLite" } }
+    out
+}
+
+/// Expands the templates in `bench.blood`: a block from `// KIND …` to `// END` is repeated for each package.
+priv fn bench_source(template: str) -> str {
+    let (out, calls, block, kind) = ("", "", "", "")
+    for line in template.lines() {
+        if kind.is_empty() {
+            for k in ["HASH", "ZSTD", "CJSON", "HEAP"] { if line.starts_with("// $k ") { kind = k.clone() } }
+            if kind.is_empty() { out.push("$line\n") }
+            continue
+        }
+        if line != "// END" {
+            block.push("$line\n")
+            continue
+        }
+        if kind == "HASH" {
+            for (name, init, last, size) in [
+                ("sha256", ", 256i32", "", "32"), ("md5", "", "", "16"), ("crc32", ", (-306674912i32)", "", "4"), ("blake3", ", 0i32", ", 32i32", "32")
+            ] {
+                out.push(block.replace("NAME", name).replace("INIT", init).replace("FINAL", last).replace("SIZE", size))
+                calls.push("  if name == \"$name\" { run_$name(reps)? }\n")
+            }
+        } else if kind == "ZSTD" {
+            for name in ["zstd", "zstd_strict"] { out.push(block.replace("NAME", name)) }
+        } else if kind == "CJSON" {
+            for name in ["cjson", "cjson_fast", "cjson_own", "cjson_strict"] {
+                let fast = name == "cjson_fast"
+                let release = if fast { "cjson_fast.arena_reset(mut i, mark)" } else { "$name.del(mut i, r)" }
+                out.push(block.replace("NAME", name).replace("RELEASE", release).replace("MARK", if fast { "cjson_fast.arena_mark(i)" } else { "0i32" }))
+            }
+        } else {
+            for (name, package) in [("heap", "heap_stress"), ("heap_own", "heap_stress_own")] {
+                out.push(block.replace("run_NAME", "run_$name").replace("NAME", package))
+            }
+        }
+        kind = ""
+        block = ""
+    }
+    out.replace("  // DISPATCH\n", calls)
+}
+
+priv fn Tools.build_go(t: Tools) needs { Machine } fails { Failure } {
+    for mode in go_modes() {
+        let dir = t.programs(mode.name)
+        for name in MODULES {
+            make_dir("$dir/$name")?
+            run(t.convert_to_go(mode.options, name, t.module(name), "$dir/$name"))?
+        }
+        write_text("$dir/go.mod", "module bench\n\ngo 1.26\n")?
+        write_text("$dir/main.go", read_text(t.at("harness/programs/bench.go"))?)?
+        run(t.go(["build", "-o", "bench", "."]).in_dir(dir))?
+    }
+}
+
+priv fn Tools.build_wavm(t: Tools) needs { Machine } fails { Failure } {
+    let .Some(wavm) = t.wavm() else { return }
+    make_dir(t.programs("wavm"))?
+    for name in MODULES { run(program("$wavm/bin/wavm", ["compile", t.module(name), t.programs("wavm/$name.wasm")]))? }
+    run(program("clang++", [
+        "-std=c++17", "-O2", "-DWAVM_API=", "-DWAVM_PLATFORM_WINDOWS=0", "-DWAVM_PLATFORM_POSIX=1", "-I", "$wavm/include"
+        "-I", "$wavm/include/WAVM/Inline/xxhash", t.at("harness/programs/wavm.cpp"), "-L", "$wavm/lib", "-lWAVM"
+        "-Wl,-rpath,$wavm/lib", "-o", t.programs("wavm-bench")
+    ]))?
+}
+
+/// The program that runs the workloads on a runtime, and the modules as that runtime's machine code.
+priv fn Tools.build_runtime(t: Tools, name: str, dir: str) needs { Machine } fails { Failure } {
+    let (bench, code) = (t.programs("$name-bench"), t.programs(name))
+    make_dir(code)?
+    run(program("clang++", [
+        "-std=c++17", "-O2", "-I", "$dir/include", t.at("harness/programs/$name.cpp"), "-L", "$dir/lib", "-l$name"
+        "-Wl,-rpath,$dir/lib", "-o", "$bench"
+    ]))?
+    for module in MODULES {
+        let (from, to) = (t.module(module), "$code/$module.bin")
+        if name == "wasmer" {
+            // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
+            run(program("$dir/bin/wasmer", ["compile", "--llvm", from, "-o", to]).set("WASMER_DIR", t.programs("wasmer-home")))?
+        } else {
+            run(program(bench, ["compile", from, to]))?
+        }
+    }
+}
+
+fn Tools.build_native(t: Tools) needs { Machine } fails { Failure } {
+    let (dir, sources) = (t.programs("native"), t.fixture("src"))
+    make_dir(dir)?
+    let source = t.at("harness/programs/native.c")
+    for (name, init, last, size) in [("sha256", "256", "", "32"), ("md5", "", "", "16"), ("crc32", "-306674912", "", "4"), ("blake3", "0", "32", "32")] {
+        // Like the WebAssembly version, without the compiler's own memcpy: the source brings one.
+        run(program("clang", [
+            "-O3", "-w", "-I", "$sources", "$source", "-o", "$dir/$name", "-fno-builtin", "-DHASH=\"hash-wasm/$name.c\""
+            "-DINIT=$init", "-DFINAL=$last", "-DSIZE=$size"
+        ]))?
+    }
+    run(program("clang", ["-O3", "-w", "-I", "$sources", "$source", "-o", "$dir/json", "$sources/cJSON.c", "$sources/cjson_app.c"]))?
+    let zstd = "${t.fetched("zstd")?}/lib"
+    let files: Vec<str> = []
+    for part in ["common", "compress", "decompress"] {
+        for file in names("$zstd/$part") { if file.ends_with(".c") || file.ends_with(".S") { files.push("$zstd/$part/$file") } }
+    }
+    run(program("clang", ["-O3", "-w", "-I", "$zstd", t.at("harness/programs/zstd.c"), "-o", "$dir/zstd"]).with(files))?
+}
