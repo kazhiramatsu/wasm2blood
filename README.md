@@ -124,8 +124,8 @@ app.release(mut i, list)
 ```
 
 - `from_host(mut i, value)` makes an `anyref` of a number that stands for something of yours, and `to_host(i, object)` gives you the number back. Zero means null. The module reserves numbers whose upper half is `0x8000_0000` for its own objects. Calling `from_host` may itself collect, so hold each reference you need while making the next one. Each `hold` needs a matching `release`.
-- An instance has room for 3.25 GiB of objects. If that is not enough, it traps. Nothing is set aside before the module makes its first object, except for addresses.
-- Collecting stops the instance and visits everything that is still in use. It happens at the earliest when as much has been allocated as was in use after the last collection, and 4 MiB more. Objects do not move.
+- An instance reserves just under 3.25 GiB of address space for objects. Allocation traps if there is no contiguous space large enough for the next object.
+- Collection pauses the instance and visits the objects still in use. Objects stay in place. After each collection, the allocator can take as much space again as the live objects occupy, plus 4 MiB. It charges the runs of free lines it actually takes, so small gaps between live objects do not force repeated collections.
 - Programs built for browsers also need functions and strings from JavaScript. For each of them, `imports.blood` has a stub to fill in, and a comment with its name in the module. For a string, that is the string itself. See [Known limits](#known-limits) for large programs.
 
 On a Neoverse N2, the four programs below gave the same answers in wasm2blood and Wasmtime. Each pair lists **wasm2blood / Wasmtime**, using the lowest value for each measure in [nine runs](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52779978037).
@@ -343,7 +343,8 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
-- **Browser programs** need implementations of their JavaScript imports. Dart and Kotlin can import thousands of strings. Translating the module and compiling the generated package are separate steps, and some large packages still exceed the resources of the Blood compiler.
+- **Exception references** can keep objects alive, including references in the payload of a caught exception. The converter does not support `exnref` as a structure field or an array element.
+- **Browser programs** need implementations of their JavaScript imports. The converter initializes large sets of globals in batches. With the generated stubs, the [Dart example from JetStream](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52795086454/job/163418007209) builds. The [Kotlin Compose example](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52795086454/job/163418007460) still exhausted the Blood compiler's memory during type checking on a runner with a 13 GiB address space limit.
 - **Large modules**: translating esbuild (14 MB of Wasm) takes little more than 0.1 s, but the result is 82 MB of source, which is a lot of work for the Blood compiler. For an earlier version of only 37 MB, `blood check` alone took about three and a half minutes and 10 GB of memory.
 - **Linux with little memory**: reserving 4 GiB of address space can fail if `vm.overcommit_memory` is 0 and RAM and swap add up to less than 4 GiB, or if it is 2.
 
@@ -382,7 +383,7 @@ The collector has to know which objects the functions still use that wait for a 
 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
-- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. `tests/mutants/` holds known mistakes as patches, and CI makes sure that each of them is noticed.
+- **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). For instructions that the converter writes together, `tests/scripts/` has tests of its own. CI checks that the unmodified converter passes, then applies the known mistakes in `tests/mutants/` one at a time. A timeout alone never counts as catching a mistake.
 - **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
