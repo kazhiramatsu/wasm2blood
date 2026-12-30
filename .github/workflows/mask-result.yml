@@ -1,0 +1,44 @@
+name: Check masking comparison results after inlining instead of their operands
+on: [push]
+permissions:
+  contents: read
+jobs:
+  cost:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh spec zeros extremes simd_f32x4_cmp simd_f64x2_cmp
+      - if: ${{ !cancelled() }}
+        run: |
+          grep -m1 -Ei 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$RUNNER_ARCH" = X64 ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+          git restore --source=HEAD~2 -- converter/compare.blood converter/emit.blood
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter/compare.blood converter/emit.blood
+          ./harness.sh build-mask after
+          ./harness.sh compare-mask
+      - name: Inspect the instructions for ordered comparisons
+        run: |
+          for variant in before after; do
+            echo "$variant"
+            objdump -d target/harness/tests/loop_${variant}_compare_float/app/app | grep -B 6 -A 13 -E '(fcm(gt|lt)\s+v[0-9]+\.[24][sd]|(v?cmp.*|v?max|v?min)ps)' | head -40 || true
+          done
+
+
+      - name: Verify detection without modifying the original compare-lanes patch
+        if: ${{ runner.arch == 'ARM64' && !cancelled() }}
+        run: |
+          git apply tests/mutants/compare-lanes.patch
+          ./harness.sh spec --mode strict zeros > wrong.log 2>&1 || :
+          git apply -R tests/mutants/compare-lanes.patch
+          grep '^FAILED .* gave ' wrong.log | grep -v ' gave crash:' |head -12
+          test "$(grep '^FAILED .* gave ' wrong.log | grep -cv ' gave crash:' || :)" -gt 0
