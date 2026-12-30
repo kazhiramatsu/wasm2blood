@@ -1,0 +1,35 @@
+name: Check shared updates under contention, at page boundaries and across packages
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh check
+      - name: Official and in-tree atomics in all modes
+        run: ./harness.sh spec atomic atomics
+        if: ${{ !cancelled() }}
+      - name: Replay single-memory modules with frequent GC and ordinary control flow
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 1366 --count 384
+      - name: Replay with restructured control flow
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          git restore --source=HEAD~2 -- harness/blood/names.blood
+          ./harness.sh fuzz --mode shared --again
+      - name: Replay with state machines and x64 SIMD
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          git restore --source=HEAD~3 -- harness/blood/names.blood
+          ./harness.sh fuzz --mode shared --again
+
