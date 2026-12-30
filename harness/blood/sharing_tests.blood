@@ -1,6 +1,6 @@
 namespace harness
 
-test "two workers share bytes, growth and notifications but keep their own globals" {
+test "workers share bytes, growth and notifications but keep their own globals" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_memory")?
@@ -119,6 +119,69 @@ pub fn pending(i: Instance) -> u64 {
     }
 }
 
+test "a Wasm producer publishes ordinary stores on a new page to a waiting consumer" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_transfer")?
+        let _ = t.assemble("$dir/mailbox", r#"(module
+            (memory 1 2 shared)
+            (func $attach (drop (i32.atomic.rmw.add (i32.const 4) (i32.const 1))))
+            (start $attach)
+            (func $await (param $turn i32)
+                (loop $again
+                    (if (i32.ne (i32.atomic.load (i32.const 0)) (local.get $turn))
+                        (then
+                            (if (i32.eq (memory.atomic.wait32 (i32.const 0)
+                                    (i32.xor (local.get $turn) (i32.const 1))
+                                    (i64.const 5000000000)) (i32.const 2))
+                                (then unreachable))
+                            (br $again)))))
+            (func (export "transfer") (param $turn i32) (result i32)
+                (local $k i32) (local $sum i32)
+                (loop $next
+                    (call $await (local.get $turn))
+                    (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                    (if (local.get $turn)
+                        (then
+                            (if (i32.ne (memory.size) (i32.const 2)) (then unreachable))
+                            (local.set $sum (i32.add (local.get $sum) (i32.load (i32.load (i32.const 8))))))
+                        (else
+                            (if (i32.eq (local.get $k) (i32.const 1))
+                                (then
+                                    (if (i32.ne (memory.grow (i32.const 1)) (i32.const 1)) (then unreachable))
+                                    (i32.store (i32.const 8) (i32.const 65536))))
+                            (i32.store (i32.load (i32.const 8)) (local.get $k))))
+                    (atomic.fence)
+                    (i32.atomic.store (i32.const 0) (i32.xor (local.get $turn) (i32.const 1)))
+                    (drop (memory.atomic.notify (i32.const 0) (i32.const 1)))
+                    (br_if $next (i32.lt_u (local.get $k) (i32.const 128))))
+                (local.get $sum))
+            (func (export "attached") (result i32) (i32.load (i32.const 4))))"#)?
+        let body = r#"
+  let first = mailbox.new()
+  let memory = mailbox.memory_handle(first)
+  mailbox.close_instance(move first)
+  provide { std.tasks.PoolTasks } {
+    let sums = std.tasks.run_workers(2) { worker =>
+      let i = mailbox.new_in(memory)
+      let sum = mailbox.transfer(mut i, worker.to_i32())
+      mailbox.close_instance(move i)
+      sum
+    }
+    assert sums[0] == 0 && sums[1] == 8256
+  }
+  let last = mailbox.new_in(memory)
+  memory.release()
+  assert mailbox.attached(mut last) == 4
+  assert mailbox.memory_pages(last) == 2
+  assert mailbox.read_bytes(last, 65536, 4) == [128u8, 0u8, 0u8, 0u8]
+  mailbox.close_instance(move last)
+"#
+        let lib = Library { module: "mailbox", options: ["--shared", "--restructure"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "an import can borrow shared bytes without exposing the object heap" {
     provide { Machine } {
         let t = tools()
@@ -212,8 +275,11 @@ test "the shared option rejects incompatible memories and allocators explicitly"
             let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
             assert !made.ok && made.err.contains("--shared needs exactly one memory")
         }
-        let fast = t.translate(t.assemble("$dir/fast", "(module (memory 1 2 shared))")?, ["--shared", "--fast"])?
+        let memory = t.assemble("$dir/fast", "(module (memory 1 2 shared))")?
+        let fast = t.translate(memory, ["--shared", "--fast"])?
         assert !fast.ok && fast.err.contains("--shared keeps the module's own malloc")
+        let family = t.translate(memory, ["--shared", "--malloc-fns", "malloc=1,free=2"])?
+        assert !family.ok && family.err.contains("--shared keeps the module's own malloc")
         let wasi = t.assemble("$dir/wasi", r#"(module
             (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
             (memory (export "memory") 1 2 shared)
