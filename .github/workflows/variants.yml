@@ -1,0 +1,39 @@
+name: SIMD variants
+
+# Temporary: only what uses SIMD.
+on:
+  push:
+    branches: ['try/vector*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simd:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, pw]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: python3 -I variants/apply.py ${{ matrix.variant }} && git diff --stat
+      - run: ./harness.sh runtimes
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh simd --rounds 5
+      - name: Compiler
+        run: readelf -p .comment target/harness/blood/app/bench; find / -name 'libLLVM*.so*' -not -path '/proc/*' 2>/dev/null | head -20 || true
