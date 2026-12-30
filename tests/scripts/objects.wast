@@ -35,6 +35,8 @@
   (func (export "null set") (struct.set $point $x (ref.null $point) (i32.const 1)))
   (func (export "null length") (result i32) (array.len (ref.null array)))
   (func (export "null element") (result i64) (array.get $longs (ref.null $longs) (i32.const 0)))
+  (func (export "nullable point") (param anyref) (result i32)
+    (ref.test (ref null $point) (local.get 0)))
 
   ;; Makes a list and adds up its values, with much garbage in between.
   (func $build (param $n i32) (result (ref null $list))
@@ -121,6 +123,9 @@
 
 (assert_return (invoke "point" (i32.const 4) (i32.const 6)) (i32.const 30))
 (assert_return (invoke "mixed" (i32.const 200) (i64.const 11) (f32.const 2.5)) (i64.const 197200164))
+;; The signed 16-bit field now holds -3. The second vector lane adds 7.
+(assert_return (invoke "mixed" (i32.const 0) (i64.const 0) (f32.const 0)) (i64.const -2999993))
+(assert_return (invoke "nullable point" (ref.null any)) (i32.const 1))
 (assert_trap (invoke "null field") "null structure reference")
 (assert_trap (invoke "null set") "null structure reference")
 (assert_trap (invoke "null length") "null array reference")
