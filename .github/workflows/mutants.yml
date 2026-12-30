@@ -36,16 +36,13 @@ jobs:
             case $name in structure-*) mode=restructured ;; x64-*) mode=x64 ;; *) mode=normal ;; esac
             git apply "$patch"
             ./harness.sh spec combined extremes single zeros loops constants relaxed tails memories wide atomics typed taken rounding exceptions exceptions_old try_table simd_boolean simd_bit_shift simd_f64x2_pmin_pmax simd_i32x4_extmul_i16x8 simd_i16x8_cmp simd_conversions simd_i16x8_q15mulr_sat_s simd_i32x4_trunc_sat_f64x2 wide-arithmetic > mutant.log 2>&1 || true
-            ./harness.sh fuzz --again --mode "$mode" >> mutant.log 2>&1 || true
+            ./harness.sh fuzz --again --mode "$mode" > random.log 2>&1 || true
             git apply -R "$patch"
-            # A wrong answer or trap, not merely a package that does not build.
-            if grep -q '^FAILED .* gave ' mutant.log; then
-              found=$(grep -c '^FAILED' mutant.log)
-              echo "found   $name ($found wrong answers)"
-              # Fewer would be found by luck, and lost with the next change of the fuzzer.
-              if [ "$found" -lt 10 ]; then echo "WEAK    $name"; missed=1; fi
-            else
-              echo "MISSED  $name"; tail -3 mutant.log; missed=1
-            fi
+            # Wrong answers or traps, not merely packages that do not build.
+            fixed=$(grep -c '^FAILED .* gave ' mutant.log || true)
+            random=$(grep -c '^FAILED .* gave ' random.log || true)
+            echo "$name: $fixed wrong answers in our tests, $random in random modules"
+            # A few in random modules are luck, and lost with the next change of the fuzzer.
+            if [ "$fixed" = 0 ] && [ "$random" -lt 10 ]; then echo "MISSED  $name"; tail -3 mutant.log random.log; missed=1; fi
           done
           exit $missed
