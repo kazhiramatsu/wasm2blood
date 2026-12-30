@@ -1,0 +1,87 @@
+/// Writes a Blood package for a C++ library that goccy's wasmify has wrapped: a plugin for protoc.
+namespace protoc_gen_wasmify_blood
+
+pub struct Error { message: str }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(1 << 32)?
+    let out = std.bytes.Bytes.new()
+    // Proto3 has fields that say whether they are set. This plugin knows them.
+    put_number(mut out, 2, 1)
+    try {
+        let request = read_request(input)
+        for file in request.files {
+            // The other files are only there because these import them.
+            if !request.wanted.contains(file.path) { continue }
+            let options = Options.of(request.parameter, file)?
+            put_file(mut out, "${options.name}/package.blood", write_package(options, file))
+            put_file(mut out, "${options.name}/lib.blood", write_library(options, file)?)
+        }
+    } catch {
+        // For mistakes in the input, as opposed to those of the plugin, protoc wants to hear of success.
+        Error { message } => put_text(mut out, 1, message)
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// What to make of a file. Protoc passes it on from `--wasmify-blood_opt=NAME=VALUE`.
+pub struct Options {
+    /// The package to write: `name`, or the last part of the proto package.
+    name: str
+    /// The package that wasm2blood has made of the module: `wasm`, or the name with `_wasm` behind it.
+    wasm: str
+    /// Whether that module uses WASI, as all do that contain a C++ library. `wasi=false` if it does not.
+    wasi: bool
+}
+
+priv fn Options.of(parameter: str, file: File) -> Options fails { Error } {
+    let name = snake(last_part(file.package))
+    let wasm: Option<str> = .None
+    let wasi = true
+    for part in parameter.split(",") {
+        if part.is_empty() { continue }
+        let at = part.find("=") ?? part.len()
+        let value = part[(if at < part.len() { at + 1 } else { at })..].clone()
+        match part[..at] {
+            "name" => name = value
+            "wasm" => wasm = .Some(value)
+            "wasi" => wasi = value != "false"
+            _ => fail Error { message: "unknown option \"$part\"; there are name=PACKAGE, wasm=PACKAGE and wasi=false" }
+        }
+    }
+    if name.is_empty() { fail Error { message: "${file.path} has no package, so that it needs the option name=PACKAGE" } }
+    Options { name: name.clone(), wasm: wasm ?? "${name}_wasm", wasi }
+}
+
+priv fn put_file(mut out: std.bytes.Bytes, path: str, content: std.bytes.Bytes) {
+    let file = std.bytes.Bytes.new()
+    put_text(mut file, 1, path)
+    put_bytes(mut file, 15, content)
+    put_bytes(mut out, 15, file)
+}
+
+priv fn put_number(mut out: std.bytes.Bytes, field: u32, value: u64) {
+    put_varint(mut out, (field << 3).to_u64())
+    put_varint(mut out, value)
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, field: u32, text: str) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    put_bytes(mut out, field, bytes)
+}
+
+priv fn put_bytes(mut out: std.bytes.Bytes, field: u32, bytes: [u8]) {
+    put_varint(mut out, (field << 3 | 2).to_u64())
+    put_varint(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn put_varint(mut out: std.bytes.Bytes, value: u64) {
+    let rest = value
+    while rest >= 128 {
+        out.push_byte((rest & 127).to_u8() | 128u8)
+        rest = rest >> 7
+    }
+    out.push_byte(rest.to_u8())
+}

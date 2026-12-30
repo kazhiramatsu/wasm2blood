@@ -6,7 +6,9 @@
 | `zstd.wasm` | npm `zstddec` 0.3.4 | `LICENSE.zstddec` |
 | `cjson.wasm` | `src/cJSON.c` (1.7.18) and `src/cjson_app.c` | `LICENSE.cJSON` |
 | `heap_stress.wasm` | `src/heap_stress.c` | this repository |
-| `wasi.wat` | written by hand | this repository |
+| `simplelib.wasm` | wasmify, `testdata/simplelib_proto`, commit 7578e43 | `LICENSE.wasmify` |
+| `simplelib.request` | what protoc 29.3 sends to a plugin for `simplelib.proto` from there | `LICENSE.wasmify` |
+| `wasi.wat`, `callbacks.wat` | written by hand | this repository |
 | `words.zst`, `records.json` | generated from random numbers | this repository |
 
 Our own modules were built with wasi-sdk 35.
