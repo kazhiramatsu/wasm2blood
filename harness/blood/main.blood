@@ -65,6 +65,14 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "thread-format" => {
+            let dir = t.scratch("thread_scripts")?
+            for script in ["simple", "wait_notify", "MP_atomic", "nested"] {
+                let path = t.at(".tools/spec/$THREADS_TESTS/$THREAD_SCRIPTS/$script.wast")
+                let done = finish(t.wasm_tools(["json-from-wast", path.clone(), "-o", "$dir/$script.json", "--wasm-dir", dir.clone()])?)?
+                if done.ok { say(read_text("$dir/$script.json")?) } else { warn(done.err) }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?
