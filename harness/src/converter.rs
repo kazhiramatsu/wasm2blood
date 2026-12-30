@@ -120,19 +120,26 @@ fn is_behind_foreign_code(wasm: &[u8], rust: &Outcome, blood: &Outcome) -> bool 
     let known = first_error(WasmFeatures::WASM2.difference(WasmFeatures::SIMD));
     let all = first_error(WasmFeatures::all().difference(WasmFeatures::MEMORY64));
     // Something that needs a newer proposal comes first, or is itself what cannot be read.
-    matches!((known, all), (Some(known), Some(all)) if known.0 <= all.0 && known.1 != all.1) || stops_in_foreign_instruction(wasm)
+    let error = known.as_ref().map(|e| e.0);
+    matches!((known, all), (Some(known), Some(all)) if known.0 <= all.0 && known.1 != all.1) || error.is_some_and(|at| has_foreign_code(wasm, at))
 }
 
-/// Whether the first instruction that cannot be read is one of a proposal that neither converter supports.
-fn stops_in_foreign_instruction(wasm: &[u8]) -> bool {
+/// Whether the function with an error at `error` has an instruction, there or before, of a proposal that neither converter
+/// supports.
+fn has_foreign_code(wasm: &[u8], error: u64) -> bool {
     for payload in Parser::new(0).parse_all(wasm) {
         let Ok(payload) = payload else { return false };
         let Payload::CodeSectionEntry(body) = payload else { continue };
+        if !body.range().contains(&error) {
+            continue;
+        }
         let Ok(mut code) = body.get_operators_reader() else { return false };
-        while !code.eof() {
-            let at = code.original_position();
+        while !code.eof() && code.original_position() <= error {
+            if matches!(wasm[code.original_position() as usize], 0x06..=0x0a | 0x12..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe) {
+                return true;
+            }
             if code.read().is_err() {
-                return matches!(wasm[at as usize], 0x06..=0x0a | 0x12..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe);
+                return false;
             }
         }
     }
