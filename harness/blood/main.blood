@@ -65,6 +65,52 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "browser" => {
+            t.build_converter()?
+            let dir = t.at("target/browser")
+            let package = "$dir/sample"
+            run(program(t.converter(), ["$dir/sample.wasm", "-o", package.clone()]))?
+            let lib = read_text("$package/lib.blood")?
+            let .Some((prefix, middle)) = cut(lib, "pub fn new() -> Instance") else { fail Failure { message: "No new" } }
+            let .Some((init, _)) = cut(middle, "\n}\n") else { fail Failure { message: "No end of new" } }
+            warn("Initializer: ${init.len()} bytes, ${count(prefix, "priv fn init_")} helpers")
+            let build = t.prepare_workspace(dir, ["sample"], "namespace app\npub fn main() { let _i = sample.new() }\n")?
+            for (phase, command) in [("Checking", t.blood(["check", "."]).in_dir(package)), ("Building", build)] {
+                warn("$phase the generated library")
+                let result = finish(command)?
+                if !result.ok {
+                    let n = 0u64
+                    for line in result.err.lines() {
+                        if line.contains(" | ") || line.len() > 900 || line.is_empty() { continue }
+                        warn(line)
+                        n += 1
+                        if n == 12 { break }
+                    }
+                    fail Failure { message: "$phase failed, status ${result.code}, ${result.err.len()} bytes of diagnostics" }
+                }
+                warn("$phase succeeded")
+            }
+        }
+        "init-check" => {
+            t.build_converter()?
+            t.build_usage()?
+            let dir = t.scratch("init_check")?
+            let wat = r#"(module
+                (type $box (struct (field i32)))
+                (import "host" "number" (global $number i32))
+"#
+            for n in 0u64..600u64 { wat.push("  (import \"host\" \"value$n\" (global externref))\n") }
+            for n in 0u64..600u64 { wat.push("  (global (ref 0) (struct.new 0 (i32.add (global.get 0) (i32.const $n))))\n") }
+            wat.push("  (func (export \"last\") (result i32) (struct.get 0 0 (global.get 1200))))")
+            let wasm = t.assemble("$dir/strings", wat)?
+            let package = "$dir/strings"
+            let translation = t.measure(program(t.converter(), [wasm, "-o", package.clone()]))?
+            let check = t.measure(t.blood(["check", "."]).in_dir(package))?
+            for (phase, u) in [("Translate", translation), ("Check", check)] {
+                let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                say("$phase: ${u.peak_mb} MB, ${u.ms} ms, $count million instructions")
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             t.require()?

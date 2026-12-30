@@ -1,0 +1,55 @@
+name: Compile generated initializers in batches
+on: [push]
+permissions:
+  contents: read
+jobs:
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Dart
+            source: Dart/build/flute.complex.dart2wasm.wasm
+          - name: Kotlin
+            source: Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Diagnose the compiler within 13 GiB of virtual memory
+        run: |
+          mkdir -p target/browser
+          curl -fsSL --retry 2 -o target/browser/sample.wasm https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads/${{ matrix.source }}
+          ./harness.sh converter
+          ulimit -v 13631488
+          ./harness.sh browser
+      - name: Count the imported variables
+        if: always()
+        run: grep -c 'The value of the global variable at the start' target/browser/sample/imports.blood
+  synthetic:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Without grouping
+        run: |
+          git restore --source=HEAD~4 -- converter
+          ./harness.sh init-check
+      - name: Group references
+        if: always()
+        run: |
+          git restore --source=HEAD~2 -- converter
+          ./harness.sh init-check
+      - name: Batch initializers
+        if: always()
+        run: |
+          git restore --source=HEAD -- converter
+          ./harness.sh init-check
+      - run: ./harness.sh check
+        if: always()
