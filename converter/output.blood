@@ -241,6 +241,35 @@ priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files
 
 priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
+/// Check every computed address before writing anything to a possibly shared
+/// memory. Hundreds of individual bindings would exceed Blood's resolve depth.
+priv fn write_offsets(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) -> bool {
+    let count = 0u64
+    if p.module.data.len() > MAX_LETS {
+        for d in p.module.data { if d.base is .Some(_) { count += 1 } }
+    }
+    let many = count > MAX_LETS
+    if many { out.push_str("  let offsets = std.Vec.filled(${p.module.data.len()}u64, 0u64)\n") }
+    for i in 0..p.module.data.len() {
+        let d = p.module.data[i]
+        if d.base is .Some(code) {
+            let of = p.module.memories[d.memory]
+            let size = if of.host || p.shared { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
+            let narrow = if of.wide { "" } else { ".to_u32()" }
+            let place = p.module.code_text(wasm, code, mut out)
+            let at = if many { "offsets[${i}u64]" } else { "b$i" }
+            let target = if many { at.clone() } else { "let $at: u64" }
+            out.push_str("  $target = $place$narrow.to_u64()\n  assert $at + ${d.bytes.len}u64 <= $size\n")
+        }
+    }
+    many
+}
+
+priv fn Module.segment_slice(m: Module, s: u32, many: bool) -> str {
+    let at = if many { "offsets[${s}u64]" } else { "b$s" }
+    "[$at..$at + ${m.data[s].bytes.len}u64]"
+}
+
 fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
     let fields = allocator_fields(p)
@@ -348,23 +377,14 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     write_tables(mut out, p.module, wasm)
     write_lists(mut out, p.module, wasm)
-    for i in 0..p.module.data.len() {
-        let d = p.module.data[i]
-        if d.base is .Some(code) {
-            let of = p.module.memories[d.memory]
-            let size = if of.host || p.shared { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
-            let narrow = if of.wide { "" } else { ".to_u32()" }
-            let place = p.module.code_text(wasm, code, mut out)
-            out.push_str("  let b$i: u64 = $place$narrow.to_u64()\n  assert b$i + ${d.bytes.len}u64 <= $size\n")
-        }
-    }
+    let many_offsets = write_offsets(mut out, p, wasm)
     for i in 0..p.data_files.len() {
         if p.shared && !(p.data_files[i].into is .Passive) {
             // split_data places all active files first. Use one block here
             // even when each computed offset needs a separate data file.
             if i == 0 { out.push_str("  owner.state.with_mutex { mut locked => locked.access { mut ram, extent =>\n") }
             out.push_str("    data_$i(mut ram")
-            if p.data_files[i].into is .Segment(s) { out.push_str("[b$s..b$s + ${p.module.data[s].bytes.len}u64]") }
+            if p.data_files[i].into is .Segment(s) { out.push_str(p.module.segment_slice(s, many_offsets)) }
             out.push_str(")\n")
             if i + 1 == p.data_files.len() || p.data_files[i + 1].into is .Passive { out.push_str("  } }\n") }
             continue
@@ -373,7 +393,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         match p.data_files[i].into {
             .Memory(memory) => out.push_str("${p.module.memory_name(memory)})\n")
             .Passive => out.push_str("g.passive)\n")
-            .Segment(s) => out.push_str("${p.module.memory_name(p.module.data[s].memory)}[b$s..b$s + ${p.module.data[s].bytes.len}u64])\n")
+            .Segment(s) => out.push_str("${p.module.memory_name(p.module.data[s].memory)}${p.module.segment_slice(s, many_offsets)})\n")
         }
     }
     for i in 0..p.module.elements.len() {
