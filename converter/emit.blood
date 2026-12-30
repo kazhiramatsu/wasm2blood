@@ -68,7 +68,7 @@ pub struct Emit {
     /// This run of scalar instructions already holds the shared memory lock.
     priv held: bool = false
     /// Groups available by number of accesses, up to GROUP_LENGTH.
-    priv groups: [u32; 33] = [0u32; 33]
+    priv groups: [u32; 65] = [0u32; 65]
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
     /// Do not let Blood inline the next function.
@@ -331,7 +331,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
 
 /// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
 priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
-    if e.shared { e.groups = [0u32; 33] }
+    if e.shared { e.groups = [0u32; 65] }
     e.pending.push(body)
     while (try e.pending.pop()) is .Ok(list) {
         if e.shared { e.count_groups(ir, list) }
@@ -1398,11 +1398,11 @@ priv fn is_safe_divisor(n: Node) -> bool {
 
 // ---- statements ----
 
-// The group holds the lock for at most 32 straight-line statements. Leave
+// The group holds the lock for at most 64 straight-line statements. Leave
 // room for Blood to expand with_mutex and access, both in a deeply nested
 // body and in a long function (256 separate blocks exceed its limit).
 priv const GROUP_LIMIT: u32 = 96
-priv const GROUP_LENGTH: u32 = 32
+priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_COST: u32 = 15 * IF_COST
 
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
