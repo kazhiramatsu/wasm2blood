@@ -295,12 +295,12 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories, 64-bit memory and typed references to functions from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 61,876 assertions. With `--strict`, wasm2blood runs 60,314 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core) for WebAssembly 2.0, including those for SIMD, and the tests for relaxed SIMD, exceptions, tail calls, several memories, 64-bit memory and typed references to functions from version 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 62,114 assertions. With `--strict`, wasm2blood runs 60,554 of them and passes them all. The others are out of scope because they
 
 - test the text format, while wasm2blood only reads binaries (1,167),
-- link several modules together that share a memory, a table or variables (354, see below), or import the same memory twice (6),
-- call something invalid that is valid since version 3.0 (23),
-- use what garbage collection has, or exceptions that carry other exceptions (6),
+- link several modules together that share a memory, a table or variables (358, see below), or import the same memory twice (6),
+- call something invalid that is valid since version 3.0 (21),
+- make several instances of one module (2),
 - expect a stack overflow where Blood needs no stack (5, see below), or
 - fill a table with a reference that the module imports (1).
 
@@ -338,7 +338,7 @@ Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, w
 
 A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
 
-A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it.
+A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
 
 ### How it is tested
 
