@@ -671,7 +671,7 @@ const SIMD: str = r##"
 
 /// Whether both lanes of 64 bits are 0. `or` of them would become one of vectors.
 @inline(always) priv fn both_zero(a: simd<u8, 16>) -> bool {
-  std.simd.boolx4.bitmask(u32s(a) != std.simd.u32x4.splat(0u32)) == 0
+  std.simd.boolx16.bitmask(a != std.simd.u8x16.splat(0u8)) == 0
 }
 /// Turns every lane to the left by an amount that comes from `turn`. LLVM must not know it: for ARM it would add up the two shifts with
 /// `usra`, which takes longer than `ushl` twice and `orr`. On x86 that makes no difference, or it is one instruction either way.
