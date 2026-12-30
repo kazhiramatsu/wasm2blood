@@ -1,0 +1,28 @@
+name: Test the transitions between bindings and vectors for computed offsets
+on: [push]
+permissions:
+  contents: read
+jobs:
+  init:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/tools
+      - name: Exercise both widths and both ways of joining memory
+        run: |
+          for points in 128 129 252 256 560; do
+            for mode in shared32 shared64 private32 private64; do
+              echo "initializing $points offsets in $mode"
+              ./harness.sh try-bank "$mode" "$points"
+            done
+          done
+      - name: Run the actual harness
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD^ -- harness/blood/main.blood
+          ./harness.sh check
+      - run: ./harness.sh spec
+        if: ${{ !cancelled() }}

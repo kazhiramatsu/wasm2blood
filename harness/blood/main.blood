@@ -87,6 +87,48 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "try-bank" => {
+            t.build_converter()?
+        let wide = rest[0].contains("64")
+        let shared = rest[0].contains("shared")
+        let total = match rest[1] { "128" => 128u64, "129" => 129u64, "252" => 252u64, "256" => 256u64, _ => 560u64 }
+        let dir = t.scratch("offsets_${rest[0]}_$total")?
+        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared)
+            (data (i32.const 0) "Z")
+            (data "P")
+"#
+        for n in 0u64..total {
+            let byte = if n % 2 == 0 { "A" } else { "a" }
+            wat.push("(data (i32.add (global.get 0) (i32.const $n)) \"$byte\")\n")
+        }
+        wat.push(r#" (data (i32.const 560) "B")
+          (func $start
+            (memory.init 1 (i32.const 561) (i32.const 0) (i32.const 1))
+            (i32.store8 (i32.const 562) (i32.load8_u (i32.const 560))))
+          (start $start))"#)
+        wat = wat.replace("560", "$total").replace("561", "${total + 1}").replace("562", "${total + 2}")
+        if wide {
+            wat = wat.replace("(global i32)", "(global i64)").replace("(memory 1", "(memory i64 1").replace("i32.add", "i64.add").replace("i32.const ", "i64.const ").replace("(i64.const 0) (i64.const 1))", "(i32.const 0) (i32.const 1))")
+        }
+        let _ = t.assemble("$dir/setup", wat)?
+        make_dir("$dir/setup")?
+        let width = if wide { "i64" } else { "i32" }
+        write_text("$dir/setup/imports.blood", "namespace setup\npriv fn import_host_offset() -> $width { 1$width }\n")?
+        let body = r#"
+  let i = setup.new()
+  assert setup.read_bytes(i, 0, 1) == b"Z"
+  let data = setup.read_bytes(i, 1, 559)
+  for n in 0u64..559u64 { assert data[n] == b"Aa"[n % 2] }
+  assert setup.read_bytes(i, 560, 3) == b"BPB"
+  setup.close_instance(move i)
+"#
+        body = body.replace("560", "$total").replace("559", "${total - 1}")
+        if !shared { body = body.replace("setup.close_instance(move i)", "") }
+        let lib = Library { module: "setup", options: [if shared { "--shared" } else { "--strict" }] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        let ran = t.batch([program(app, [])], LIMIT)?
+        assert ran[0].ok
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
