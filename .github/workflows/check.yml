@@ -1,0 +1,25 @@
+name: Check regressions
+on: [push]
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mistake: table-first, file: typed }
+          - { mistake: simd-average, file: simd_i8x16_arith2 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check the original
+        run: ./harness.sh spec ${{ matrix.file }}
+      - name: Check the altered translator
+        run: |
+          git apply "tests/mutants/${{ matrix.mistake }}.patch"
+          ./harness.sh spec ${{ matrix.file }} > mutant.log 2>&1 || true
+          head -70 mutant.log
+          grep '^FAILED .* gave ' mutant.log
