@@ -108,6 +108,7 @@ const ARRAY_ITEMS: u32 = 0xdd
 //
 // Instructions for vectors have kinds from `VECTOR` on. They hold their operands too, except where there is an offset, which is in
 // `a` and moves them on by one. A `v128.const` holds a list of its bits in `a`, a shuffle one of its lanes in `c`, four to an item.
+// For pmin and pmax, `c` is 1 when the x64 selection can start with lanes just loaded from memory.
 /// `a`: function, `b`: list, `c`: how many homes there are while it runs; see roots.blood.
 const CALL: u32 = 0x10
 /// `a`: kind of call, see [[Module.way]], `b`: index or reference, `c`: list.
