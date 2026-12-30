@@ -12,68 +12,68 @@
 <text x="86.0" y="281.0" font-size="12" fill="#191919" text-anchor="end">sqlite</text>
 <text x="96.0" y="70.0" font-size="12" fill="#666666" text-anchor="start">Run time</text>
 <line x1="96.0" y1="84.0" x2="96.0" y2="292.0" stroke="#e4e4e4" stroke-width="1"/>
-<line x1="331.0" y1="78.0" x2="331.0" y2="292.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M96.0 87.0h196.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-196.5z" fill="#257de0"><title>sha256 Run time: 0.85</title></path>
-<text x="406.0" y="99.0" font-size="12" fill="#191919" text-anchor="end">0.85</text>
-<line x1="299.8" y1="85.0" x2="299.8" y2="105.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="299.8" y1="85.0" x2="299.8" y2="105.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 113.0h230.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-230.2z" fill="#257de0"><title>md5 Run time: 1.00</title></path>
+<line x1="327.7" y1="78.0" x2="327.7" y2="292.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M96.0 87.0h230.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-230.3z" fill="#257de0"><title>sha256 Run time: 1.01</title></path>
+<text x="406.0" y="99.0" font-size="12" fill="#191919" text-anchor="end">1.01</text>
+<line x1="334.2" y1="85.0" x2="334.2" y2="105.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="334.2" y1="85.0" x2="334.2" y2="105.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 113.0h227.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-227.6z" fill="#257de0"><title>md5 Run time: 1.00</title></path>
 <text x="406.0" y="125.0" font-size="12" fill="#191919" text-anchor="end">1.00</text>
-<line x1="329.7" y1="111.0" x2="329.7" y2="131.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="329.7" y1="111.0" x2="329.7" y2="131.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 139.0h224.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-224.4z" fill="#257de0"><title>crc32 Run time: 0.97</title></path>
-<text x="406.0" y="151.0" font-size="12" fill="#191919" text-anchor="end">0.97</text>
-<line x1="340.6" y1="137.0" x2="340.6" y2="157.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="340.6" y1="137.0" x2="340.6" y2="157.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 165.0h223.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-223.1z" fill="#257de0"><title>blake3 Run time: 0.97</title></path>
-<text x="406.0" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.97</text>
-<line x1="315.6" y1="163.0" x2="315.6" y2="183.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="315.6" y1="163.0" x2="315.6" y2="183.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 191.0h219.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-219.8z" fill="#257de0"><title>zstd Run time: 0.95</title></path>
-<text x="406.0" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.95</text>
-<line x1="256.1" y1="189.0" x2="256.1" y2="209.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="256.1" y1="189.0" x2="256.1" y2="209.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 217.0h213.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-213.8z" fill="#257de0"><title>json Run time: 0.93</title></path>
+<line x1="325.5" y1="111.0" x2="325.5" y2="131.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="325.5" y1="111.0" x2="325.5" y2="131.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 139.0h227.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-227.6z" fill="#257de0"><title>crc32 Run time: 1.00</title></path>
+<text x="406.0" y="151.0" font-size="12" fill="#191919" text-anchor="end">1.00</text>
+<line x1="358.0" y1="137.0" x2="358.0" y2="157.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="358.0" y1="137.0" x2="358.0" y2="157.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 165.0h233.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-233.9z" fill="#257de0"><title>blake3 Run time: 1.03</title></path>
+<text x="406.0" y="177.0" font-size="12" fill="#191919" text-anchor="end">1.03</text>
+<line x1="330.1" y1="163.0" x2="330.1" y2="183.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="330.1" y1="163.0" x2="330.1" y2="183.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 191.0h219.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-219.2z" fill="#257de0"><title>zstd Run time: 0.96</title></path>
+<text x="406.0" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.96</text>
+<line x1="262.8" y1="189.0" x2="262.8" y2="209.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="262.8" y1="189.0" x2="262.8" y2="209.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 217.0h211.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-211.5z" fill="#257de0"><title>json Run time: 0.93</title></path>
 <text x="406.0" y="229.0" font-size="12" fill="#191919" text-anchor="end">0.93</text>
-<line x1="355.0" y1="215.0" x2="355.0" y2="235.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="355.0" y1="215.0" x2="355.0" y2="235.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 243.0h183.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-183.7z" fill="#257de0"><title>json_small Run time: 0.80</title></path>
+<line x1="341.5" y1="215.0" x2="341.5" y2="235.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="341.5" y1="215.0" x2="341.5" y2="235.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 243.0h182.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-182.1z" fill="#257de0"><title>json_small Run time: 0.80</title></path>
 <text x="406.0" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.80</text>
-<line x1="268.4" y1="241.0" x2="268.4" y2="261.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="268.4" y1="241.0" x2="268.4" y2="261.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M96.0 269.0h250.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-250.7z" fill="#257de0"><title>sqlite Run time: 1.08</title></path>
-<text x="406.0" y="281.0" font-size="12" fill="#191919" text-anchor="end">1.08</text>
+<line x1="252.1" y1="241.0" x2="252.1" y2="261.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="252.1" y1="241.0" x2="252.1" y2="261.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M96.0 269.0h252.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-252.8z" fill="#257de0"><title>sqlite Run time: 1.11</title></path>
+<text x="406.0" y="281.0" font-size="12" fill="#191919" text-anchor="end">1.11</text>
 <text x="430.0" y="70.0" font-size="12" fill="#666666" text-anchor="start">Instructions</text>
 <line x1="430.0" y1="84.0" x2="430.0" y2="292.0" stroke="#e4e4e4" stroke-width="1"/>
-<line x1="665.0" y1="78.0" x2="665.0" y2="292.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
-<path d="M430.0 87.0h232.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-232.9z" fill="#257de0"><title>sha256 Instructions: 1.01</title></path>
+<line x1="661.7" y1="78.0" x2="661.7" y2="292.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<path d="M430.0 87.0h230.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-230.8z" fill="#257de0"><title>sha256 Instructions: 1.01</title></path>
 <text x="740.0" y="99.0" font-size="12" fill="#191919" text-anchor="end">1.01</text>
-<line x1="656.8" y1="85.0" x2="656.8" y2="105.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="656.8" y1="85.0" x2="656.8" y2="105.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 113.0h231.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-231.2z" fill="#257de0"><title>md5 Instructions: 1.00</title></path>
+<line x1="654.7" y1="85.0" x2="654.7" y2="105.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="654.7" y1="85.0" x2="654.7" y2="105.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 113.0h227.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-227.6z" fill="#257de0"><title>md5 Instructions: 1.00</title></path>
 <text x="740.0" y="125.0" font-size="12" fill="#191919" text-anchor="end">1.00</text>
-<line x1="653.8" y1="111.0" x2="653.8" y2="131.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="653.8" y1="111.0" x2="653.8" y2="131.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 139.0h210.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-210.1z" fill="#257de0"><title>crc32 Instructions: 0.91</title></path>
+<line x1="650.4" y1="111.0" x2="650.4" y2="131.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="650.4" y1="111.0" x2="650.4" y2="131.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 139.0h207.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-207.1z" fill="#257de0"><title>crc32 Instructions: 0.91</title></path>
 <text x="740.0" y="151.0" font-size="12" fill="#191919" text-anchor="end">0.91</text>
-<line x1="656.7" y1="137.0" x2="656.7" y2="157.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="656.7" y1="137.0" x2="656.7" y2="157.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 165.0h221.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-221.7z" fill="#257de0"><title>blake3 Instructions: 0.96</title></path>
+<line x1="653.6" y1="137.0" x2="653.6" y2="157.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="653.6" y1="137.0" x2="653.6" y2="157.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 165.0h219.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-219.0z" fill="#257de0"><title>blake3 Instructions: 0.96</title></path>
 <text x="740.0" y="177.0" font-size="12" fill="#191919" text-anchor="end">0.96</text>
-<line x1="652.5" y1="163.0" x2="652.5" y2="183.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="652.5" y1="163.0" x2="652.5" y2="183.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 191.0h223.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-223.4z" fill="#257de0"><title>zstd Instructions: 0.97</title></path>
+<line x1="649.8" y1="163.0" x2="649.8" y2="183.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="649.8" y1="163.0" x2="649.8" y2="183.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 191.0h221.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-221.3z" fill="#257de0"><title>zstd Instructions: 0.97</title></path>
 <text x="740.0" y="203.0" font-size="12" fill="#191919" text-anchor="end">0.97</text>
-<line x1="577.2" y1="189.0" x2="577.2" y2="209.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="577.2" y1="189.0" x2="577.2" y2="209.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 217.0h209.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-209.0z" fill="#257de0"><title>json Instructions: 0.91</title></path>
+<line x1="575.8" y1="189.0" x2="575.8" y2="209.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="575.8" y1="189.0" x2="575.8" y2="209.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 217.0h205.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-205.9z" fill="#257de0"><title>json Instructions: 0.91</title></path>
 <text x="740.0" y="229.0" font-size="12" fill="#191919" text-anchor="end">0.91</text>
-<line x1="645.6" y1="215.0" x2="645.6" y2="235.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="645.6" y1="215.0" x2="645.6" y2="235.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 243.0h181.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-181.8z" fill="#257de0"><title>json_small Instructions: 0.79</title></path>
+<line x1="642.5" y1="215.0" x2="642.5" y2="235.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="642.5" y1="215.0" x2="642.5" y2="235.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 243.0h179.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-179.1z" fill="#257de0"><title>json_small Instructions: 0.79</title></path>
 <text x="740.0" y="255.0" font-size="12" fill="#191919" text-anchor="end">0.79</text>
-<line x1="610.5" y1="241.0" x2="610.5" y2="261.0" stroke="#ffffff" stroke-width="6"/>
-<line x1="610.5" y1="241.0" x2="610.5" y2="261.0" stroke="#191919" stroke-width="2.5"/>
-<path d="M430.0 269.0h258.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-258.0z" fill="#257de0"><title>sqlite Instructions: 1.12</title></path>
-<text x="740.0" y="281.0" font-size="12" fill="#191919" text-anchor="end">1.12</text>
+<line x1="608.0" y1="241.0" x2="608.0" y2="261.0" stroke="#ffffff" stroke-width="6"/>
+<line x1="608.0" y1="241.0" x2="608.0" y2="261.0" stroke="#191919" stroke-width="2.5"/>
+<path d="M430.0 269.0h247.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-247.1z" fill="#257de0"><title>sqlite Instructions: 1.08</title></path>
+<text x="740.0" y="281.0" font-size="12" fill="#191919" text-anchor="end">1.08</text>
 </svg>
