@@ -1,10 +1,10 @@
 --- a/converter/lower.blood
 +++ b/converter/lower.blood
-@@ -686,7 +686,6 @@
+@@ -827,7 +827,6 @@
              0x24 => {
                  let global = r.u32()?
                  let value = w.pop().id
 -                w.spill_memory(w.stack.len())
-                 w.stmt(Node { kind: SET_GLOBAL, a: global, b: value.raw }, 0)
+                 let (at, group) = m.globals[global].position(global)
+                 w.stmt(Node { kind: SET_GLOBAL, a: at, b: value.raw, c: group }, 0)
              }
-             0x25 => {

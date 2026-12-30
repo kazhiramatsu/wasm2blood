@@ -146,12 +146,36 @@ fn literal(ty: Ty, bits: Bits) -> str {
     }
 }
 
+/// A browser module can have thousands of string and object references. Group them
+/// by representation so checking a use of `G` need not examine thousands of fields.
+fn Module.group_globals(mut m: Module) {
+    if m.globals.len() <= MAX_LETS { return }
+    for i in 0..m.globals.len() {
+        let place = m.globals[i].ty.place()
+        if place == 4 || place == 5 { continue }
+        m.grouped[place] += 1
+        m.globals[i].slot = m.grouped[place]
+    }
+}
+
+/// The field number, or a vector index and one plus the storage type of that vector.
+fn Global.position(g: Global, index: u32) -> (u32, u32) {
+    if g.slot == 0 { (index, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
+}
+
+fn grouped_global(index: u32, group: u32) -> str { "g.values${group - 1}[${index}u64]" }
+
+fn Module.global_name(m: Module, index: u32) -> str {
+    let (at, group) = m.globals[index].position(index)
+    if group == 0 { "g.g$at" } else { grouped_global(at, group) }
+}
+
 /// Constant expressions can use the globals already initialized in `G`.
 priv fn Module.global_text(m: Module, index: u32) -> str {
     let global = m.globals[index]
     match global.init {
         .Known(bits) => literal(global.ty, bits)
-        _ => if global.ty == .V128 { "g.g$index.clone()" } else { "g.g$index" }
+        _ => if global.ty == .V128 { "g.g$index.clone()" } else { m.global_name(index) }
     }
 }
 
@@ -299,25 +323,26 @@ fn write_globals(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str
     let (h, start, parts) = (0u64, 0u64, 0u64)
     for i in 0..m.globals.len() {
         let g = m.globals[i]
-        if g.init is .Known(_) { continue }
+        if g.init is .Known(bits) && (g.slot == 0 || bits.low == 0) { continue }
         if m.globals.len() > MAX_LETS && (parts == 0 || out.len() - start >= 32768) {
             if parts > 0 { out.push_str("}\n\n") }
             start = out.len()
             out.push_str("priv fn init_$parts(mut mem: [u8], mut g: G) {\n")
             parts += 1
         }
+        let name = m.global_name(i.to_u32())
         match g.init {
-            .Known(_) => ()
+            .Known(bits) => out.push_str("  $name = ${literal(g.ty, bits)}\n")
             .Import => {
                 while m.hosts[h].item != .Global(i.to_u32()) { h += 1 }
-                out.push_str("  g.g$i = ${names[m.imports.len() + h]}()\n")
+                out.push_str("  $name = ${names[m.imports.len() + h]}()\n")
                 h += 1
             }
             .Code(code) => {
                 // Temporaries for objects are only needed by this expression.
                 out.push_str("  {\n")
                 let text = m.code_text(wasm, code, mut out)
-                out.push_str("  g.g$i = $text\n  }\n")
+                out.push_str("  $name = $text\n  }\n")
             }
         }
     }

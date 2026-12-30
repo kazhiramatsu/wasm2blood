@@ -802,6 +802,7 @@ test "batches of global initializers keep import order and references" {
         let dir = t.scratch("many_globals")?
         let wat = r#"(module
             (type $box (struct (field i32)))
+            (type $read (func (result i32)))
             (import "host" "first" (global $first i32))
 "#
         for _ in 0..600 { wat.push("  (import \"host\" \"text\" (global externref))\n") }
@@ -817,6 +818,14 @@ test "batches of global initializers keep import order and references" {
             (global $number (mut (ref i31)) (ref.i31 (i32.const -17)))
             (global $recent (export "recent") (mut (ref null $box)) (ref.null $box))
             (global (export "saved") (mut externref) (ref.null extern))
+            (global $big (export "high_bits") (mut i64) (i64.const -9000000001))
+            (global (export "single") f32 (f32.const -0))
+            (global (export "twice") f64 (f64.const -0))
+            (global $v v128 (v128.const i32x4 0 1 2 33))
+            (global $fn (ref $read) (ref.func $lane))
+            (func $lane (type $read) (i32x4.extract_lane 3 (global.get $v)))
+            (func (export "indirect") (result i32) (call_ref $read (global.get $fn)))
+            (func (export "increment") (global.set $big (i64.add (global.get $big) (i64.const 1))))
             (func (export "number") (result i32) (i31.get_s (global.get $number)))
             (func (export "save") (param i32)
                 (global.set $recent (struct.new $box (local.get 0))))
@@ -837,6 +846,13 @@ pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
   let i = many.new()
   // The initializers must leave forced collection active on the first call.
   assert many.small(i)
+  assert many.indirect(mut i) == 33i32
+  assert many.single(i).to_bits() == 2147483648u32
+  assert many.twice(i).to_bits() == 9223372036854775808u64
+  assert many.high_bits(i) == -9000000001i64
+  many.set_high_bits(mut i, 6000000000i64)
+  many.increment(mut i)
+  assert many.high_bits(i) == 6000000001i64
   many.save(mut i, 23i32)
   let token = many.to_host(i, many.recent(i))
   many.set_saved(mut i, token)
