@@ -35,6 +35,8 @@ def nearest(x, bits):
 
 
 def literal(ty, x):
+    if ty == 'v128':
+        return f'(v128.const i64x2 {x & (1 << 64) - 1:#x} {x >> 64:#x})'
     if ty[0] == 'i':
         return f'({ty}.const {x & (1 << int(ty[1:])) - 1:#x})'
     if math.isnan(x):
@@ -44,7 +46,7 @@ def literal(ty, x):
 
 def add(op, inputs, output, cases):
     """An instruction, and for each case its operands and the answer."""
-    name = op.replace('.', '_')
+    name = op.replace('.', '_').replace(' ', '_')
     params = ' '.join(inputs)
     operands = ' '.join(f'(local.get {n})' for n in range(len(inputs)))
     functions.append(f'  (func (export "{name}") (param {params}) (result {output}) ({op} {operands}))')
@@ -103,6 +105,24 @@ for real, (bits, _, _) in FLOATS.items():
     halves = [s * x for s in (1.0, -1.0) for x in (0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.5, 3.5, 2.0 ** (bits - 2) + 0.5, 2.0 ** (bits - 1) + 1, 2.0 ** bits)]
     for name, answer in {'nearest': round, 'floor': math.floor, 'ceil': math.ceil, 'trunc': int}.items():
         add(f'{real}.{name}', [real], real, [(x, math.copysign(float(answer(x)), x)) for x in halves])
+
+# What makes a number of a vector: of each lane alone, of all but that one, and of some more, with every kind of sign and zero.
+for lanes in (16, 8, 4, 2):
+    width = 128 // lanes
+    shape, one, high = f'i{width}x{lanes}', sum(1 << width * n for n in range(lanes)), 1 << width - 1
+    masks = [0, (1 << lanes) - 1] + [1 << n for n in range(lanes)] + [(1 << lanes) - 1 - (1 << n) for n in range(lanes)] + [0x9a35 & (1 << lanes) - 1]
+    pick = lambda mask, yes, no: sum((yes if mask >> n & 1 else no) << width * n for n in range(lanes))
+    vectors = sorted({pick(m, yes, no) for m in masks for yes, no in ((high, 0), (2 * high - 1, high - 1), (0, 1), (high, 1), (0, high))})
+    split = lambda x: [x >> width * n & 2 * high - 1 for n in range(lanes)]
+    add(f'{shape}.bitmask', ['v128'], 'i32', [(x, sum((lane >= high) << n for n, lane in enumerate(split(x)))) for x in vectors])
+    add(f'{shape}.all_true', ['v128'], 'i32', [(x, all(split(x))) for x in vectors])
+    if lanes == 16:
+        add('v128.any_true', ['v128'], 'i32', [(x, x != 0) for x in vectors])
+    ramp = sum((high * (n % 3 != 0) + 17 * n + 1) % (2 * high) << width * n for n in range(lanes))
+    for sign in ('_s', '_u') if width < 32 else ('',):
+        for n in range(lanes):
+            name = f'{shape}.extract_lane{sign} {n}'
+            add(name, ['v128'], f'i{max(width, 32)}', [(x, signed(split(x)[n], width if sign == '_s' else 129)) for x in (ramp, ramp ^ 2 * one - 1 & (1 << 128) - 1)])
 
 # Loads of some bytes, whose highest bits differ, and stores that must leave their neighbors alone.
 data = bytes([0x80, 0x7f, 0xff, 0x01, 0xfe, 0x80, 0x00, 0x91, 0x7e, 0xf5, 0x83, 0x12, 0xd4, 0xb6, 0x6c, 0xe8] + [0x5a, 0xa5] * 8)

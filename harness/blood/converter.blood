@@ -52,6 +52,10 @@ const DAMAGED: u64 = 4000
 /// How many modules to try at once.
 const SHARE: u64 = 40
 
+/// What `wasm-tools` takes for valid: everything that the converter knows, if only to say that it is not supported. The last three
+/// proposals change the meaning of bytes that are wrong in WebAssembly 3.0.
+const FEATURES: str = "all,-memory64,-stack-switching,-custom-descriptors,-compact-imports"
+
 /// Ways to translate.
 priv fn ways() -> Vec<Vec<str>> {
     [
@@ -158,7 +162,7 @@ fn Tools.try_modules(t: Tools, only: Vec<str>) -> Vec<str> needs { Machine } fai
     while from < modules.len() {
         let end = std.num.min(from + SHARE, modules.len())
         let checks: Vec<Program> = []
-        for n in from..end { checks.push(t.wasm_tools(["validate", "--features", "all,-memory64,-stack-switching", modules[n].clone()])?) }
+        for n in from..end { checks.push(t.wasm_tools(["validate", "--features", FEATURES, modules[n].clone()])?) }
         let valid = t.batch(checks, 0)?
         // Of damaged modules there are many, and most are refused before the options matter.
         let list = ways()
