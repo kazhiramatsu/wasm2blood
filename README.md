@@ -44,7 +44,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 }
 ```
 
-- `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out, and `bytes` returns a view without copying.
+- `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. See [Threads](#threads) to share memory between instances.
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
@@ -141,14 +141,31 @@ The first three also agree with their [C versions](tests/fixtures/src/objects.c)
 
 ### Threads
 
-Modules built for threads, for example with `-pthread` or `-matomics`, can be translated: shared memories and all atomic instructions work. But each instance runs in one thread at a time and has its memory for itself, as Blood has no memory that several threads may change at once. This is what that means:
+Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. The module must declare or import exactly one shared memory with 32-bit addresses. The host starts the workers and creates one instance per worker. Each has its own globals, tables and object heap.
 
-- An atomic instruction is an ordinary load, change and store. That is cheaper than on other runtimes, which have to stop other cores.
-- `memory.atomic.notify` finds nobody to wake and returns 0.
-- `memory.atomic.wait32` and `wait64` return 1 if the number in memory is another one. Otherwise, they return 2 for a time that is over, at once and without waiting for it. Without a time limit, they trap, as nothing could ever end the wait.
-- How new threads start is not part of WebAssembly. It is left to a function that the module imports, such as `thread-spawn` of wasi-threads, and that is yours to write in `imports.blood`. It can only report that there is no thread to be had.
+In [this example](harness/blood/sharing_tests.blood), `increment` atomically adds one to a zero-initialized counter and returns its old value. Either worker can get there first.
 
-So a program that uses its locks and counters in one thread runs as it should, and one that needs a second thread to get any further does not.
+```blood
+let memory = bank.shared_memory(1, 3) // initial and maximum size in 64 KiB pages
+provide { std.tasks.PoolTasks } {
+    let old = std.tasks.run_workers(2) { _ =>
+        let i = bank.new_in(memory)
+        let value = bank.increment(mut i)
+        bank.close_instance(move i)
+        value
+    }
+    assert old[0] + old[1] == 1
+}
+memory.release()
+```
+
+- `new()` still creates a fresh memory. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
+- Each call to `new_in` installs the active data segments and runs the start function again. This can overwrite bytes another worker has written. For one-time initialization, use passive segments and coordinate the workers.
+- A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
+- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
+- `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast`, `--malloc-fns`, WASI and wasmify callbacks. The host must supply any thread creation API.
+
+Without `--shared`, an instance runs on one thread with its own memory. All atomic instructions are available without locking. A notification returns 0. A wait returns 1 on mismatch or 2 immediately for a finite timeout. An indefinite wait on a matching value traps.
 
 ### WASI
 
@@ -312,7 +329,7 @@ The table covers WebAssembly 3.0 and several proposals. The [known limits](#know
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but other exceptions |
-| Threads | own proposal | 🟡 partly | all atomic instructions and shared memories, but only one thread; see [Threads](#threads) |
+| Threads | own proposal | 🟡 partly | all atomic instructions. With `--shared`, workers can share one 32-bit memory. See [Threads](#threads) |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
@@ -340,7 +357,7 @@ CI also runs the tests without `--strict`, to make sure that the default deviate
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **The larger or smaller of two numbers**: for ARM, LLVM turns `if x > C { x } else { C }` into a single instruction, `fmaxnm`. For a constant `C`, that is wrong if `x` is a signaling NaN, and sometimes if `x` and `C` are zeros of different signs. The converter writes such comparisons in a way that prevents it. A small gap is left where only LLVM sees that `C` is constant, for example because it is what an inlined function returns. `--strict` closes it, except for the lanes of vectors.
-- **Sharing**: every instance has a memory, tables and global variables of its own, even if the module imports them. So two instances cannot share them, as dynamic linking would need. Functions are no problem: a stub in `imports.blood` can call another package.
+- **Sharing** is limited to one 32-bit memory between instances of the same generated package with [`--shared`](#threads). Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
 - **Exception references** can keep objects alive, including references in the payload of a caught exception. The converter does not support `exnref` as a structure field or an array element.
@@ -365,7 +382,7 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 ### Memory
 
-Every instance reserves 4 GiB + 16 MiB of address space for its linear memory, which the generated functions pass on as a slice, in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
+Each 32-bit linear memory reserves 4 GiB + 16 MiB of address space, once per memory even when several instances share it. By default the generated functions pass it on as a slice in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
 A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
 

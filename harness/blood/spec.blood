@@ -238,7 +238,7 @@ priv fn uses_module(kind: str) -> bool {
 // ---- reading a test file ----
 
 /// The units of a run, and what is known of every test.
-struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome> }
+struct Suite { units: Vec<Unit>, outcomes: Vec<Outcome>, shared: bool = false }
 
 /// How a constant is written in Blood, after a comma. LLVM must not see its value: it would work out the answer itself, and the
 /// instructions that programs run would never be tested.
@@ -495,7 +495,9 @@ priv fn Suite.write(s: Suite, from: Vec<str>, g: Group) needs { std.sys.Fs } fai
             members.push("\"$name\", ")
         }
         deps.push("Dep { name: \"$package\", source: .Path { path: \"../$package\" }, caps: [] }, ")
-        calls.push("  if unit == ${n}u64 {\n    let i: $package.Instance = $package.new()\n    out(0u64, 0u64)?\n")
+        calls.push("  if unit == ${n}u64 {\n    let i: $package.Instance = $package.new()\n")
+        if s.shared { calls.push("    defer $package.close_instance(move i)\n") }
+        calls.push("    out(0u64, 0u64)?\n")
         for at in 0..unit.calls.len() {
             let call = unit.calls[at].clone()
             if at % CHUNK == 0 {
@@ -863,7 +865,7 @@ fn Tools.run_tests(t: Tools, mode: Mode, tests: Vec<Test>) -> Vec<Outcome> needs
     }
     let made = t.batch(commands, LIMIT)?
 
-    let s = Suite { units: [], outcomes: [] }
+    let s = Suite { units: [], outcomes: [], shared: mode.arguments.contains("--shared") }
     let start = 0u64
     for at in 0..tests.len() {
         let end = start

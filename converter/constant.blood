@@ -288,7 +288,7 @@ fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool, mut out: std
 // ---- output ----
 
 /// The function in `imports.blood` for an import that is none itself.
-priv fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
+fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
     for i in 0..m.hosts.len() { if m.hosts[i].item == item { return names[m.imports.len() + i].clone() } }
     ""
 }
@@ -297,11 +297,11 @@ priv fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
 fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 
 /// Sizes needed to allocate the memories and tables of `G`.
-fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
+fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>, shared: bool) {
     if m.hosts.is_empty() { return }
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
-        if !memory.host { continue }
+        if !memory.host || shared { continue }
         let (pages, most) = ("pages${numbered(i)}", "most_pages${numbered(i)}")
         out.push_str("  let ($pages, $most): (i32, i32) = ${m.host_name(names, .Memory(i.to_u32()))}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
         if memory.data_end > memory.pages << 16 { out.push_str("  assert $pages.to_u32().to_u64() << 16u64 >= ${memory.data_end}u64\n") }

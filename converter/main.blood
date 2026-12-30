@@ -27,6 +27,8 @@ pub struct Arguments {
     collect_often: bool
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
     strict: bool
+    @cli.Command(help: "Let instances on different threads use one shared 32-bit memory. Implies --strict and keeps the module's malloc")
+    shared: bool
     @cli.Command(help: "Prefer SIMD that is fast on x64 to SIMD that is fast on ARM; the package still runs on both")
     x64: bool
     @cli.Command(short: "j", value_name: "N", help: "Threads (default: all cores)")
@@ -76,7 +78,8 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
     let threads = a.threads ?? std.tasks.Tasks.width()
     let options = Options {
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
-        allow_unsupported: a.allow_unsupported, strict: a.strict, x64: a.x64, state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
+        allow_unsupported: a.allow_unsupported, strict: a.strict || a.shared, shared: a.shared, x64: a.x64
+        state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
         threads: if threads == 0 { 1 } else { threads }
     }
     let report = try {
