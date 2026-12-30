@@ -2457,23 +2457,38 @@ priv fn wasi_fd_write(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, o
   0i32
 }
 
-priv fn wasi_fd_read(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
-  if fd != 0i32 { return WASI_BADF }
-  if !wasi_buffers(m, pages, list, count) || !wasi_has(pages, out, 4) { return WASI_FAULT }
-  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
-  let room: u64 = 0
-  for i in 0..many { room += wasi_get(m, first + i * 8 + 4) }
-  let got = std.bytes.Bytes.new()
-  if room > 0 { Wasi.input(mut got, room) }
-  let bytes: [u8] = got
+/// Keep the validated addresses. Even with a single worker, writing the
+/// first buffer may overwrite the location or length of the next one.
+priv fn wasi_input_buffers(m: [u8], pages: i32, list: i32, count: i32, out: i32) -> Option<Vec<u8>> {
+  if !wasi_buffers(m, pages, list, count) || !wasi_has(pages, out, 4) { return .None }
+  let first = list.to_u32().to_u64()
+  .Some(m[first..first + count.to_u32().to_u64() * 8].to_vec())
+}
+
+priv fn wasi_room(buffers: [u8]) -> u64 {
+  let room = 0u64
+  for i in 0..buffers.len() / 8 { room += wasi_get(buffers, i * 8 + 4) }
+  room
+}
+
+priv fn wasi_scatter(mut m: [u8], buffers: [u8], bytes: [u8], out: i32) {
   let done: u64 = 0
-  for i in 0..many {
-    let (from, len, left) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4), bytes.len() - done)
+  for i in 0..buffers.len() / 8 {
+    let (from, len, left) = (wasi_get(buffers, i * 8), wasi_get(buffers, i * 8 + 4), bytes.len() - done)
     let size = if len < left { len } else { left }
     let _n: u64 = std.slice.copy_from(mut m[from..from + size], bytes[done..done + size])
     done += size
   }
   wasi_set(mut m, out, done)
+}
+
+priv fn wasi_fd_read(mut m: [u8], pages: i32, fd: i32, list: i32, count: i32, out: i32) -> i32 needs { Wasi } {
+  if fd != 0i32 { return WASI_BADF }
+  let .Some(buffers) = wasi_input_buffers(m, pages, list, count, out) else { return WASI_FAULT }
+  let room = wasi_room(buffers)
+  let got = std.bytes.Bytes.new()
+  if room > 0 { Wasi.input(mut got, room) }
+  wasi_scatter(mut m, buffers, got, out)
   0i32
 }
 
@@ -3163,29 +3178,15 @@ priv fn files_fd_fdstat_set_rights(mut m: [u8], mut g: G, fd: i32, rights: i64, 
 priv fn wasi_read(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
   let n = fd.to_u32().to_u64()
   if g.files[n].rights & WASI_READ == 0 { return WASI_BADF }
-  if !wasi_buffers(m, g.pages, list, count) || !wasi_has(g.pages, out, 4) { return WASI_FAULT }
-  let (first, many) = (list.to_u32().to_u64(), count.to_u32().to_u64())
-  let room: u64 = 0
-  for i in 0..many { room += wasi_get(m, first + i * 8 + 4) }
+  let .Some(buffers) = wasi_input_buffers(m, g.pages, list, count, out) else { return WASI_FAULT }
+  let room = wasi_room(buffers)
   let got = std.bytes.Bytes.new()
   let failure: i32 = 0i32
   if room > 0 { failure = if g.files[n].kind == .Stream { wasi_read_some(g.files[n].raw, room, mut got) } else { wasi_read_at(g.files[n].raw, at ?? g.files[n].at, room, mut got) } }
   if failure != 0i32 { return failure }
-  wasi_set(mut m, out, wasi_scatter(mut m, first, many, got))
+  wasi_scatter(mut m, buffers, got, out)
   if at is .None { g.files[n].at += got.len() }
   0i32
-}
-
-/// Spreads bytes over the buffers of a list. Returns how many there were.
-priv fn wasi_scatter(mut m: [u8], first: u64, many: u64, bytes: [u8]) -> u64 {
-  let done: u64 = 0
-  for i in 0..many {
-    let (from, len, left) = (wasi_get(m, first + i * 8), wasi_get(m, first + i * 8 + 4), bytes.len() - done)
-    let size = if len < left { len } else { left }
-    let _n: u64 = std.slice.copy_from(mut m[from..from + size], bytes[done..done + size])
-    done += size
-  }
-  done
 }
 
 priv fn wasi_write(mut m: [u8], mut g: G, fd: i32, list: i32, count: i32, at: Option<u64>, out: i32) -> i32 needs { std.sys.Fs } {
