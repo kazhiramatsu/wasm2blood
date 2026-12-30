@@ -167,10 +167,11 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     shuffles.dedup()
     let data: Vec<Piece> = []
     let data_files = split_data(m, wasm, mut data)
+    let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict
         vectors: g.vectors || has_vector(m), inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles
-        state_machines: options.state_machines, restructure: options.restructure, data, data_files
+        state_machines: options.state_machines, restructure: options.restructure, data, data_files, imports
     }
 }
 
