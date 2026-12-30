@@ -872,7 +872,7 @@ fn Emit.new_object(mut e: Emit, ir: Arena, n: Node) {
 }
 
 /// The fields of `G` for objects, and their first values.
-const HEAP_FIELDS: [(str, str); 7] = [("top", "0"), ("limit", "0"), ("next", "65536"), ("large", "65536"), ("high", "65536"), ("end", "4259840"), ("fresh", "0")]
+const HEAP_FIELDS: [(str, str); 7] = [("top", "0"), ("limit", "0"), ("next", "65536"), ("large", "65536"), ("high", "65536"), ("left", "4194304"), ("fresh", "0")]
 
 const HOLDERS: str = r"/// The object that stands for a value of the host, which is not 0, where the module works with references of its own.
 pub fn from_host(mut i: Instance, value: i64) -> i32 { to_any(mut i.mem, mut i.g, STACK, value) }

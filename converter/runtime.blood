@@ -1548,10 +1548,8 @@ priv fn find_room(move w: [u8], mut g: G, sp: i32, size: i32) -> i32 {
     r = next_room(mut m, mut g, size.to_u32())
     if r != 0i32 { return r }
   }
-  // There may be enough, but not in one place.
-  let end: u64 = g.end.to_u32().to_u64() + size.to_u32().to_u64() + LEAST
-  if end > HEAP_END { end = HEAP_END }
-  g.end = end.to_u32().to_i32()
+  // Before the first collection, or for an object larger than the new allowance.
+  g.left = (size.to_u32().to_u64() + LEAST).to_u32().to_i32()
   r = next_room(mut m, mut g, size.to_u32())
   // Out of memory.
   if r == 0i32 { assert false }
@@ -1576,6 +1574,7 @@ priv fn take_lines(mut m: [u8], at: u32, end: u32) {
 @overflow(wrap)
 priv fn next_room(mut m: [u8], mut g: G, size: u32) -> i32 {
   let high: u32 = g.high.to_u32()
+  let left: u32 = g.left.to_u32()
   let large: bool = size > LARGE
   let at: u32 = (if large { g.large } else { g.next }).to_u32()
   while at < high {
@@ -1591,12 +1590,17 @@ priv fn next_room(mut m: [u8], mut g: G, size: u32) -> i32 {
       g.top = (from + size).to_i32()
       g.limit = at.to_i32()
     }
+    // Charge only the runs we actually take. Smaller gaps between live objects
+    // may add up to many megabytes without fitting even one more array.
+    let taken: u32 = (if large { g.large.to_u32() } else { at }) - from
+    g.left = if taken < left { (left - taken).to_i32() } else { 0i32 }
     return from.to_i32()
   }
   if large { g.large = high.to_i32() } else { g.next = high.to_i32() }
   // Nothing behind this has ever been used, so it is all zeros.
   let more: u32 = if large { size + 255u32 & 4294967040u32 } else { CHUNK }
-  if high.to_u64() + more.to_u64() > g.end.to_u32().to_u64() { return 0i32 }
+  if more > left || high.to_u64() + more.to_u64() > HEAP_END { return 0i32 }
+  g.left = (left - more).to_i32()
   let end: u32 = high + more
   take_lines(mut m, high, end)
   g.high = end.to_i32()
@@ -1700,9 +1704,7 @@ priv fn collect(mut m: [u8], mut g: G, sp: i32) {
     live = live + field64(m, (TAKEN.to_u64() + line).to_u32().to_i32(), 0u64).to_u64().popcount()
     line = line + 8u64
   }
-  let end: u64 = HEAP.to_u64() + (live << 9u64) + LEAST
-  if end > HEAP_END { end = HEAP_END }
-  if end > g.end.to_u32().to_u64() { g.end = end.to_u32().to_i32() }
+  g.left = ((live << 8u64) + LEAST).to_u32().to_i32()
 }
 
 // ---- arrays ----
