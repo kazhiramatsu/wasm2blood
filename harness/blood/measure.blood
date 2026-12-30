@@ -78,11 +78,12 @@ priv fn Tools.run_programs(t: Tools, names: Vec<str>, mut r: Results) needs { Ma
     }
 }
 
-/// All that uses SIMD, exceptions or tail calls, once on every engine.
+/// All that uses SIMD, exceptions, tail calls or 64-bit addresses, once on every engine.
 fn Tools.run_extensions(t: Tools, mut r: Results) needs { Machine } fails { Failure } {
     t.run_programs(SIMD.to_vec(), mut r)?
     t.run_programs(THROWING.to_vec(), mut r)?
     t.run_programs(TAILS.to_vec(), mut r)?
+    t.run_programs(WIDE.to_vec(), mut r)?
     let answers: Map<str, str> = Map.new()
     for engine in t.engines("sqlite")? {
         run_loops(engine, "simd_ops", LOOPS.to_vec(), mut answers, mut r)?

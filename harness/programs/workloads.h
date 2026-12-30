@@ -130,7 +130,7 @@ static uint64_t sqlite(int reps)
 	return h;
 }
 
-// One of the programs in simd.c, errors.cpp or tails.c.
+// One of the programs in simd.c, errors.cpp, tails.c or wide.c. All addresses in the last one fit into 32 bits, too.
 static uint64_t program(const char* module, const char* name, int reps)
 {
 	load(module);
@@ -186,6 +186,7 @@ int main(int argc, char** argv)
 	else if(w == "json_small") { h = json("data/small.json", 20000, false, reps); }
 	else if(w == "parser" || w == "parser_errors") { h = program("errors", argv[1], reps); }
 	else if(w == "interpreter" || w == "lexer") { h = program("tails", argv[1], reps); }
+	else if(w == "tree" || w == "routes") { h = program("wide", argv[1], reps); }
 	else { h = program("simd", argv[1], reps); }
 	printf("%.0f %llu 0\n", best, (unsigned long long)h);
 	fflush(stdout);
