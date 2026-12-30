@@ -989,6 +989,15 @@ priv fn Body.statement(mut b: Body, depth: u64) {
         b.value(ty, 3)
         b.canon(ty)
         b.access(op, align, memory)
+    } else if what == 7 && b.below(4) == 0 {
+        // The two parts overlap, but not within 16 bytes, which are copied at once.
+        let memory = b.memory()
+        let (one, distance) = (b.below(3000).to_i64(), 16 + b.below(100).to_i64())
+        let up = b.below(2) == 0
+        b.place(memory, if up { one + distance } else { one })
+        b.place(memory, if up { one } else { one + distance })
+        b.place(memory, distance + 1 + b.below(1000).to_i64())
+        b.put([0xfc, 10, memory, memory])
     } else if what == 7 {
         // Up to 1023 bytes, which may overlap.
         let (to, from) = (b.address(), b.memory())
