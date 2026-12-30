@@ -1,0 +1,33 @@
+name: Check issued instructions and time for SIMD comparisons on identical inputs
+on: [push]
+permissions:
+  contents: read
+jobs:
+  cost:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 -Ei 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$RUNNER_ARCH" = X64 ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+          git restore --source=HEAD~2 -- converter/runtime.blood runtime/simd.blood
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter/runtime.blood runtime/simd.blood
+          ./harness.sh build-mask after
+          ./harness.sh compare-mask
+      - name: Inspect the instructions for pmin and pmax
+        run: |
+          for variant in before after; do
+            echo "$variant"
+            objdump -d target/harness/tests/loop_${variant}_pminmax/app/app | grep -B 6 -A 13 -E '(fcm(gt|lt)\s+v[0-9]+\.[24][sd]|(v?max|v?min)ps)' | head -40 || true
+          done
+
