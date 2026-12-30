@@ -722,7 +722,7 @@ test "an externref from the host can be the last reference to a module object" {
     }
 }
 
-test "hundreds of imports and initializers fit in new" {
+test "batches of global initializers keep import order and references" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("many_globals")?
@@ -740,6 +740,14 @@ test "hundreds of imports and initializers fit in new" {
 "#) }
         wat.push(r#"
             (global $end (ref $box) (struct.new $box (global.get $next)))
+            (global $number (mut (ref i31)) (ref.i31 (i32.const -17)))
+            (global $recent (export "recent") (mut (ref null $box)) (ref.null $box))
+            (global (export "saved") (mut externref) (ref.null extern))
+            (func (export "number") (result i32) (i31.get_s (global.get $number)))
+            (func (export "save") (param i32)
+                (global.set $recent (struct.new $box (local.get 0))))
+            (func (export "read_box") (param (ref $box)) (result i32)
+                (struct.get $box 0 (local.get 0)))
             (func (export "value") (result i32) (struct.get $box 0 (global.get $end)))
             (func (export "middle") (result externref) (global.get 300))
             (func (export "last") (result externref) (table.get $strings (i32.const 1))))"#)
@@ -752,9 +760,20 @@ priv fn import_host_last() -> i64 { 77i64 }
 "#)?
         let body = r#"
   let i = many.new()
-  std.sys.Stdio.write_out("${many.value(mut i)} ${many.middle(mut i)} ${many.last(mut i)}\n")?
+  many.save(mut i, 23i32)
+  let token = many.to_host(i, many.recent(i))
+  many.set_saved(mut i, token)
+  many.save(mut i, 24i32)
+  many.save(mut i, 25i32)
+  let key = many.saved(i)
+  let old = many.from_host(mut i, key)
+  let now = many.recent(i)
+  std.sys.Stdio.write_out("${many.value(mut i)} ${many.middle(mut i)} ${many.last(mut i)} ${many.number(mut i)} ${many.read_box(mut i, old)} ${many.read_box(mut i, now)}\n")?
 "#
-        assert output(program(t.build_app(dir, library("many"), "", body, "")?, []))? == "42 55 77\n"
+        let lib = Library { module: "many", options: ["--collect-often"] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        assert read_text("$dir/many/lib.blood")?.contains("  init_1(mut mem, mut g)")
+        assert output(program(app, []))? == "42 55 77 -17 23 25\n"
     }
 }
 

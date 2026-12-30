@@ -214,6 +214,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
     let initializer = initializer_of(p.module, wasm)
+    let grouped = p.module.globals.len() > MAX_LETS
+    let parts = if grouped { write_globals(mut out, p.module, wasm, p.imports) } else { 0u64 }
     out.push_str("/// Creates an instance with its data in place and its initializers run.")
     out.push_str(if files { " It may use the files in `directories`.\npub fn new(directories: Vec<Directory> = []) -> Instance" } else { "\npub fn new() -> Instance" })
     let asks = Needs {}
@@ -257,7 +259,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         for (name, value) in HEAP_FIELDS { out.push_str(", $name: ${value}i32") }
     }
     out.push_str(" }\n")
-    write_initializers(mut out, p.module, wasm, p.imports)
+    if grouped {
+        for part in 0..parts { out.push_str("  init_$part(mut mem, mut g)\n") }
+    } else {
+        let _ = write_globals(mut out, p.module, wasm, p.imports)
+    }
+    write_tables(mut out, p.module, wasm)
     write_lists(mut out, p.module, wasm)
     for i in 0..p.module.data.len() {
         let d = p.module.data[i]
@@ -669,7 +676,7 @@ fn write_shuffle_name(mut out: std.bytes.Bytes, lanes: Bits) {
 /// the names of shuffles have a part of 16 letters.
 priv fn is_generated_name(ident: str) -> bool {
     if ident.starts_with("shuffle_") && ident.len() == 24 { return true }
-    let prefix: u64 = if ident.starts_with("ITEMS_") { 6 } else if ident.starts_with("data_") || ident.starts_with("held_") { 5 } else if ident.starts_with("xci") || ident.starts_with("xcr") { 3 } else if ident.starts_with("ci") || ident.starts_with("cr") || ident.starts_with("is") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
+    let prefix: u64 = if ident.starts_with("ITEMS_") { 6 } else if ident.starts_with("data_") || ident.starts_with("held_") || ident.starts_with("init_") { 5 } else if ident.starts_with("xci") || ident.starts_with("xcr") { 3 } else if ident.starts_with("ci") || ident.starts_with("cr") || ident.starts_with("is") { 2 } else if ident.starts_with("x") || ident.starts_with("f") { 1 } else { return false }
     if ident.len() == prefix { return false }
     for i in prefix..ident.len() { if !is_digit(ident.byte(i)) { return false } }
     true
