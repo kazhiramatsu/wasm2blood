@@ -1,0 +1,23 @@
+name: Verify shared address ranges and thread scripts on three platforms
+on: [push]
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, seed: 314 }
+          - { os: ubuntu-24.04-arm, seed: 315 }
+          - { os: macos-15, seed: 316 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh check
+      - run: ./harness.sh fuzz --mode shared --count 480 --seed ${{ matrix.seed }}
+        if: ${{ !cancelled() }}
+      - run: ./harness.sh wasi
+        if: ${{ !cancelled() }}
