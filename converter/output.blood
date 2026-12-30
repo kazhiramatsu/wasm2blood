@@ -50,6 +50,8 @@ pub struct Plan {
     atomics: bool
     /// It has some for numbers of 128 bits.
     doubles: bool
+    /// It has some that demand a reference that is not null.
+    insists: bool
     /// Some function has `memory.init`.
     inits: bool
     /// Something may hold an exception.
@@ -96,6 +98,10 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
     }
     if p.vectors && p.strict { write_accesses(mut out, STRICT_SIMD, wide) }
+    if p.insists {
+        out.push_str(REFERENCES)
+        if p.exceptions { out.push_str("@inline(always) priv fn some_exception(x: Exception) -> Exception {\n  if x.tag == 0i32 { assert false }\n  x\n}\n") }
+    }
     if p.doubles { out.push_str(DOUBLES) }
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { write_accesses(mut out, STRICT_ATOMICS, wide) }
@@ -212,7 +218,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.data.len() { if passive && p.module.data[i].passive { out.push_str(", d$i: ${p.module.data[i].bytes.len.to_i32()}i32") } }
     for i in 0..p.module.tables.len() {
         let table = p.module.tables[i]
-        if p.module.kept[i] { out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), ${table.ty.zero()})" } else { ", t$i: std.Vec.filled(${table.size}u64, ${table.ty.zero()})" }) }
+        if !p.module.kept[i] { continue }
+        let first = match table.init { .Known(bits) => literal(table.ty, bits), .Code(code) => p.module.code_text(wasm, code), .Import => "" }
+        out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), $first)" } else { ", t$i: std.Vec.filled(${table.size}u64, $first)" })
     }
     for i in 0..p.module.elements.len() { if p.module.is_kept(i) { out.push_str(", e$i: ${p.module.elements[i].items.len}i32") } }
     for i in 1..p.module.memories.len() {
@@ -523,7 +531,7 @@ fn is_notice(m: Module, wasm: [u8], import: u32) -> bool {
 // ---- names ----
 
 /// Keywords of Blood 0.0.27, plus `main`, which a library must not define.
-const KEYWORDS: str = " _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop main match move mut namespace needs priv prop provide pub quote race race_ok recur region requires return scope self service shareable simd struct test trait true try type view where while with_timeout "
+const KEYWORDS: str = " _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop main match move mut namespace needs priv prop provide pub quote race race_ok recur region insists return scope self service shareable simd struct test trait true try type view where while with_timeout "
 
 /// Bytes in an identifier: what Blood allows, and what is kept of a longer name to leave room for a number.
 const LONGEST: u64 = 128
@@ -606,7 +614,7 @@ priv fn hash_of(name: str) -> u64 {
 /// only get a `_` that it does not need.
 priv fn reserved_names(package: str, wide: bool) -> Set<u64> {
     let names: Set<u64> = Set.with_capacity(512)
-    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
+    for text in [MEMORY, MEMORY32, STRICT, STRICT32, SEGMENTS, MEMORIES, TABLES, SIMD, SIMD_ANY, SIMD_X64, RELAXED_ANY, STRICT_SIMD, ATOMICS, STRICT_ATOMICS, DOUBLES, REFERENCES, HEAP, ALIGNED, FAST, FAST_ALIGNED, POSIX] {
         let first = true
         for part in text.split_views("fn ") {
             if !first { let _ = names.insert(hash_of(part[..name_end(part)])) }

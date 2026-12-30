@@ -1,0 +1,10 @@
+--- a/converter/references.blood
++++ b/converter/references.blood
+@@ -388,7 +388,6 @@ fn Lower.reference(mut w: Lower, m: Module, mut r: Reader, op: u8) -> bool fails
+             let value = w.kept_top()
+             w.stack.push(value)
+             w.push(w.is_null(value), .I32, value.deps, 1)
+-            w.unary(I32_EQZ, .I32, false)
+             w.br_if(depth)
+             let _ = w.pop()
+         }

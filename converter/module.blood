@@ -1,13 +1,18 @@
 namespace wasm2blood
 
-/// A function type. Parameters, then results, are a run in [[Module]]'s `values`.
+/// A type of functions, structures or arrays. Parameters, then results, are a run in [[Module]]'s `values`. For structures and arrays,
+/// `params` counts their fields, which are a run in `fields`.
 @derive(Copy)
 pub struct FuncType {
+    kind: Kind = .Func
     at: u32
     params: u32
     results: u32
     /// Uses a type that cannot be translated, or has several results.
     unsupported: bool
+    /// The type that it extends, and whether others may extend this one.
+    parent: u32 = NO_TYPE
+    open: bool = false
 }
 
 fn FuncType.params_span(t: FuncType) -> Span { Span { at: t.at, len: t.params } }
@@ -34,9 +39,9 @@ pub struct Export { name: Span, func: u32 }
 pub struct GlobalExport { name: Span, global: u32 }
 
 /// What a table holds, how many it holds at the start, and at most. If it is an import (`host`), it may be larger at the start. A `wide`
-/// one has indices of 64 bits.
+/// one has indices of 64 bits. At the start, all entries are `init`.
 @derive(Copy)
-pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false, wide: bool = false }
+pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false, wide: bool = false, init: Init = Init.Known(Bits { low: 0 }) }
 
 /// More than this no table grows to, nor in other implementations.
 const MAX_TABLE: u64 = 10_000_000
@@ -91,6 +96,11 @@ pub struct Module {
     types: Vec<FuncType> = []
     /// Maps a type index to the first equal one.
     canonical: Vec<u32> = []
+    fields: Vec<FieldType> = []
+    /// While a group of types is read, where it ends.
+    group_end: u64 = 0
+    /// Where `values` has all references, each once: twice for every type, not null and null, and then the general ones.
+    singles: u32 = 0
     /// Canonical type of every function, imports first.
     funcs: Vec<u32> = []
     imports: Vec<Import> = []
@@ -222,66 +232,13 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
         }
         if !r.is_empty() { fail Fault.SectionSize }
     }
+    m.write_singles()
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
     m.has_files = m.opens_files(wasm)
     m.is_only_tag = m.tags.len() == 1 && m.tag_imports.is_empty()
     if m.is_only_tag { for i in 0..m.imported() { if may_throw(m, wasm, i) { m.is_only_tag = false } } }
     m
-}
-
-fn Module.read_types(mut m: Module, mut r: Reader) fails { Fault, Error } {
-    let count = r.u32()?
-    // The last type with each hash, and for each type the one before it with the same hash.
-    let last: Map<u64, u32> = Map.new()
-    let before: Vec<Option<u32>> = []
-    for _ in 0..count {
-        let form = r.byte()?
-        if form >= 0x4e && form <= 0x50 || form == 0x5e || form == 0x5f {
-            fail Error { message: "types of the garbage collection proposal are not supported" }
-        }
-        if form != 0x60 { fail Fault.Type }
-        let first = m.values.len()
-        let params = r.u32()?
-        for _ in 0..params { m.values.push(r.value_type(m.types.len() + 1)?) }
-        let results = r.u32()?
-        for _ in 0..results { m.values.push(r.value_type(m.types.len() + 1)?) }
-        let hash = params.to_u64()
-        let unsupported = false
-        for i in first..m.values.len() {
-            let ty = m.values[i]
-            if !ty.is_known() { unsupported = true }
-            hash = hash.wrapping_mul(31).wrapping_add(ty.index() + 1)
-        }
-        let index = m.types.len()
-        let same = index
-        let chain: Option<u32> = if last.lookup(hash) is .Some(i) { .Some(i) } else { .None }
-        let other = chain
-        while other is .Some(i) {
-            if m.is_type(i.to_u64(), Span { at: first.to_u32(), len: params + results }, params) {
-                same = i.to_u64()
-                break
-            }
-            other = before[i]
-        }
-        before.push(if same < index { .None } else { chain })
-        if same == index { let _ = last.insert(hash, index.to_u32()) }
-        m.canonical.push(same.to_u32())
-        if same < index {
-            m.values.truncate(first)
-            m.types.push(m.types[same])
-        } else {
-            m.types.push(FuncType { at: first.to_u32(), params, results, unsupported })
-        }
-    }
-}
-
-/// Whether type `index` has exactly these parameters and results.
-fn Module.is_type(m: Module, index: u64, values: Span, params: u32) -> bool {
-    let t = m.types[index]
-    if t.params != params || t.params + t.results != values.len { return false }
-    for i in 0..values.len { if m.values[t.at + i] != m.values[values.at + i] { return false } }
-    true
 }
 
 fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
@@ -335,7 +292,7 @@ priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {
     if r.byte()? != 0 { fail Fault.Type }
     let index = r.u32()?
     if index >= m.types.len() { fail Fault.Type }
-    let t = m.types[index]
+    let t = m.signature(index)?
     if t.results != 0 { fail Fault.Type }
     let tag = Tag { ty: m.canonical[index], id: m.tags.len().to_u32() + 1, unsupported: t.unsupported }
     let words = 0u32
@@ -368,7 +325,7 @@ fn Module.tag_values(m: Module, tag: u32) -> Span { m.types[m.tags[tag].ty].para
 fn Module.has_exceptions(m: Module) -> bool {
     // The first ones are the value types themselves.
     let other = Ty.Any
-    for i in other.index()..m.values.len() { if m.values[i].is_exception() { return true } }
+    for i in other.index()..m.singles.to_u64() { if m.values[i].is_exception() { return true } }
     !m.tags.is_empty() || std.slice.any<Global>(m.globals, { g => g.ty.is_exception() }) || std.slice.any<Table>(m.tables, { t => t.ty.is_exception() })
 }
 
@@ -378,7 +335,7 @@ fn Module.read_functions(mut m: Module, mut r: Reader) fails { Fault } {
 
 fn Module.read_function(mut m: Module, mut r: Reader) fails { Fault } {
     let ty = r.u32()?
-    if ty >= m.types.len() { fail Fault.Index }
+    let _ = m.signature(ty)?
     m.funcs.push(m.canonical[ty])
 }
 
@@ -396,13 +353,20 @@ fn Reader.limits(mut r: Reader, has_max: bool, most: u64) -> (u64, Option<u64>) 
 fn Module.read_tables(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_table(mut r, false)? } }
 
 priv fn Module.read_table(mut m: Module, mut r: Reader, host: bool) fails { Fault, Error } {
-    let ty = r.value_type(m.types.len())?
+    let sets = !host && !r.is_empty() && r.bytes[r.at] == 0x40
+    if sets {
+        r.at += 1
+        if r.byte()? != 0 { fail Fault.Type }
+    }
+    let ty = m.value_type(mut r)?
     if !ty.is_reference() { fail Fault.Type }
     let flags = r.byte()?
     if flags & ~5u8 != 0 { fail Error { message: "shared tables are not supported" } }
     let wide = flags & 4 != 0
     let (size, max) = r.limits(flags & 1 != 0, if wide { 0xffff_ffff_ffff_ffff } else { 0xffff_ffff })?
-    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host, wide })
+    if !sets && !host && !ty.has_default() { fail Fault.Mismatch }
+    let init = if sets { m.constant(mut r, ty)? } else { Init.Known(Bits { low: 0 }) }
+    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host, wide, init })
 }
 
 fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r, false)? } }
@@ -437,7 +401,7 @@ fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
 
 /// The type, and whether it can change.
 priv fn Module.global_type(m: Module, mut r: Reader) -> (Ty, bool) fails { Fault, Error } {
-    let ty = r.value_type(m.types.len())?
+    let ty = m.value_type(mut r)?
     let mutable = r.byte()?
     if mutable > 3 { fail Fault.Type }
     if mutable > 1 { fail Error { message: "shared globals are not supported" } }
@@ -489,7 +453,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let flags = r.u32()?
         if flags > 7 { fail Fault.Type }
-        let s = Segment { ty: .FuncRef, mode: if flags & 1 == 0 { .Active } else if flags & 2 == 0 { .Passive } else { .Declared }, items: Span { at: 0, len: 0 } }
+        let s = Segment { ty: reference(FUNC, flags == 4), mode: if flags & 1 == 0 { .Active } else if flags & 2 == 0 { .Passive } else { .Declared }, items: Span { at: 0, len: 0 } }
         if s.mode == .Active {
             if flags & 2 != 0 { s.table = r.u32()? }
             if s.table >= m.tables.len() { fail Fault.Index }
@@ -503,13 +467,13 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         let expressions = flags & 4 != 0
         if flags & 3 != 0 {
             if expressions {
-                s.ty = r.value_type(m.types.len())?
+                s.ty = m.value_type(mut r)?
                 if !s.ty.is_reference() { fail Fault.Type }
             } else if r.byte()? != 0 {
                 fail Fault.Type
             }
         }
-        if s.mode == .Active && !s.ty.fits(m.tables[s.table].ty) { fail Fault.Mismatch }
+        if s.mode == .Active && !m.fits(s.ty, m.tables[s.table].ty) { fail Fault.Mismatch }
         s.items = Span { at: m.items.len().to_u32(), len: r.u32()? }
         for _ in 0..s.items.len {
             if expressions {
@@ -535,7 +499,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
 /// What the first table has in it at the start.
 fn Module.fill_table(mut m: Module) {
     for s in m.elements {
-        if s.mode != .Active || s.table != 0 || s.ty != .FuncRef || s.base is .Some(_) { continue }
+        if s.mode != .Active || s.table != 0 || !m.is_function(s.ty) || s.base is .Some(_) { continue }
         for i in 0..s.items.len { m.table.push(Entry { index: s.at + i, func: m.items[s.items.at + i].wrapping_sub(1) }) }
     }
     m.sort_table()
@@ -545,6 +509,11 @@ fn Module.fill_table(mut m: Module) {
 fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
     m.kept = Vec.filled(m.tables.len(), false)
     m.fixed = m.tables.is_empty() || !c.written[0]
+    // One that is not empty at the start has more entries than its segments say.
+    if !m.tables.is_empty() && m.tables[0].init != .Known(Bits { low: 0 }) {
+        m.kept[0] = true
+        m.fixed = false
+    }
     // Segments whose place is not known yet.
     for s in m.elements {
         if s.mode != .Active || s.base is .None { continue }
@@ -557,10 +526,13 @@ fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
         m.kept[i] = true
         m.keeps = true
     }
-    if !m.keeps { return }
+    if !m.keeps && !c.by_reference {
+        m.targets.clear()
+        return
+    }
     m.targets.append_copy(c.references)
     for s in m.elements {
-        if s.mode == .Declared || s.ty != .FuncRef { continue }
+        if s.mode == .Declared || !m.is_function(s.ty) { continue }
         for i in 0..s.items.len { if m.items[s.items.at + i] != 0 { m.targets.push(m.items[s.items.at + i] - 1) } }
     }
     m.targets.sort_unstable()
@@ -571,9 +543,9 @@ fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
 fn Module.choices(m: Module, way: u32, mut found: Vec<Entry>) {
     found.clear()
     if way & 1 == 0 {
-        for e in m.table { if m.funcs[e.func] == way >> 1 { found.push(e) } }
+        for e in m.table { if m.is_below(m.funcs[e.func], way >> 1) { found.push(e) } }
     } else {
-        for func in m.targets { if m.funcs[func] == way >> 1 { found.push(Entry { index: func + 1, func }) } }
+        for func in m.targets { if m.is_below(m.funcs[func], way >> 1) { found.push(Entry { index: func + 1, func }) } }
     }
 }
 

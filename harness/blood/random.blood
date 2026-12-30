@@ -69,6 +69,9 @@ priv fn lanes_of(op: u8) -> Option<u8> {
 /// The type of a function: parameters, one result, and sometimes more of them.
 struct Shape { params: Vec<u8>, result: u8, more: Vec<u8> = [] }
 
+/// The type of a variable for a reference that may be null; to what comes after it.
+const POINTER: u8 = 0x63
+
 struct Body {
     out: Vec<u8>
     random: Random
@@ -107,6 +110,9 @@ struct Body {
     atomics: bool
     /// And numbers of 128 bits.
     doubles: bool
+    /// Whether it calls references to functions, and variables for those: their place, and the type of the function.
+    typed: bool = false
+    references: Vec<(u64, u64)> = []
     /// 0 if there are none, and 2 if there also are variables for them, which the older instructions do not know.
     exceptions: u64
     /// Whether to write the older instructions.
@@ -144,6 +150,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
     let wide_first = wide & 1 != 0
     let other = Random { state: random.state ^ 0x2545f491 }
     let (atomics, doubles) = (other.below(3) == 0, other.below(3) == 0)
+    let typed = other.below(3) == 0
     if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
@@ -229,7 +236,7 @@ fn random_module(mut random: Random, old: bool) -> Module {
         }
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, doubles, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, doubles, typed, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
         }
         bodies.push(b.function(kind.params.len()))
         random = b.random
@@ -554,7 +561,13 @@ priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
     let all: Vec<u8> = []
     unsigned(mut all, b.locals.len() - params)
     // Without instructions for them, there is nothing in these.
-    for n in params..b.locals.len() { all.push_bytes([1, if b.old && b.locals[n] == EXNREF { I32 } else { b.locals[n] }]) }
+    for n in params..b.locals.len() {
+        if b.locals[n] == POINTER {
+            for (local, of) in b.references { if local == n { all.push_bytes([1, POINTER, of.to_u8()]) } }
+            continue
+        }
+        all.push_bytes([1, if b.old && b.locals[n] == EXNREF { I32 } else { b.locals[n] }])
+    }
     all.push_bytes(b.out)
     all
 }
@@ -568,7 +581,7 @@ priv fn Body.mix(mut b: Body) {
     for n in 0..b.locals.len() {
         if b.locals[n] == EXNREF && b.exceptions < 2 { continue }
         b.local(0x20, n)
-        b.bits(b.locals[n])
+        if b.locals[n] == POINTER { b.put([0xd1, 0xad]) } else { b.bits(b.locals[n]) }
         // h = rotl(h ^ x, 23) * odd
         b.put([0x85, 0x42, 23, 0x89, 0x42])
         signed(mut b.out, 0x9e37_79b9_7f4a_7c15u64.to_i64())
@@ -1061,7 +1074,10 @@ priv fn Body.tail_call(mut b: Body) {
         b.once.truncate(b.once.len() - 1)
     }
     for p in b.all[heir - FIRST].params.clone() { b.value(p, 2) }
-    if b.hidden[heir - FIRST] || b.below(3) > 0 {
+    if b.typed && !b.hidden[heir - FIRST] && b.below(3) > 0 {
+        b.reference(heir)
+        b.put([0x15, heir.to_u8()])
+    } else if b.hidden[heir - FIRST] || b.below(3) > 0 {
         b.put([0x12, heir.to_u8()])
     } else {
         if b.below(40) == 0 { b.value(I32, 0) } else { b.put([0x41, heir.to_u8()]) }
@@ -1336,6 +1352,14 @@ priv fn Body.value(mut b: Body, ty: u8, most: u64) {
         return
     }
     let depth = deep - 1
+    if ty == I32 && b.typed && b.below(12) == 0 {
+        // Whether there is one, or a trap where there is none.
+        let demand = b.below(3) == 0
+        b.maybe(b.below(LEAVES.to_u64() + 1), demand && b.below(8) > 0)
+        if demand { b.out.push(0xd4) }
+        b.out.push(0xd1)
+        return
+    }
     if ty == I32 && b.tables > 0 && b.below(6) == 0 {
         b.table_value(depth)
         return
@@ -1567,7 +1591,11 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
     let function = all[b.below(all.len())]
     let params = b.kinds[function].params.clone()
     for p in params { b.value(p, depth) }
-    if b.below(3) > 0 {
+    if b.typed && b.below(3) > 0 {
+        b.reference(function)
+        // By the type of the function, or an equal one.
+        b.put([0x14, b.same_type(function).to_u8()])
+    } else if b.below(3) > 0 {
         b.put([0x10, function.to_u8()])
     } else {
         // Through the table: this entry or, rarely, any, which traps if the type is another one.
@@ -1575,6 +1603,64 @@ priv fn Body.call(mut b: Body, ty: u8, depth: u64) {
         b.put([0x11, function.to_u8(), 0])
     }
     b.consume(b.kinds[function].more.clone())
+}
+
+/// A type among those of the functions that may be called which has the same parameters and results.
+priv fn Body.same_type(mut b: Body, function: u64) -> u64 {
+    let kind = b.kinds[function].clone()
+    let all: Vec<u64> = []
+    for n in 0..b.kinds.len() { if b.kinds[n].params == kind.params && b.kinds[n].result == kind.result && b.kinds[n].more == kind.more { all.push(n) } }
+    all[b.below(all.len())]
+}
+
+/// Leaves a reference to the function, which its type says, or rarely one that may be null.
+priv fn Body.reference(mut b: Body, function: u64) {
+    let f = function.to_u8()
+    match b.below(6) {
+        0 => b.put([0xd2, f])
+        1 => b.maybe(function, b.below(40) > 0)
+        2 => {
+            b.maybe(function, b.below(40) > 0)
+            b.out.push(0xd4)
+        }
+        3 => {
+            b.put([0x02, 0x64, f])
+            b.labels.push(true)
+            b.maybe(function, false)
+            b.put([0xd6, 0])
+            if b.below(3) == 0 { b.statements(1, 0) }
+            b.put([0xd2, f])
+            b.end()
+        }
+        4 => {
+            b.put([0x02, 0x64, f, 0x02, 0x40])
+            b.labels.push(true)
+            b.labels.push(false)
+            b.maybe(function, false)
+            b.put([0xd5, 0, 0x0c, 1])
+            b.end()
+            b.put([0xd2, f])
+            b.end()
+        }
+        _ => {
+            let local = b.locals.len()
+            b.locals.push(POINTER)
+            b.references.push((local, function))
+            b.maybe(function, b.below(40) > 0)
+            b.local(0x21, local)
+            if b.below(2) == 0 { b.statements(1, 0) }
+            b.local(0x20, local)
+        }
+    }
+}
+
+/// The reference or, unless that is `never` to be, null.
+priv fn Body.maybe(mut b: Body, function: u64, never: bool) {
+    let f = function.to_u8()
+    b.put([0xd2, f, 0xd0, f])
+    b.value(I32, 0)
+    if never { b.put([0x41, 1, 0x72]) } else { b.masked(3) }
+    b.put([0x1c, 1, POINTER, f])
 }
 
 priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {

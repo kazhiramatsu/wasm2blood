@@ -3,9 +3,9 @@ namespace harness
 // Builds the converter and tries it with every module there is.
 
 /// Runtime files that the converter copies into its output. Blood cannot embed files, so they become constants.
-const TEXTS: [str; 26] = [
+const TEXTS: [str; 27] = [
     "memory", "memory32", "memory64", "strict", "strict32", "strict64", "segments", "memories", "tables", "simd", "simd_any", "simd_x64"
-    "relaxed_any", "relaxed_x64", "strict_simd", "atomics", "strict_atomics", "doubles", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files", "callbacks"
+    "relaxed_any", "relaxed_x64", "strict_simd", "atomics", "strict_atomics", "doubles", "references", "heap", "aligned", "fast", "fast_aligned", "posix", "wasi", "wasi_files", "callbacks"
 ]
 
 /// The source file with these constants.

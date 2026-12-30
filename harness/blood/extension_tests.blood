@@ -6,7 +6,7 @@ namespace harness
 /// What is translated, but does not do all it is for.
 const LIMITED: str = "Threads"
 
-const EXTENSIONS: [(str, str); 29] = [
+const EXTENSIONS: [(str, str); 31] = [
     ("Sign extension", r#"(module (func (export "f") (param i32) (result i32) (i32.extend8_s (local.get 0))))"#)
     ("Saturating conversions", r#"(module (func (export "f") (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0))))"#)
     ("SIMD", r#"(module (func (export "f") (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1))))"#)
@@ -32,9 +32,11 @@ const EXTENSIONS: [(str, str); 29] = [
     ("64-bit memory", r#"(module (table i64 1 funcref))"#)
     ("Several memories", r#"(module (memory 1) (memory 1))"#)
     ("Typed function references", r#"(module (type $t (func)) (func (export "f") (param (ref $t)) (call_ref $t (local.get 0))))"#)
-    ("Garbage collection", r#"(module (type $p (struct (field i32))))"#)
-    ("Garbage collection", r#"(module (type $a (array i8)))"#)
-    ("Garbage collection", r#"(module (func (export "f") (param i31ref)))"#)
+    ("Typed function references", r#"(module (type $t (func)) (func (export "f") (param (ref null $t)) (block $b (call_ref $t (br_on_null $b (local.get 0))))))"#)
+    ("Typed function references", r#"(module (type $t (func)) (table 1 (ref $t) (ref.func $g)) (func $g) (func (export "f") (return_call_ref $t (table.get 0 (i32.const 0)))))"#)
+    ("Garbage collection", r#"(module (type $p (struct (field i32))) (func (export "f") (result i32) (struct.get $p 0 (struct.new $p (i32.const 1)))))"#)
+    ("Garbage collection", r#"(module (type $a (array i8)) (func (export "f") (result i32) (array.len (array.new_default $a (i32.const 1)))))"#)
+    ("Garbage collection", r#"(module (func (export "f") (result i32) (i31.get_s (ref.i31 (i32.const 1)))))"#)
     ("Wide arithmetic", r#"(module (func (export "f") (param i64 i64) (result i64) (i64.mul_wide_u (local.get 0) (local.get 1)) (drop)))"#)
 ]
 

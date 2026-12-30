@@ -1405,6 +1405,18 @@ priv fn mul_wide_s(a: i64, b: i64) -> (i64, i64) {
 }
 "##
 
+const REFERENCES: str = r##"// References that must not be null.
+
+@inline(always) priv fn some32(x: i32) -> i32 {
+  if x == 0i32 { assert false }
+  x
+}
+@inline(always) priv fn some64(x: i64) -> i64 {
+  if x == 0i64 { assert false }
+  x
+}
+"##
+
 const HEAP: str = r##"// The default allocator: a bump arena that finds its own free space.
 //
 // malloc moves a pointer through the current hole. free marks the block and subtracts its size from the live

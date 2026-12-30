@@ -72,8 +72,9 @@ priv struct Block {
     dead: bool
     params: Span
     results: Span
-    /// Height of the stack at entry, without the parameters.
+    /// Height of the stack at entry, without the parameters, and how many variables had been set.
     base: u32
+    sets: u32 = 0
 }
 
 const FUNCTION: u8 = 0
@@ -93,7 +94,7 @@ const ALL_TAGS: u32 = 0
 
 /// Where an exception may come from: a call, an indirect one of this kind, or the body itself.
 @derive(Copy)
-priv enum Risk { Call(u32), Indirect(u32), Throw }
+pub enum Risk { Call(u32), Indirect(u32), Throw }
 
 /// An open `try` of the older kind. What it protects has the risks from `first`, up to `end` once a handler has begun. With `all`,
 /// it catches every exception.
@@ -109,6 +110,9 @@ pub struct Validator {
     priv stack: Vec<Ty> = []
     priv blocks: Vec<Block> = []
     priv locals: Vec<Ty> = []
+    /// If there are any that have no value from the start, those that may have none yet, and which were set since, in order.
+    priv unset: Vec<bool> = []
+    priv sets: Vec<u32> = []
     /// Functions that the last body calls, each once, and the kinds of its indirect calls; see [[Module.way]].
     callees: Vec<u32> = []
     indirect: Vec<u32> = []
@@ -132,6 +136,10 @@ pub struct Validator {
     /// the first one.
     written: Vec<bool> = []
     read: Vec<bool> = []
+    /// Whether any body so far calls references.
+    by_reference: bool = false
+    /// Whether any demands that a reference is not null.
+    insists: bool = false
     /// Functions that have `ref.func` so far, with repetitions.
     references: Vec<u32> = []
     /// The lanes of every shuffle so far, with repetitions.
@@ -166,6 +174,8 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     v.stack.clear()
     v.blocks.clear()
     v.locals.clear()
+    v.unset.clear()
+    v.sets.clear()
     v.callees.clear()
     v.indirect.clear()
     v.calls = 0
@@ -188,11 +198,14 @@ fn Validator.function(mut v: Validator, m: Module, wasm: [u8], func: u32) fails 
     for ty in m.params(t) { v.locals.push(ty) }
     for _ in 0..r.u32()? {
         let count = r.u32()?.to_u64()
-        let ty = r.value_type(m.types.len())?
+        let ty = m.value_type(mut r)?
         if v.locals.len() + count > MAX_LOCALS { fail Fault.Locals }
-        // One that is never null has no value at the start.
-        if !ty.is_known() || ty == .Exn { v.scanning = false }
+        if !ty.is_known() { v.scanning = false }
         v.note_type(ty)
+        if !ty.has_default() {
+            while v.unset.len() < v.locals.len() { v.unset.push(false) }
+            for _ in 0..count { v.unset.push(true) }
+        }
         for _ in 0..count { v.locals.push(ty) }
     }
     v.blocks.push(Block { op: FUNCTION, dead: false, params: NOTHING, results: t.results_span(), base: 0 })
@@ -233,12 +246,12 @@ priv fn Validator.is_caught(v: Validator, tag: u32) -> bool {
 }
 
 /// Notes where an exception may come from, unless everything is caught there.
-priv fn Validator.risk(mut v: Validator, risk: Risk, func: u32) {
+fn Validator.risk(mut v: Validator, risk: Risk, func: u32) {
     if v.is_caught(ALL_TAGS) { return }
     if std.slice.any<OldTry>(v.old_tries, { t => !t.handling }) { v.risks.push(risk) } else { v.expose(risk, func) }
 }
 
-priv fn Validator.expose(mut v: Validator, risk: Risk, func: u32) {
+fn Validator.expose(mut v: Validator, risk: Risk, func: u32) {
     match risk {
         .Call(callee) => { v.exposed[callee] = func + 1 }
         .Indirect(way) => { if !v.exposed_ways.contains(way) { v.exposed_ways.push(way) } }
@@ -272,10 +285,17 @@ fn Validator.pop(mut v: Validator, want: Ty) fails { Fault } {
     if height > block.base {
         let found = v.stack[height - 1]
         v.stack.truncate(height - 1)
-        if !found.fits(want) { fail Fault.Mismatch }
+        if found != want && found != .Any { fail Fault.Mismatch }
     } else if !block.dead {
         fail Fault.StackEmpty
     }
+}
+
+/// The same for types that may be references: a narrower one will do.
+@inline
+fn Validator.take(mut v: Validator, m: Module, want: Ty) fails { Fault } {
+    let found = v.pop_any()?
+    if !m.fits(found, want) { fail Fault.Mismatch }
 }
 
 fn Validator.pop_any(mut v: Validator) -> Ty fails { Fault } {
@@ -291,7 +311,7 @@ fn Validator.pop_any(mut v: Validator) -> Ty fails { Fault } {
 }
 
 fn Validator.pop_all(mut v: Validator, m: Module, types: Span) fails { Fault } {
-    for i in 0..types.len { v.pop(m.values[types.at + types.len - 1 - i])? }
+    for i in 0..types.len { v.take(m, m.values[types.at + types.len - 1 - i])? }
 }
 
 fn Validator.push_all(mut v: Validator, m: Module, types: Span) {
@@ -320,7 +340,7 @@ fn Validator.open(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { Fa
 priv fn Validator.enter(mut v: Validator, m: Module, op: u8, params: Span, results: Span) fails { Fault } {
     for ty in results.of(m.values) { v.note_type(ty) }
     v.pop_all(m, params)?
-    v.blocks.push(Block { op, dead: false, params, results, base: v.stack.len().to_u32() })
+    v.blocks.push(Block { op, dead: false, params, results, base: v.stack.len().to_u32(), sets: v.sets.len().to_u32() })
     v.push_all(m, params)
 }
 
@@ -343,7 +363,7 @@ priv fn Validator.try_table(mut v: Validator, m: Module, mut r: Reader) fails { 
         if label.len != values.len + (kind & 1).to_u32() { fail Fault.Mismatch }
         for i in 0..label.len {
             let ty: Ty = if i < values.len { m.values[values.at + i] } else { .Exn }
-            if !ty.fits(m.values[label.at + i]) { fail Fault.Mismatch }
+            if !m.fits(ty, m.values[label.at + i]) { fail Fault.Mismatch }
         }
         v.catches.push(Catch { blocks, tag })
     }
@@ -367,7 +387,7 @@ priv fn Validator.exception(mut v: Validator, m: Module, mut r: Reader, op: u8, 
         }
         0x0a => {
             v.exceptions = true
-            v.pop(.ExnRef)?
+            v.take(m, .ExnRef)?
             v.risk(.Throw, func)
             v.kill()
         }
@@ -422,12 +442,12 @@ fn block_type(m: Module, mut r: Reader) -> (Span, Span) fails { Fault } {
         return (NOTHING, NOTHING)
     }
     if first > 0x40 && first < 0x80 {
-        let ty = r.value_type(m.types.len())?
-        return (NOTHING, Span { at: ty.index().to_u32(), len: 1 })
+        let ty = m.value_type(mut r)?
+        return (NOTHING, m.single(ty))
     }
     let index = r.signed(33)?
-    if index < 0 || index.to_u64() >= m.types.len() { fail Fault.Index }
-    let t = m.types[index.to_u64()]
+    if index < 0 { fail Fault.Index }
+    let t = m.signature(index.to_u32())?
     (t.params_span(), t.results_span())
 }
 
@@ -438,6 +458,11 @@ fn Validator.close(mut v: Validator, m: Module) -> Block fails { Fault } {
     v.pop_all(m, block.results)?
     if v.stack.len() != block.base.to_u64() { fail Fault.StackHeight }
     v.blocks.truncate(last)
+    // What was set in the block may not have been.
+    while v.sets.len() > block.sets {
+        v.unset[v.sets[v.sets.len() - 1]] = true
+        v.sets.truncate(v.sets.len() - 1)
+    }
     block
 }
 
@@ -468,6 +493,19 @@ fn Validator.access(mut v: Validator, m: Module, mut r: Reader, op: u8) fails { 
 fn Validator.local(v: Validator, mut r: Reader) -> Ty fails { Fault } {
     let index = r.u32()?
     if index >= v.locals.len() { fail Fault.Index }
+    if index < v.unset.len() && v.unset[index] { fail Fault.Unset }
+    v.locals[index]
+}
+
+/// The same for a variable that gets a value.
+fn Validator.set_local(mut v: Validator, m: Module, mut r: Reader) -> Ty fails { Fault } {
+    let index = r.u32()?
+    if index >= v.locals.len() { fail Fault.Index }
+    if index < v.unset.len() && v.unset[index] {
+        v.unset[index] = false
+        v.sets.push(index)
+    }
+    v.take(m, v.locals[index])?
     v.locals[index]
 }
 
@@ -542,16 +580,16 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         }
         0x11 | 0x13 => {
             let index = r.u32()?
-            if index >= m.types.len() { fail Fault.Index }
+            let t = m.signature(index)?
             let table = table_index(m, mut r)?
-            if !m.tables[table].ty.fits(.FuncRef) { fail Fault.Mismatch }
+            if !m.fits(m.tables[table].ty, .FuncRef) { fail Fault.Mismatch }
             if v.scanning && table > 0 { v.read[table] = true }
-            let call = m.canonical[index] * 2 + (if table > 0 { 1u32 } else { 0 })
-            if v.scanning && !v.indirect.contains(call) { v.indirect.push(call) }
-            if v.scanning && !m.tags.is_empty() { if op == 0x11 { v.risk(.Indirect(call), func) } else { v.expose(.Indirect(call), func) } }
-            if v.scanning && op == 0x13 { v.tails.push(Tail { from: func, to: call, indirect: true }) }
+            v.note_indirect(m, m.canonical[index] * 2 + (if table > 0 { 1u32 } else { 0 }), op == 0x13, func)
             v.pop(index_type(m.tables[table].wide))?
-            v.called(m, m.types[index], op == 0x13)?
+            v.called(m, t, op == 0x13)?
+        }
+        CALL_REF | RETURN_CALL_REF | REF_EQ | REF_AS_NON_NULL | BR_ON_NULL | BR_ON_NON_NULL => {
+            v.reference(m, mut r, op, func)?
         }
         0x1a => { let _ = v.pop_any()? }
         0x1b => {
@@ -563,22 +601,18 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         }
         0x1c => {
             if r.u32()? != 1 { fail Fault.Type }
-            let ty = r.value_type(m.types.len())?
+            let ty = m.value_type(mut r)?
             if !ty.is_known() { v.scanning = false }
             v.note_type(ty)
             v.pop(.I32)?
-            v.pop(ty)?
-            v.pop(ty)?
+            v.take(m, ty)?
+            v.take(m, ty)?
             v.stack.push(ty)
         }
         0x20 => v.stack.push(v.local(mut r)?)
-        0x21 => {
-            let ty = v.local(mut r)?
-            v.pop(ty)?
-        }
+        0x21 => { let _ = v.set_local(m, mut r)? }
         0x22 => {
-            let ty = v.local(mut r)?
-            v.pop(ty)?
+            let ty = v.set_local(m, mut r)?
             v.stack.push(ty)
         }
         0x23 | 0x24 => {
@@ -589,7 +623,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
                 v.stack.push(global.ty)
             } else {
                 if !global.mutable { fail Fault.Index }
-                v.pop(global.ty)?
+                v.take(m, global.ty)?
             }
         }
         0x25 => {
@@ -601,7 +635,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
         0x26 => {
             let table = table_index(m, mut r)?
             v.written[table] = true
-            v.pop(m.tables[table].ty)?
+            v.take(m, m.tables[table].ty)?
             v.pop(index_type(m.tables[table].wide))?
         }
         0x3f => v.stack.push(memory_index(m, mut r)?)
@@ -627,14 +661,13 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             v.stack.push(.F64)
         }
         0xd0 => {
-            let ty = r.heap_type(m.types.len())?
+            let ty = m.heap_type(mut r)?
             if !ty.is_known() { v.scanning = false }
             v.note_type(ty)
             v.stack.push(ty)
         }
         0xd1 => {
-            let ty = v.pop_any()?
-            if !ty.is_reference() && ty != .Any { fail Fault.Mismatch }
+            let _ = v.pop_reference()?
             v.stack.push(.I32)
         }
         0xd2 => {
@@ -642,14 +675,14 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
             if index >= m.funcs.len() { fail Fault.Index }
             if m.declared.is_empty() || !m.declared[index] { fail Fault.Declared }
             v.references.push(index)
-            v.stack.push(.FuncRef)
+            v.stack.push(reference(m.funcs[index], false))
         }
         0xfc => return v.prefixed(m, mut r)?
         0xfd => v.vector(m, mut r)?
         0xfe => v.atomic(m, mut r)?
         0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x18 | 0x19 | 0x1f => v.exception(m, mut r, op, func)?
         // The other proposals. A function that uses one is replaced or refused, never translated.
-        0x14 | 0x15 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xfb => return false
+        0xfb => return false
         _ => fail Fault.Opcode
     }
     true
@@ -657,7 +690,7 @@ fn Validator.instruction(mut v: Validator, m: Module, mut r: Reader, op: u8, fun
 
 fn same_types(m: Module, a: Span, b: Span) -> bool {
     if a.len != b.len { return false }
-    for i in 0..a.len { if !m.values[a.at + i].fits(m.values[b.at + i]) { return false } }
+    for i in 0..a.len { if !m.fits(m.values[a.at + i], m.values[b.at + i]) { return false } }
     true
 }
 
@@ -694,7 +727,7 @@ fn Validator.peek_all(v: Validator, m: Module, types: Span) fails { Fault } {
         let want = m.values[types.end() - 1 - i]
         if height > block.base.to_u64() + i {
             let found = v.stack[height - 1 - i]
-            if !found.fits(want) { fail Fault.Mismatch }
+            if !m.fits(found, want) { fail Fault.Mismatch }
         } else if !block.dead {
             fail Fault.StackEmpty
         }
@@ -735,7 +768,7 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             let segment = r.u32()?
             let table = table_index(m, mut r)?
             if segment >= m.elements.len() { fail Fault.Index }
-            if !m.elements[segment].ty.fits(m.tables[table].ty) { fail Fault.Mismatch }
+            if !m.fits(m.elements[segment].ty, m.tables[table].ty) { fail Fault.Mismatch }
             v.written[table] = true
             v.pop(.I32)?
             v.pop(.I32)?
@@ -745,7 +778,7 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
         14 => {
             let to = table_index(m, mut r)?
             let from = table_index(m, mut r)?
-            if !m.tables[from].ty.fits(m.tables[to].ty) { fail Fault.Mismatch }
+            if !m.fits(m.tables[from].ty, m.tables[to].ty) { fail Fault.Mismatch }
             v.written[to] = true
             v.read[from] = true
             let (a, b) = (index_type(m.tables[to].wide), index_type(m.tables[from].wide))
@@ -758,7 +791,7 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             v.written[table] = true
             let ty = index_type(m.tables[table].wide)
             v.pop(ty)?
-            v.pop(m.tables[table].ty)?
+            v.take(m, m.tables[table].ty)?
             v.stack.push(ty)
         }
         16 => {
@@ -771,7 +804,7 @@ fn Validator.prefixed(mut v: Validator, m: Module, mut r: Reader) -> bool fails 
             v.written[table] = true
             let ty = index_type(m.tables[table].wide)
             v.pop(ty)?
-            v.pop(m.tables[table].ty)?
+            v.take(m, m.tables[table].ty)?
             v.pop(ty)?
         }
         19 | 20 | 21 | 22 => {

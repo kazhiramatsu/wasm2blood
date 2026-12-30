@@ -25,7 +25,7 @@ pub struct Group {
     /// as any member has of it.
     t: FuncType = FuncType { at: 0, params: 0, results: 0, unsupported: false }
     /// The first parameter for each type.
-    starts: [u32; 11] = [0u32; 11]
+    starts: [u32; 8] = [0u32; 8]
     /// Kinds of indirect calls that lead from a member to a member.
     ways: Vec<u32> = []
     /// What stands for the members, by function. For all that can be called indirectly, it is what the call has: an index into the table, or
@@ -61,13 +61,16 @@ const MAX_GROUP: u64 = 256 << 10
 /// How many functions may be inside each other.
 const MAX_NESTED: u32 = 8
 
+/// Its place in `KNOWN_TYPES`: all references of a kind are the same there.
+fn Ty.shape(t: Ty) -> u64 { if t.is_reference() { match t.place() { 1 => 6, 5 => 7, _ => 5 } } else { t.index() } }
+
 /// The parameter of `t` for each parameter of a member of this type.
 fn Group.places(g: Group, params: [Ty]) -> Vec<u32> {
     let next = g.starts
     let places: Vec<u32> = []
     for ty in params {
-        places.push(next[ty.index()])
-        next[ty.index()] += 1
+        places.push(next[ty.shape()])
+        next[ty.shape()] += 1
     }
     places
 }
@@ -104,6 +107,8 @@ fn find_groups(g: Calls, mut m: Module, live: Vec<bool>, cut: Vec<u32>) -> Group
             continue
         }
         let way = m.way(t.to)
+        // Functions with other types may be meant, too, so there would be more to check than whether the types are the same.
+        if m.types[way >> 1].open { continue }
         edges.push(Caller { from: t.from, to: count + way })
         if seen[way] { continue }
         seen[way] = true
@@ -163,19 +168,19 @@ priv fn make_group(mut m: Module, move members: Vec<u32>, move nested: Vec<u32>,
     let g = Group { members, nested, ways }
     g.number_members(m)
     // The parameters.
-    let most: [u32; 11] = [0u32; 11]
+    let most: [u32; 8] = [0u32; 8]
     for func in g.members {
-        let own: [u32; 11] = [0u32; 11]
-        for ty in m.params(m.func_type(func)) { own[ty.index()] += 1 }
-        for k in 0..11 { if own[k] > most[k] { most[k] = own[k] } }
+        let own: [u32; 8] = [0u32; 8]
+        for ty in m.params(m.func_type(func)) { own[ty.shape()] += 1 }
+        for k in 0..8 { if own[k] > most[k] { most[k] = own[k] } }
     }
     let results = m.func_type(g.members[0]).results_span()
     let at = m.values.len().to_u32()
     m.values.push(.I32)
     if g.has_tag() { m.values.push(.I32) }
     for ty in KNOWN_TYPES {
-        g.starts[ty.index()] = m.values.len().to_u32() - at
-        for _ in 0..most[ty.index()] { m.values.push(ty) }
+        g.starts[ty.shape()] = m.values.len().to_u32() - at
+        for _ in 0..most[ty.shape()] { m.values.push(ty) }
     }
     let params = m.values.len().to_u32() - at
     for i in 0..results.len {
@@ -443,8 +448,7 @@ fn Lower.tail_call(mut w: Lower, m: Module, wasm: [u8], callee: u32) fails { Uns
     w.jump_back()
 }
 
-fn Lower.indirect_tail_call(mut w: Lower, m: Module, ty: u32, table: u32) fails { Unsupported } {
-    let by = w.indirect(m, ty, table)
+fn Lower.indirect_tail_call(mut w: Lower, m: Module, ty: u32, by: Indirect) fails { Unsupported } {
     if !w.group.ways.contains(by.way) {
         w.call(m, ty, 0, .Some(by), true)?
         w.return_()
@@ -504,17 +508,17 @@ priv fn Lower.hand_over(mut w: Lower, m: Module, ty: u32, places: Vec<u32>) {
 priv fn Lower.choose_variables(mut w: Lower, types: [Ty]) -> Vec<u32> {
     // Those that a `t` begins with are not for this.
     let first: u32 = if w.group.numbers.is_empty() { 0 } else if w.group.has_tag() { 2 } else { 1 }
-    let next: [u32; 11] = [first; 11]
+    let next: [u32; 8] = [first; 8]
     let chosen: Vec<u32> = []
     for ty in types {
-        let at = next[ty.index()]
+        let at = next[ty.shape()]
         while at.to_u64() < w.locals.len() && w.locals[at] != ty { at += 1 }
         if at.to_u64() == w.locals.len() {
             w.locals.push(ty)
             w.unassigned.push(false)
         }
         chosen.push(at)
-        next[ty.index()] = at + 1
+        next[ty.shape()] = at + 1
     }
     chosen
 }
@@ -578,8 +582,8 @@ fn Lower.body_of(mut w: Lower, m: Module, wasm: [u8], func: u32, t: FuncType) ->
     for i in params..w.variables.len() { w.unassigned[w.variables[i]] = true }
     for _ in 0..r.u32()? {
         let _ = r.u32()?
-        let ty = r.value_type(m.types.len())?
-        if !ty.is_known() || ty == .Exn { fail Unsupported { why: .ValueType } }
+        let ty = m.value_type(mut r)?
+        if !ty.is_known() { fail Unsupported { why: .ValueType } }
     }
     let label = w.labels
     w.labels += 1
@@ -608,16 +612,16 @@ fn Lower.hub(mut w: Lower, m: Module, wasm: [u8], group: Group, mut skipped: Vec
     w.start_loop()
     for ty in m.params(group.t) { w.locals.push(ty) }
     // Other locals have variables of their own, which the members share as well.
-    let most: [u32; 11] = [0u32; 11]
+    let most: [u32; 8] = [0u32; 8]
     for func in group.members {
-        let own: [u32; 11] = [0u32; 11]
-        for ty in declared(m, wasm, func) { own[ty.index()] += 1 }
-        for k in 0..11 { if own[k] > most[k] { most[k] = own[k] } }
+        let own: [u32; 8] = [0u32; 8]
+        for ty in declared(m, wasm, func) { own[ty.shape()] += 1 }
+        for k in 0..8 { if own[k] > most[k] { most[k] = own[k] } }
     }
-    let starts: [u32; 11] = [0u32; 11]
+    let starts: [u32; 8] = [0u32; 8]
     for ty in KNOWN_TYPES {
-        starts[ty.index()] = w.locals.len().to_u32()
-        for _ in 0..most[ty.index()] { w.locals.push(ty) }
+        starts[ty.shape()] = w.locals.len().to_u32()
+        for _ in 0..most[ty.shape()] { w.locals.push(ty) }
     }
 
     let arms: Vec<NodeId> = []
@@ -660,8 +664,8 @@ priv fn declared(m: Module, wasm: [u8], func: u32) -> Vec<Ty> {
     try {
         for _ in 0..r.u32()? {
             let count = r.u32()?
-            let ty = r.value_type(m.types.len())?
-            if !ty.is_known() || ty == .Exn { break }
+            let ty = m.value_type(mut r)?
+            if !ty.is_known() { break }
             for _ in 0..count { all.push(ty) }
         }
     } catch { _ => {} }
@@ -669,14 +673,14 @@ priv fn declared(m: Module, wasm: [u8], func: u32) -> Vec<Ty> {
 }
 
 /// What one member does. It ends with a jump in any case.
-priv fn Lower.member(mut w: Lower, m: Module, wasm: [u8], func: u32, starts: [u32; 11]) -> NodeId fails { Unsupported, Fault } {
+priv fn Lower.member(mut w: Lower, m: Module, wasm: [u8], func: u32, starts: [u32; 8]) -> NodeId fails { Unsupported, Fault } {
     let t = m.func_type(func)
     w.start_body()
     w.variables = w.group.places(m.params(t))
     let next = starts
     for ty in declared(m, wasm, func) {
-        w.variables.push(next[ty.index()])
-        next[ty.index()] += 1
+        w.variables.push(next[ty.shape()])
+        next[ty.shape()] += 1
     }
     let body = w.body_of(m, wasm, func, t)?
     if last_node(w.ir, body.list) is .Some(last) && last.kind == LOOP {

@@ -389,7 +389,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         TUPLE => e.scan_list(ir, list_id(n.a))
         DOUBLE => e.scan_list(ir, list_id(n.b))
         THROW => e.scan_list(ir, list_id(n.b))
-        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | SOME | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
             if n.kind != SELECT && (ir.memory_of(node_id(n.a)) == 0 || n.kind == MEM_COPY && ir.memory_of(node_id(n.b)) == 0) { e.uses_memory = true }
@@ -599,7 +599,7 @@ priv fn reads_memory(ir: Arena, value: NodeId) -> bool {
             || operands & 2 != 0 && reads_memory(ir, node_id(n.b)) || operands & 4 != 0 && reads_memory(ir, node_id(n.c))
     }
     match n.kind {
-        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | FAR | NARROW | ALIGN => reads_memory(ir, node_id(n.a))
+        0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | FAR | NARROW | ALIGN | SOME => reads_memory(ir, node_id(n.a))
         SELECT => reads_memory(ir, node_id(n.a)) || reads_memory(ir, node_id(n.b)) || reads_memory(ir, node_id(n.c))
         I32 | I64 | F32 | F64 | LOCAL | SLOT | GLOBAL | MEM_SIZE => false
         _ => true
@@ -788,6 +788,11 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         MEM_SIZE => e.pages(n.a)
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
+        SOME => {
+            e.put(match n.b { 1 => "some64(", 5 => "some_exception(", _ => "some32(" })
+            e.value(ir, node_id(n.a))
+            e.put(")")
+        }
         ATOMIC => e.atomic(ir, n)
         DOUBLE => {
             e.put(DOUBLES_OF[n.a - 19])

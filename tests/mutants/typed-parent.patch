@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -545,7 +545,7 @@ fn Module.choices(m: Module, way: u32, mut found: Vec<Entry>) {
+     if way & 1 == 0 {
+         for e in m.table { if m.is_below(m.funcs[e.func], way >> 1) { found.push(e) } }
+     } else {
+-        for func in m.targets { if m.is_below(m.funcs[func], way >> 1) { found.push(Entry { index: func + 1, func }) } }
++        for func in m.targets { if m.funcs[func] == way >> 1 { found.push(Entry { index: func + 1, func }) } }
+     }
+ }
+ 

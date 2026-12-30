@@ -146,7 +146,7 @@ priv fn Lower.raise(mut w: Lower, m: Module, tag: Tag, types: Span) {
         } else {
             if ty == .F32 { id = w.ir.node(Node { kind: 0xbc, a: id.raw }) }
             if ty == .F64 { id = w.ir.node(Node { kind: 0xbd, a: id.raw }) }
-            if ty is .I32 | .F32 | .FuncRef { id = w.ir.node(Node { kind: 0xad, a: id.raw }) }
+            if ty.place() == 0 || ty == .F32 { id = w.ir.node(Node { kind: 0xad, a: id.raw }) }
             w.ir.set_item(words, word, id)
         }
         word += words_of(ty)
@@ -158,7 +158,7 @@ priv fn Lower.raise(mut w: Lower, m: Module, tag: Tag, types: Span) {
 /// The value of type `ty` that begins at `word` in the exception.
 priv fn Lower.thrown_value(mut w: Lower, ty: Ty, word: u32) -> NodeId {
     let id = w.ir.node(Node { kind: THROWN_VALUE, a: word })
-    if ty is .I32 | .F32 | .FuncRef { id = w.ir.node(Node { kind: 0xa7, a: id.raw }) }
+    if ty.place() == 0 || ty == .F32 { id = w.ir.node(Node { kind: 0xa7, a: id.raw }) }
     if ty == .F32 { id = w.ir.node(Node { kind: 0xbe, a: id.raw }) }
     if ty == .F64 { id = w.ir.node(Node { kind: 0xbf, a: id.raw }) }
     if ty == .V128 {
