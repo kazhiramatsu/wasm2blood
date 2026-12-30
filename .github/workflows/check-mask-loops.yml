@@ -1,0 +1,37 @@
+name: Check loop release and all three comparison regressions
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Compare masks, signed zeros, infinities and byte products
+        run: ./harness.sh spec zeros extremes loops combined simd_f32x4_cmp simd_f64x2_cmp
+      - name: Require a wrong answer for each isolated mutation on ARM
+        if: ${{ runner.arch == 'ARM64' && !cancelled() }}
+        run: |
+          for name in compare-lanes compare-infinity compare-inline-mask; do
+            git apply "tests/mutants/$name.patch"
+            ./harness.sh spec --mode strict zeros > wrong.log 2>&1 || :
+            git apply -R "tests/mutants/$name.patch"
+            echo "$name"
+            grep '^FAILED .* gave ' wrong.log | grep -v ' gave crash:' | head -12 || :
+            test "$(grep '^FAILED .* gave ' wrong.log | grep -cv ' gave crash:' || :)" -gt 0
+          done
+      - name: All harness checks including polling and the documented counter
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Compare the original failing seed in strict, state machine and shared modes
+        if: ${{ !cancelled() }}
+        run: |
+          ./harness.sh fuzz --seed 100 --mode strict
+          ./harness.sh fuzz --again --mode state_machines
+          ./harness.sh fuzz --again --mode shared
