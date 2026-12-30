@@ -216,11 +216,13 @@ fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> 
         for i in 0..g.at(start) { callers[g.at(start + 2 + i)] += 1 }
     }
     let seen: Vec<bool> = Vec.filled(count, false)
+    let open: Vec<bool> = Vec.filled(count, false)
     // The way from the root, with the number of the next call to follow.
     let path: Vec<Span> = []
     for root in m.imported()..count.to_u32() {
         if !live[root] || seen[root] { continue }
         seen[root] = true
+        open[root] = true
         path.push(Span { at: root, len: 0 })
         while !path.is_empty() {
             let last = path.len() - 1
@@ -232,19 +234,22 @@ fn marks(g: Calls, m: Module, live: Vec<bool>, outlined: Vec<bool>) -> Vec<u32> 
                 let to = g.at(start + 2 + next)
                 if to >= m.imported() && !seen[to] {
                     seen[to] = true
+                    open[to] = true
                     path.push(Span { at: to, len: 0 })
                 }
                 continue
             }
             path.truncate(last)
             let itself = false
+            // A function that is still open leads here: together they are a circle.
             if start != 0 {
                 for i in 0..g.at(start) {
                     let to = g.at(start + 2 + i)
-                    if to == func { itself = true }
+                    if open[to] { itself = true }
                     if chosen[to] == 2 { sizes[func] += sizes[to] }
                 }
             }
+            open[func] = false
             if !outlined[func] && !itself && (sizes[func] <= ALWAYS || callers[func] == 1 && sizes[func] <= ONCE) { chosen[func] = 2 }
         }
     }

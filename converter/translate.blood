@@ -135,9 +135,9 @@ priv fn choose_allocator(m: Module, wasm: [u8], g: Calls, options: Options) -> C
 
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
-    let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
+    let outlined: Vec<bool> = Vec.filled(m.funcs.len(), false)
     let marks = marks(g, m, live.funcs, outlined)
-    let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
+    let outlined_tables: Vec<bool> = []
     let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
     let data = data_pieces(m, wasm)
     let data_files = split_data(data)

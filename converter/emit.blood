@@ -642,6 +642,29 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.args(ir, list_id(n.b))
         }
         CALL_INDIRECT => {
+            if e.calls <= MAX_DIRECT {
+                let args = list_id(n.c)
+                let count = ir.count(args)
+                e.put("{ ")
+                for i in 0..count {
+                    e.put("let a")
+                    e.number(i)
+                    e.put(" = ")
+                    e.value(ir, ir.item(args, i))
+                    e.put("; ")
+                }
+                e.put("let at = ")
+                e.value(ir, node_id(n.b))
+                e.put("; xci")
+                e.number(n.a)
+                e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+                for i in 0..count {
+                    e.put(", a")
+                    e.number(i)
+                }
+                e.put(", at) }")
+                return
+            }
             e.put("ci")
             e.number(n.a)
             e.context()
