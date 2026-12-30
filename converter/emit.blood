@@ -795,13 +795,19 @@ priv fn Emit.list(mut e: Emit, ir: Arena, values: ListId) {
     }
 }
 
+priv fn Emit.global_field(mut e: Emit, n: Node) {
+    if n.c != 0 { e.put(grouped_global(n.a, n.c)) } else {
+        e.put("g.g")
+        e.number(n.a)
+    }
+}
+
 fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
         I64 => e.long(bits_of(n))
         F32 | F64 => e.float(n.kind, bits_of(n))
         GLOBAL => {
-            e.put("g.g")
-            e.number(n.a)
+            e.global_field(n)
             // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
             if n.b == 1 { e.put(".clone()") }
         }
@@ -1435,8 +1441,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.value(ir, node_id(n.c))
         }
         SET_GLOBAL => {
-            e.put("g.g")
-            e.number(n.a)
+            e.global_field(n)
             e.put(" = ")
             e.value(ir, node_id(n.b))
         }
