@@ -70,7 +70,7 @@ fn modes(group: str) -> Vec<Mode> {
         Mode { name: "state_machines", arguments: ["--strict", "--restructure", "--state-machines"] }
         Mode { name: X64, arguments: ["--x64"] }
     ]
-    if group == "fuzz" { all.push(Mode { name: "shared", arguments: ["--shared", "--restructure", "--collect-often"] }) }
+    if group == "fuzz" { all.push(Mode { name: "shared", arguments: ["--shared", "--strict", "--collect-often"] }) }
     all
 }
 /// Of these, only the module is at hand, not the source it was made from, so there is no native program.
