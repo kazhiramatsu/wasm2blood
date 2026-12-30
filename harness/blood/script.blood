@@ -155,15 +155,19 @@ priv fn Tools.scripts(t: Tools, from: Vec<str>, to: str, only: Vec<str>) -> Vec<
     let files: Vec<str> = []
     for part in from { if part.ends_with(".wast") { files.push(part.clone()) } else { for file in names(part) { files.push("$part/$file") } } }
     let commands: Vec<Program> = []
+    let used: Set<str> = Set.new()
     for path in files {
         if !path.ends_with(".wast") { continue }
         let file = file_name(path)
         let name = file[0..file.len() - 5].clone()
         if !only.is_empty() && !only.contains(name) { continue }
+        // Two folders may have a file of the same name.
+        while used.contains(name) { name.push("-more") }
+        used.insert(name.clone())
         commands.push(t.wasm_tools(["json-from-wast", "--allow-confusing-unicode", "true", path.clone(), "-o", "$to/$name.json", "--wasm-dir", "$to"])?)
     }
     for done in t.batch(commands, 0)? { if !done.ok { fail Failure { message: done.err.clone() } } }
-    read_tests(to, only)?
+    read_tests(to, [])?
 }
 
 /// Runs many programs at once, as many as there are cores. Each may take `limit` nanoseconds, or any time if that is 0.
