@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -401,7 +401,7 @@
+@@ -399,7 +399,7 @@
  @inline(always) @overflow(wrap) priv fn i32x4_extadd_pairwise_i16x8_u(a: simd<u8, 16>) -> simd<u8, 16> { of_u32((u32s(a) & std.simd.u32x4.splat(65535u32)) + (u32s(a) >> std.simd.u32x4.splat(16u32))) }
  /// The nearest number that the smaller lane can hold.
  @inline(always) priv fn sat_i8(x: i16) -> u8 { (if x < -128i16 { -128i16 } else if x > 127i16 { 127i16 } else { x }).to_u8() }

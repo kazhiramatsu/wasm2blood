@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -223,7 +223,7 @@
+@@ -215,7 +215,7 @@
  @inline(always) @overflow(wrap) priv fn i8x16_shr_s(a: simd<u8, 16>, n: i32) -> simd<u8, 16> { of_i8(i8s(a) >> std.simd.i8x16.splat((n & 7i32).to_i8())) }
  @inline(always) @overflow(wrap) priv fn i8x16_shr_u(a: simd<u8, 16>, n: i32) -> simd<u8, 16> { a >> std.simd.u8x16.splat((n & 7i32).to_u8()) }
  @inline(always) @overflow(wrap) priv fn i16x8_shl(a: simd<u8, 16>, n: i32) -> simd<u8, 16> { of_i16(i16s(a) << std.simd.i16x8.splat((n & 15i32).to_i16())) }

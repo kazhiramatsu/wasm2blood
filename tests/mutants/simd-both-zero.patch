@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -207,7 +207,7 @@
+@@ -199,7 +199,7 @@
  /// Whether both lanes of 64 bits are 0. `or` of them would become one of vectors.
  @inline(always) priv fn both_zero(a: simd<u8, 16>) -> bool {
    let x: [u64; 2] = std.simd.u64x2.to_array(u64s(a))

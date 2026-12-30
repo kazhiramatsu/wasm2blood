@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -189,7 +189,7 @@
+@@ -181,7 +181,7 @@
  @inline(always) @overflow(wrap) priv fn dot_high_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
    let x: [i8; 16] = std.simd.i8x16.to_array(i8s(a))
    let y: [i8; 16] = std.simd.i8x16.to_array(i8s(b))
