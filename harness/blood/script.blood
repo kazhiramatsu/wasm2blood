@@ -117,11 +117,20 @@ fn Test.binary(t: Test, step: Step) -> Option<str> {
 
 /// Makes these files from the official tests, and says which of the modules that are meant to be invalid are valid by now.
 fn Tools.official_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
-    let (from, to) = (t.official(), t.programs("official"))
+    let from = t.official()
+    t.scripts([from.clone(), "$from/simd"], t.programs("official"), only)?
+}
+
+/// Those of this repository.
+fn Tools.own_tests(t: Tools, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
+    t.scripts([t.at("tests/scripts")], t.programs("scripts"), only)?
+}
+
+priv fn Tools.scripts(t: Tools, from: Vec<str>, to: str, only: Vec<str>) -> Vec<Test> needs { Machine } fails { Failure } {
     remove(to)?
     make_dir(to)?
     let commands: Vec<Program> = []
-    for part in [from, "$from/simd"] {
+    for part in from {
         for file in names(part) {
             if !file.ends_with(".wast") { continue }
             let name = file[0..file.len() - 5].clone()

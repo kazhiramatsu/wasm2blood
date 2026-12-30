@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -339,7 +339,7 @@
+@@ -386,7 +386,7 @@
  @inline(always) @overflow(wrap) priv fn i16x8_extmul_low_i8x16_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_i16(wide16_u(a, 0u64) * wide16_u(b, 0u64)) }
  @inline(always) @overflow(wrap) priv fn i16x8_extmul_high_i8x16_u(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_i16(wide16_u(a, 1u64) * wide16_u(b, 1u64)) }
  @inline(always) @overflow(wrap) priv fn i32x4_extmul_low_i16x8_s(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { of_i32(wide32_s(a, 0u64) * wide32_s(b, 0u64)) }

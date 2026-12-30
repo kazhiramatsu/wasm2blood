@@ -801,6 +801,19 @@ priv fn Body.binary(mut b: Body, ty: u8, depth: u64) {
 }
 
 priv fn Body.compare(mut b: Body, depth: u64) {
+    if b.types == 5 && b.below(4) == 0 && b.any_local(V128) is .Some(local) {
+        // Whether the lanes of a mask are both 0, which the converter writes together.
+        b.value(V128, depth)
+        b.value(V128, depth)
+        b.vector(214 + b.below(6).to_u8())
+        b.local(0x22, local)
+        let first = b.below(2).to_u8()
+        b.put([0xfd, 29, first])
+        b.local(0x20, local)
+        b.put([0xfd, 29, if b.below(5) == 0 { first } else { 1 - first }, 0x84])
+        match b.below(3) { 0 => b.out.push(0x50), 1 => b.put([0x42, 0, 0x52]), _ => b.put([0x42, 0, 0x51]) }
+        return
+    }
     let ty = b.number()
     let (first, count): (u8, u64) = match ty { I32 => (0x46, 10), I64 => (0x51, 10), F32 => (0x5b, 6), _ => (0x61, 6) }
     b.value(ty, depth)
@@ -814,7 +827,7 @@ const UNARY64: [u8; 6] = [0x79, 0x7a, 0x7b, 0xc2, 0xc3, 0xc4]
 priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
     if ty == V128 {
         let op = VECTOR[b.below(VECTOR.len())]
-        match b.below(8) {
+        match b.below(9) {
             0 => {
                 b.value(V128, depth)
                 b.value(V128, depth)
@@ -826,6 +839,7 @@ priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
                 b.value(I32, depth)
                 b.vector(SHIFTS[b.below(12)])
             }
+            3 => b.sums(depth)
             _ => {
                 if lanes_of(op) is .Some(_) && b.below(3) > 0 {
                     let ty = if lanes_of(op) == .Some(LANES32) && op != 94 || op == 95 { F32 } else { F64 }
@@ -855,6 +869,31 @@ priv fn Body.unary(mut b: Body, ty: u8, depth: u64) {
         b.value(if op == 0x50 { I64 } else { ty }, depth)
     }
     b.out.push(op)
+}
+
+/// Sums of bytes or of their products, which the converter writes together, and what looks like them.
+priv fn Body.sums(mut b: Body, depth: u64) {
+    let half = b.below(4).to_u8()
+    match b.below(3) {
+        0 => {
+            b.value(V128, depth)
+            b.vector(135 + half)
+            b.value(V128, depth)
+            b.vector(135 + if b.below(5) == 0 { b.below(4).to_u8() } else { half })
+            b.vector(186)
+            return
+        }
+        1 => {
+            b.value(V128, depth)
+            b.value(V128, depth)
+            b.vector(156 + half)
+        }
+        _ => {
+            b.value(V128, depth)
+            b.vector(124 + half / 2)
+        }
+    }
+    b.vector(126 + if b.below(5) == 0 { 1 - half / 2 } else { half / 2 })
 }
 
 /// A multiple of 0.5 from -8 to 7.5, for what rounds: most other numbers here are whole ones, or too large for a fraction.

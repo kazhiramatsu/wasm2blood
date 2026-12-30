@@ -1,6 +1,6 @@
 --- a/runtime/simd.blood
 +++ b/runtime/simd.blood
-@@ -392,7 +392,7 @@
+@@ -439,7 +439,7 @@
  /// and `q` are the two sides, and what is made of them has the right sign or is not a number either.
  @inline(always) priv fn f32x4_min(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
    let (x, y): (simd<f32, 4>, simd<f32, 4>) = (f32s(a), f32s(b))
