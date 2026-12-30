@@ -821,13 +821,15 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x23 => {
                 let global = r.u32()?
-                w.push(Node { kind: GLOBAL, a: global, b: if m.globals[global].ty == .V128 { 1 } else { 0 } }, m.globals[global].ty, Deps { memory: true }, 0)
+                let (at, group) = m.globals[global].position(global)
+                w.push(Node { kind: GLOBAL, a: at, b: if m.globals[global].ty == .V128 { 1 } else { 0 }, c: group }, m.globals[global].ty, Deps { memory: true }, 0)
             }
             0x24 => {
                 let global = r.u32()?
                 let value = w.pop().id
                 w.spill_memory(w.stack.len())
-                w.stmt(Node { kind: SET_GLOBAL, a: global, b: value.raw }, 0)
+                let (at, group) = m.globals[global].position(global)
+                w.stmt(Node { kind: SET_GLOBAL, a: at, b: value.raw, c: group }, 0)
             }
             0x25 => {
                 let table = r.u32()?

@@ -210,7 +210,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         for (name, _) in HEAP_FIELDS { out.push_str(", priv $name: i32") }
     }
     if p.exceptions { out.push_str(", priv thrown: Exception") }
-    for i in 0..p.module.globals.len() { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
+    for place in [AN_OBJECT, OF_HOST] {
+        if p.module.grouped[place] > 0 { out.push_str(", priv refs$place: Vec<${TYPE_NAMES[place]}>") }
+    }
+    for i in 0..p.module.globals.len() {
+        if p.module.globals[i].slot == 0 { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
+    }
     out.push_str(" }\n\n/// One instance of the module. Instances share nothing.\npub struct Instance { mem: Vec<u8>, g: G }\n\n")
 
     let initializer = initializer_of(p.module, wasm)
@@ -247,7 +252,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
     }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
+    for place in [AN_OBJECT, OF_HOST] {
+        let count = p.module.grouped[place]
+        if count > 0 { out.push_str(", refs$place: std.Vec.filled(${count}u64, ${TYPE_ZEROS[place]})") }
+    }
     for i in 0..p.module.globals.len() {
+        if p.module.globals[i].slot != 0 { continue }
         out.push_str(", g$i: ")
         let global = p.module.globals[i]
         out.push_str(global.init.first_text(global.ty))
@@ -439,12 +449,13 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         let global = p.module.globals[export.global]
         out.push_str("\n/// The global variable `")
         write_escaped(mut out, text_of(wasm, export.name))
-        out.push_str("`.\npub fn $ident(i: Instance) -> ${global.ty.name()} { i.g.g${export.global}")
+        let access = p.module.global_name(export.global)
+        out.push_str("`.\npub fn $ident(i: Instance) -> ${global.ty.name()} { i.$access")
         out.push_str(if global.ty == .V128 { ".clone() }\n" } else { " }\n" })
         if !global.mutable { continue }
         let setter = "set_$ident"
         while reserved.contains(hash_of(setter)) || !taken.insert(setter.clone()) { setter.push("_") }
-        out.push_str("pub fn $setter(mut i: Instance, value: ${global.ty.name()}) { i.g.g${export.global} = value }\n")
+        out.push_str("pub fn $setter(mut i: Instance, value: ${global.ty.name()}) { i.$access = value }\n")
     }
 }
 

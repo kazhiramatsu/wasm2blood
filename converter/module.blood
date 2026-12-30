@@ -23,7 +23,7 @@ fn FuncType.results_span(t: FuncType) -> Span { Span { at: t.at + t.params, len:
 pub struct Import { from: Span, name: Span }
 
 @derive(Copy)
-pub struct Global { ty: Ty, mutable: bool, init: Init }
+pub struct Global { ty: Ty, mutable: bool, init: Init, slot: u32 = 0 }
 
 /// The raw bits of a value. Only a `v128` has more than `low`.
 @derive(Copy, Eq, Ord)
@@ -112,6 +112,8 @@ pub struct Module {
     /// The imports that are no functions.
     hosts: Vec<Host> = []
     globals: Vec<Global> = []
+    /// Counts by storage type for modules with many globals of reference types.
+    grouped: [u32; 8] = [0u32; 8]
     bodies: Vec<Span> = []
     tables: Vec<Table> = []
     memories: Vec<Memory> = []
