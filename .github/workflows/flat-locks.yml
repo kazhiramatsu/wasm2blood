@@ -1,0 +1,33 @@
+name: Measure shared accesses inside a single state on ARM
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check one and two workers
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/emit.blood
+            ./harness.sh build-handshake "loop_$name"
+            ./harness.sh build-handshake "ping_$name"
+            ./harness.sh build-pair "pair_$name"
+          done
+          ./harness.sh compare-waits loop
+          ./harness.sh compare-waits ping
+          ./harness.sh compare-waits pair
+          for variant in before after; do
+            echo "$variant"
+            grep -E 'match pc|g.shared.state.with_mutex|rmw32_(in|held)|ld32_(in|held)' "target/harness/tests/handshake_pair_$variant/pair/code_0.blood" | cut -c1-140
+          done
+
