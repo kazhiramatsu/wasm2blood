@@ -603,6 +603,24 @@ test "a scoped fork borrows a handle before creating its own instance" {
     }
 }
 
+test "a shareable handle still requires release" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_release")?
+        let wasm = t.assemble("$dir/owner", "(module (memory 1 1 shared))")?
+        run(program(t.converter(), [wasm, "-o", "$dir/owner", "--shared"]))?
+        let build = t.prepare_workspace(dir, ["owner"], r#"namespace app
+pub fn main() {
+  let memory = owner.shared_memory(1, 1)
+  assert memory.pages() == 1
+}
+"#)?
+        let done = finish(build)?
+        if !done.err.contains("linear") { warn(done.err) }
+        assert !done.ok && done.err.contains("linear")
+    }
+}
+
 test "only the selected memory and file helpers take names away from exports" {
     provide { Machine } {
         let t = tools()
