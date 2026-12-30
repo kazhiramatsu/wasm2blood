@@ -163,7 +163,8 @@ memory.release()
 - Each call to `new_in` installs the active data segments and runs the start function again. This can overwrite bytes another worker has written. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Ordinary loads and stores take it too, so concurrent access costs more. `memory.atomic.wait32` and `wait64` release it while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
 - Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut ram => let n = shared_len(ram); use_bytes(mut ram.bytes[0..n]) }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
-- `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast`, `--malloc-fns`, WASI and wasmify callbacks. The host must supply any thread creation API.
+- `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
+- [WASI](#wasi) calls and `wasmify.callback_invoke` release the memory lock before calling the host. For example, one worker can read the memory while another waits for input. The higher-level `protoc` plugin still expects ordinary instances.
 
 Without `--shared`, an instance runs on one thread with its own memory. All atomic instructions are available without locking. A notification returns 0. A wait returns 1 on mismatch or 2 immediately for a finite timeout. An indefinite wait on a matching value traps.
 
@@ -193,6 +194,7 @@ app.close_files(mut i)
 - The module sees nothing else: `..`, absolute names and symbolic links that lead out of a directory are refused. It also cannot change anything in a directory without `writable: true`.
 - As files go through Blood's own service, `provide { std.sys.MemFs() }` keeps them in memory, for tests for example.
 - `close_files` closes what the module has left open. Without directories, there is nothing to close.
+- With [`--shared`](#threads), pass directories to `new` or `new_in(memory, directories)` for each instance. Sharing bytes gives another instance no file descriptors or directory permissions. For modules that can open files, `close_instance(move i)` needs `std.sys.Fs` and closes any remaining files itself.
 - The converter looks at every name on the way before it opens a file. If **another program** replaces a directory by a symbolic link in between, the module can get out. So do not give it directories that somebody else can write to whom you do not trust.
 - The time of the last access is always 0, and `fd_allocate` only makes a file longer, without reserving space.
 
