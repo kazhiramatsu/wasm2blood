@@ -292,20 +292,40 @@ fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>) {
     }
 }
 
-/// Browser modules import a global for every string. A `let` for each would nest too deeply
-/// for Blood. Write straight into `G`, in import order, then evaluate the initializers once.
-fn write_initializers(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) {
-    for h in 0..m.hosts.len() {
-        if m.hosts[h].item is .Global(index) { out.push_str("  g.g$index = ${names[m.imports.len() + h]}()\n") }
-    }
+/// Browser modules import a global for every string. Initialize them in order and
+/// keep the ownership analysis of one function from having to cover several MB.
+/// Returns the number of helpers, or zero when writing directly inside `new`.
+fn write_globals(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str>) -> u64 {
+    let (h, start, parts) = (0u64, 0u64, 0u64)
     for i in 0..m.globals.len() {
-        if m.globals[i].init is .Code(code) {
-            // Temporaries for objects are only needed by this expression.
-            out.push_str("  {\n")
-            let text = m.code_text(wasm, code, mut out)
-            out.push_str("  g.g$i = $text\n  }\n")
+        let g = m.globals[i]
+        if g.init is .Known(_) { continue }
+        if m.globals.len() > MAX_LETS && (parts == 0 || out.len() - start >= 32768) {
+            if parts > 0 { out.push_str("}\n\n") }
+            start = out.len()
+            out.push_str("priv fn init_$parts(mut mem: [u8], mut g: G) {\n")
+            parts += 1
+        }
+        match g.init {
+            .Known(_) => ()
+            .Import => {
+                while m.hosts[h].item != .Global(i.to_u32()) { h += 1 }
+                out.push_str("  g.g$i = ${names[m.imports.len() + h]}()\n")
+                h += 1
+            }
+            .Code(code) => {
+                // Temporaries for objects are only needed by this expression.
+                out.push_str("  {\n")
+                let text = m.code_text(wasm, code, mut out)
+                out.push_str("  g.g$i = $text\n  }\n")
+            }
         }
     }
+    if parts > 0 { out.push_str("}\n\n") }
+    parts
+}
+
+fn write_tables(mut out: std.bytes.Bytes, m: Module, wasm: [u8]) {
     for i in 0..m.tables.len() {
         if !m.kept[i] { continue }
         if m.tables[i].init is .Code(code) {
