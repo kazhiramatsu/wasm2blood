@@ -75,6 +75,9 @@ pub struct Emit {
     /// What may come back with an exception, and how many values of 64 bits that has.
     throws: Reached
     exception_words: u32
+    /// What may collect objects, and 1 if there are any; see [[Lower]].
+    collects: Reached
+    shift: u32
     /// The next function needs an `f`.
     through_f: bool = false
     /// It is the `t` of a group with this type; see tails.blood.
@@ -161,6 +164,7 @@ fn write_signature(mut out: std.bytes.Bytes, m: Module, name: str, index: Option
     out.push_str("(")
     out.push_str(memory)
     out.push_str(": [u8], mut g: G")
+    if asks.collects { out.push_str(", sp: i32") }
     out.push_str(first)
     for i in 0..t.params {
         out.push_str(", p")
@@ -192,7 +196,7 @@ fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, as
     write_signature(mut out, m, "f", .Some(func), "mut m", "", "", t, asks)
     out.push_str(" x")
     out.push_u64(func.to_u64())
-    out.push_str("(move m, mut g")
+    out.push_str(if asks.collects { "(move m, mut g, sp" } else { "(move m, mut g" })
     write_arguments(mut out, t)
     out.push_str(if asks.throws { ")? }\n" } else { ") }\n" })
 }
@@ -293,7 +297,7 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
         }
     }
     for i in 0..e.slots.len() {
-        for k in 0u8..6u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
+        for k in 0u8..8u8 { if e.slots[i] >> k & 1 != 0 { e.variables.push(Variable { name: 's', index: i.to_u32(), ty: TYPES[k] }) } }
     }
     let count = e.variables.len()
     let size: u64 = if count > MAX_LETS { LET_GROUP } else { 1 }
@@ -389,7 +393,20 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         TUPLE => e.scan_list(ir, list_id(n.a))
         DOUBLE => e.scan_list(ir, list_id(n.b))
         THROW => e.scan_list(ir, list_id(n.b))
-        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | SOME | EVAL | RETURN | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        TRY_CALL | THROW_REF | TAG_OF | MEM_GROW | IN_MEMORY | FAR | NARROW | ALIGN | SOME | EVAL | RETURN | TO_ANY | HOMES | PART | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 => e.scan(ir, node_id(n.a))
+        FIELD | IS | TO_EXTERN | SAVE | ELEMENT | SET_FIELD => {
+            e.uses_memory = true
+            if n.a != NOTHING_HELD { e.scan(ir, node_id(n.a)) }
+            if n.kind == ELEMENT || n.kind == SET_FIELD { e.scan(ir, node_id(n.b)) }
+        }
+        SET_ELEMENT | ARRAY_FILL | ARRAY_COPY | ARRAY_DATA | ARRAY_ITEMS | MORE => {
+            e.uses_memory = true
+            e.scan_list(ir, list_id(n.a))
+        }
+        NEW => {
+            e.mark_slot(Node { kind: SLOT, a: n.a, b: AN_OBJECT.to_u32() })
+            e.scan_list(ir, list_id(n.c))
+        }
         SET_GLOBAL | BR_IF => e.scan(ir, node_id(n.b))
         SELECT | MEM_COPY | MEM_FILL => {
             if n.kind != SELECT && (ir.memory_of(node_id(n.a)) == 0 || n.kind == MEM_COPY && ir.memory_of(node_id(n.b)) == 0) { e.uses_memory = true }
@@ -452,7 +469,7 @@ fn Emit.line(mut e: Emit) {
 }
 
 @inline
-priv fn Emit.slot(mut e: Emit, n: Node) {
+fn Emit.slot(mut e: Emit, n: Node) {
     e.put("s")
     e.number(n.a)
     e.put(TYPE_WORDS[n.b])
@@ -474,7 +491,7 @@ priv fn Emit.close(mut e: Emit, cost: u32) {
 // ---- expressions ----
 
 priv fn is_bool(n: Node) -> bool {
-    n.kind >= 0x45 && n.kind <= 0x66 || n.kind == CAUGHT
+    n.kind >= 0x45 && n.kind <= 0x66 || n.kind == CAUGHT || n.kind == IS
 }
 
 const COMPARISONS: [str; 10] = [" == ", " != ", " < ", " < ", " > ", " > ", " <= ", " <= ", " >= ", " >= "]
@@ -519,6 +536,8 @@ priv fn Emit.cond(mut e: Emit, ir: Arena, id: NodeId) {
         e.value(ir, b)
     } else if op == CAUGHT {
         e.put("ex")
+    } else if op == IS {
+        e.is(ir, n)
     } else {
         e.value(ir, id)
         e.put(" != 0")
@@ -542,7 +561,7 @@ priv fn Emit.unsigned(mut e: Emit, wide: bool) { e.put(if wide { ".to_u64()" } e
 priv fn Emit.signed(mut e: Emit, wide: bool) { e.put(if wide { ".to_i64()" } else { ".to_i32()" }) }
 
 /// Calls `x` and hands it the view of the memory, which must not be in use for the arguments any more.
-priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
+priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId, extent: u32) {
     let count = ir.count(args)
     let early = false
     for i in 0..count { if reads_memory(ir, ir.item(args, i)) { early = true } }
@@ -559,6 +578,7 @@ priv fn Emit.call(mut e: Emit, ir: Arena, func: u32, args: ListId) {
     e.put("x")
     e.number(func)
     e.put(if e.uses_memory { "(move pass(mut m), mut g" } else { "(move pass(mut w), mut g" })
+    if e.collects.func(func) { e.homes(extent) }
     if !early {
         e.args(ir, args, func)
         e.outcome(e.throws.func(func))
@@ -615,7 +635,7 @@ priv fn Emit.args(mut e: Emit, ir: Arena, args: ListId, func: u32) {
 }
 
 /// The memory and the globals, which every call passes on.
-priv fn Emit.context(mut e: Emit) { e.put(if e.uses_memory { "(mut m, mut g" } else { "(mut w, mut g" }) }
+fn Emit.context(mut e: Emit) { e.put(if e.uses_memory { "(mut m, mut g" } else { "(mut w, mut g" }) }
 
 priv fn bits_of(n: Node) -> u64 { n.a.to_u64() | n.b.to_u64() << 32 }
 
@@ -775,7 +795,7 @@ priv fn Emit.list(mut e: Emit, ir: Arena, values: ListId) {
     }
 }
 
-priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
+fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
     match n.kind {
         I64 => e.long(bits_of(n))
         F32 | F64 => e.float(n.kind, bits_of(n))
@@ -789,7 +809,7 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
         SOME => {
-            e.put(match n.b { 1 => "some64(", 5 => "some_exception(", _ => "some32(" })
+            e.put(match n.b { 7 => "some64(", 5 => "some_exception(", _ => "some32(" })
             e.value(ir, node_id(n.a))
             e.put(")")
         }
@@ -817,13 +837,13 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(")")
         }
         MEM_GROW => {
-            if n.b == 0 {
+            if n.b == e.shift {
                 e.put("grow(mut g, ")
             } else {
                 e.put("grow_other(mut ")
                 e.pages(n.b)
                 e.put(", g.max_pages")
-                e.number(n.b)
+                e.number(n.b - e.shift)
                 e.put(", ")
             }
             e.value(ir, node_id(n.a))
@@ -840,12 +860,13 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         }
         CALL => {
             if n.a == e.func || n.a >= e.imported && e.calls <= MAX_DIRECT {
-                e.call(ir, n.a, list_id(n.b))
+                e.call(ir, n.a, list_id(n.b), n.c)
                 return
             }
             e.put("f")
             e.number(n.a)
             e.context()
+            if e.collects.func(n.a) { e.homes(n.c) }
             e.args(ir, list_id(n.b), n.a)
             e.outcome(e.throws.func(n.a))
         }
@@ -853,8 +874,10 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(if n.a & 1 == 0 { "ci" } else { "cr" })
             e.number(n.a >> 1)
             e.context()
+            let index = ir.get(node_id(n.b))
+            if e.collects.way(n.a) { e.homes(if index.kind == HOMES { index.b } else { 0 }) }
             e.put(", ")
-            e.value(ir, node_id(n.b))
+            e.value(ir, node_id(if index.kind == HOMES { index.a } else { n.b }))
             e.args(ir, list_id(n.c), NO_FUNCTION)
             e.outcome(e.throws.way(n.a))
         }
@@ -902,6 +925,12 @@ priv fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         0xd1 | 0xd3 => e.converted(ir, n, ".to_u32().to_i32()")
         0xd4 | 0xd6 => e.converted(ir, n, ".to_i64()")
         0xd5 | 0xd7 => e.converted(ir, n, ".to_u64().to_i64()")
+        FIELD | ELEMENT | TO_ANY | TO_EXTERN => e.of_object(ir, n)
+        IS => {
+            e.put("(if ")
+            e.is(ir, n)
+            e.put(" { 1i32 } else { 0i32 })")
+        }
         // A statement in value position.
         _ => { assert false }
     }
@@ -1229,12 +1258,12 @@ fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
     e.put(if memory == 0 { "m" } else { "g.m" })
-    if memory > 0 { e.number(memory) }
+    if memory > 0 { e.number(memory - e.shift) }
 }
 
 priv fn Emit.pages(mut e: Emit, memory: u32) {
     e.put("g.pages")
-    if memory > 0 { e.number(memory) }
+    if memory > e.shift { e.number(memory - e.shift) }
 }
 
 /// add sub mul div_s div_u rem_s rem_u and or xor shl shr_s
@@ -1245,7 +1274,7 @@ priv fn is_integer(n: Node, value: u64) -> bool {
     n.kind == I32 && n.a == value.to_u32() || n.kind == I64 && bits_of(n) == value
 }
 
-priv fn Emit.infix(mut e: Emit, ir: Arena, a: NodeId, op: str, b: NodeId) {
+fn Emit.infix(mut e: Emit, ir: Arena, a: NodeId, op: str, b: NodeId) {
     e.value(ir, a)
     e.put(op)
     e.value(ir, b)
@@ -1451,14 +1480,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(", g.t")
                 e.number(n.c)
             }
-            if n.kind == TABLE_INIT {
-                e.put(if n.c == DROPPED { ", [], 0i32" } else { ", ITEMS_" })
-                if n.c != DROPPED {
-                    e.number(n.c)
-                    e.put(", g.e")
-                    e.number(n.c)
-                }
-            }
+            if n.kind == TABLE_INIT { e.items(n.c & ~COMPUTED, n.c == DROPPED, n.c & COMPUTED != 0) }
             let operands = list_id(n.a)
             for i in 0u32..3 {
                 e.put(", ")
@@ -1544,6 +1566,9 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put("assert g.thrown.tag != 0i32")
         }
         FAIL => e.put("fail Thrown.Thrown")
+        NEW => e.new_object(ir, n)
+        SAVE => e.save(ir, n)
+        SET_FIELD | SET_ELEMENT | ARRAY_FILL | ARRAY_COPY | ARRAY_DATA | ARRAY_ITEMS => e.change_object(ir, n)
         // A value in statement position.
         _ => { assert false }
     }

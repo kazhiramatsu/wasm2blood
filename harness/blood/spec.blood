@@ -251,11 +251,16 @@ priv fn argument(c: Constant) -> Option<str> {
         "f64" => .Some(", std.f64.from_bits(std.u64.black_box(${low}u64))")
         "externref" => .Some(", ${low}u64.to_i64()")
         // The only one that a script can give.
-        "funcref" | "nullfuncref" | "anyref" | "nullref" => if low == 0 { .Some(", 0i32") } else { .None }
+        "funcref" | "nullfuncref" | "nullref" => if low == 0 { .Some(", 0i32") } else { .None }
+        // One that is not null is a thing of the host. It has the same number as an `externref`.
+        "anyref" => if low == 0 { .Some(", 0i32") } else { .Some(", $FROM_HOST${Constant { kind: "externref", ..c.clone() }.pattern()?.want.low}") }
         "exnref" => if low == 0 { .Some(", PACKAGE.NO_EXCEPTION") } else { .None }
         _ => .Some(", v128(${low}u64, ${high}u64)")
     }
 }
+
+/// The variable for such a thing, up to its number.
+const FROM_HOST: str = "from_host"
 
 const KINDS: [(str, u8); 17] = [
     ("i32", I32), ("i64", I64), ("f32", F32), ("f64", F64), ("v128", V128), ("funcref", FUNCREF), ("externref", EXTERNREF), ("exnref", EXNREF)
@@ -442,7 +447,11 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                     else if step.text.starts_with("out of bounds memory") || step.text == "out of bounds" || step.text == "unaligned atomic" { .Some(.Unchecked) }
                     else { .Some(.Trap) }
                 match (arguments, expect) {
-                    (.Some(a), .Some(expect)) => s.units[unit].calls.push(Call { line: step.line, code: "PACKAGE.$name(mut i$a)", results, expect, throws })
+                    (.Some(a), .Some(expect)) => {
+                        let code = "PACKAGE.$name(mut i$a)"
+                        if cut(a, FROM_HOST) is .Some((_, number)) { code = "{ let $FROM_HOST$number: i32 = PACKAGE.from_host(mut i, ${number}i64); $code }" }
+                        s.units[unit].calls.push(Call { line: step.line, code, results, expect, throws })
+                    }
                     _ => o.skip("reference types")
                 }
             }

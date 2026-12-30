@@ -24,7 +24,7 @@ pub struct Deps {
 }
 
 @inline
-priv fn Deps.union(a: Deps, b: Deps) -> Deps {
+fn Deps.union(a: Deps, b: Deps) -> Deps {
     Deps { locals: a.locals | b.locals, slots: a.slots | b.slots, memory: a.memory || b.memory }
 }
 
@@ -108,7 +108,12 @@ pub struct Lower {
     priv cases: Vec<Case> = []
     priv arms: Vec<NodeId> = []
     priv labels: u32 = 0
-    priv structure: Structure = Structure {}
+    structure: Structure = Structure {}
+    /// What may collect objects.
+    collects: Reached
+    roots: Roots = Roots {}
+    /// 1 if there are objects. They are in the first view then, and the memories of the module have numbers from 1 on in the IR.
+    shift: u32 = 0
 }
 
 /// Forgets the last function.
@@ -197,14 +202,14 @@ fn Lower.with_zeros(mut w: Lower, body: ListId) -> ListId {
     all
 }
 
-priv fn Lower.zero(mut w: Lower, ty: Ty) -> NodeId {
+fn Lower.zero(mut w: Lower, ty: Ty) -> NodeId {
     match ty {
         .V128 => {
             let bits = w.quarters(Bits { low: 0, high: 0 })
             w.ir.node(Node { kind: VECTOR + V128_CONST, a: bits.raw })
         }
         .ExnRef => w.ir.node(Node { kind: NO_EXCEPTION })
-        _ => w.ir.node(Node { kind: match ty.place() { 0 => I32, 1 => I64, 2 => F32, _ => F64 } })
+        _ => w.ir.node(Node { kind: match ty.place() { 0 | AN_OBJECT => I32, 1 | OF_HOST => I64, 2 => F32, _ => F64 } })
     }
 }
 
@@ -218,7 +223,7 @@ fn Lower.push(mut w: Lower, node: Node, ty: Ty, deps: Deps, depth: u8) {
 }
 
 @inline
-priv fn Lower.push_constant(mut w: Lower, node: Node, ty: Ty) {
+fn Lower.push_constant(mut w: Lower, node: Node, ty: Ty) {
     let id = w.ir.node(node)
     w.stack.push(Operand { id, ty, deps: Deps {}, depth: 0, constant: true })
 }
@@ -257,7 +262,7 @@ fn Lower.binary(mut w: Lower, op: u32, ty: Ty, traps: bool) {
 // ---- spilling ----
 
 /// Saves entries below `slot` that still read its old value.
-priv fn Lower.free_slot(mut w: Lower, slot: u32) {
+fn Lower.free_slot(mut w: Lower, slot: u32) {
     let mask = bit(slot)
     let below = if slot < w.stack.len() { slot.to_u64() } else { w.stack.len() }
     for i in 0..below { if w.stack[i].deps.slots & mask != 0 { w.spill(i) } }
@@ -808,8 +813,11 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0x1b => w.select()
             0x1c => {
                 let _ = r.u32()?
-                if !m.value_type(mut r)?.is_known() { fail Unsupported { why: .ValueType } }
+                let ty = m.value_type(mut r)?
+                if !ty.is_known() { fail Unsupported { why: .ValueType } }
                 w.select()
+                // Each of the two may be narrower.
+                w.stack[w.stack.len() - 1].ty = ty
             }
             0x23 => {
                 let global = r.u32()?
@@ -837,7 +845,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0xd0 => {
                 let ty = m.heap_type(mut r)?
                 if !ty.is_known() { fail Unsupported { why: .ValueType } }
-                w.push_constant(Node { kind: match ty.place() { 1 => I64, 5 => NO_EXCEPTION, _ => I32 } }, ty)
+                w.push_constant(Node { kind: match ty.place() { OF_HOST => I64, 5 => NO_EXCEPTION, _ => I32 } }, ty)
             }
             0xd1 => {
                 let value = w.pop()
@@ -847,7 +855,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             CALL_REF | RETURN_CALL_REF | REF_EQ | REF_AS_NON_NULL | BR_ON_NULL | BR_ON_NON_NULL => { if !w.reference(m, mut r, op)? { return .DeadCode } }
             0x3f => {
                 let memory = r.u32()?
-                w.push(Node { kind: MEM_SIZE, a: memory }, .I32, Deps { memory: true }, 0)
+                w.push(Node { kind: MEM_SIZE, a: memory + w.shift }, .I32, Deps { memory: true }, 0)
                 if m.memories[memory].wide { w.unary(I64_EXTEND_U, .I64, false) }
             }
             0x40 => {
@@ -855,9 +863,10 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 let wide = m.memories[memory].wide
                 let pages = w.narrow(w.pop().id, wide)
                 w.spill_memory(w.stack.len())
-                w.grown(Node { kind: MEM_GROW, a: pages.raw, b: memory }, wide)
+                w.grown(Node { kind: MEM_GROW, a: pages.raw, b: memory + w.shift }, wide)
             }
             0xfc => w.prefixed(m, mut r)?
+            0xfb => w.object(m, mut r)?
             0xfd => w.vector(m, mut r)?
             0xfe => { if !w.atomic(m, mut r)? { return .DeadCode } }
             _ => fail Unsupported { why: Reason.from_opcode(op) }
@@ -895,11 +904,11 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
 
 /// Blood does not let an argument read `g.m1` beside `mut g.m1`, unlike `m` beside `mut m`. What does so goes into variables first.
 @inline
-fn Lower.before_change(mut w: Lower, memory: u32) { if memory != 0 { w.spill_memory(w.stack.len()) } }
+fn Lower.before_change(mut w: Lower, memory: u32) { if memory + w.shift != 0 { w.spill_memory(w.stack.len()) } }
 
 @inline
 priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
-    if memory == 0 { address } else { w.ir.node(Node { kind: IN_MEMORY, a: address.raw, b: memory }) }
+    if memory + w.shift == 0 { address } else { w.ir.node(Node { kind: IN_MEMORY, a: address.raw, b: memory + w.shift }) }
 }
 
 /// The address and the offset for the runtime. If any memory is wide, that takes addresses of 64 bits, and offsets still have 32.
@@ -985,14 +994,13 @@ priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Uns
     match op {
         12 => {
             let table = r.u32()?
-            let s = m.elements[first]
-            let left = s.mode == .Passive && s.items.len > 0
+            let left = m.is_kept(first.to_u64())
+            if left && m.elements[first].computed { first |= COMPUTED }
             w.table_statement(TABLE_INIT, table, if left { first } else { DROPPED }, [m.tables[table].wide, false, false])
         }
         13 => {
-            let s = m.elements[first]
             // The others are gone from the start.
-            if m.keeps && s.mode == .Passive && s.items.len > 0 { w.stmt(Node { kind: ELEM_DROP, a: first }, 0) }
+            if m.is_kept(first.to_u64()) { w.stmt(Node { kind: ELEM_DROP, a: first }, 0) }
         }
         14 => {
             let from = r.u32()?
@@ -1157,6 +1165,7 @@ priv fn skip_immediates(mut r: Reader, op: u8) fails { Unsupported, Fault } {
             if form is .Lane | .LoadLane | .StoreLane { let _ = r.byte()? }
             if form is .Const | .Shuffle { let _ = r.bits()? }
         }
+        0xfb => skip_object(mut r)?
         0xfe => skip_atomic(mut r)?
         _ => fail Unsupported { why: Reason.from_opcode(op) }
     }
