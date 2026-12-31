@@ -176,7 +176,7 @@ wasm2blood reader.wasm --shared-with vault -o reader
 wasm2blood writer.wasm --shared-with vault -o writer
 ```
 
-Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)` and `writer.new_in(memory)`. A notification from either module can now wake a waiter in the other. The address width must match, the memory must have at least the requested initial size, and its maximum must fit each module's limit. `--shared-with` adds the dependency to a new `package.blood`. In an existing manifest, add `Dep { name: "vault", caps: [] }` to `deps` yourself.
+Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)` and `writer.new_in(memory)`. A notification from either module can now wake a waiter in the other. When upgrading, regenerate the package that owns the memory along with the clients so it provides the same lock and slice methods. The address width must match, the memory must have at least the requested initial size, and its maximum must fit each module's limit. `--shared-with` adds the dependency to a new `package.blood`. In an existing manifest, add `Dep { name: "vault", caps: [] }` to `deps` yourself.
 
 - `new()` creates a fresh memory with the module's own limits, even in a package generated with `--shared-with`. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
@@ -203,6 +203,8 @@ Allowing short conditional branches under the lock reduced the number of lock ac
 | [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52881130039/job/163709848324) | 74.92 ms | 35.89 ms | 579.31 M | 301.10 M |
 
 Keeping local expressions in the scalar loads and stores saved another 4% of the instructions in a separate comparison. Over 21 runs the median fell from 48.73 to 46.41 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723883989) and from 35.28 to 33.61 ms on a [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723884358). Peak memory changed from 3.85 to 3.83 MB and from 4.59 to 4.61 MB respectively.
+
+Borrowing the visible bytes directly inside the lock raised the number of groups that fit in one generated function from 96 to 224. Each lock still covers at most 64 statements. Over 21 runs, the same two decompressions took 46.27 ms before and 33.66 ms after on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52888792175/job/163735455181). The instruction count fell from 261.17 to 204.64 million and peak memory from 3.83 to 3.76 MB. On an [EPYC 9V45](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52888792175/job/163735455981), the median time fell from 29.77 to 21.83 ms and peak memory from 4.61 to 4.49 MB.
 
 <details>
 <summary>Grouping short loop iterations</summary>

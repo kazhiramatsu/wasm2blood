@@ -49,6 +49,13 @@ pub fn SharedMemory.grow(m: SharedMemory, count: i32) -> i32 {
   }
 }
 
+/// Borrow only the pages already in use, for the lifetime of the lock.
+@inline(always)
+pub fn SharedBytes.visible_bytes(mut ram: SharedBytes) -> [u8] from { ram } {
+  let used = ram.pages.to_u32().to_u64() << 16u64
+  own(mut ram.bytes[0..used])
+}
+
 /// Lend only the visible bytes while holding the lock. No package importing
 /// the memory can change the page count, reserved area or wait queue here.
 @inline(always)
