@@ -1,9 +1,10 @@
-// What Wasmtime answers, for `./harness.sh fuzz`: answers MODULE CALLS MEMORY
+// What Wasmtime answers, for `./harness.sh fuzz`: answers MODULE CALLS MEMORY [PROVIDER]
 //
 // CALLS is a file with one call per line: the export's name as `=` and hexadecimal digits, then an argument such as `i32:5`
 // for each parameter, as the bits of the number. For each call, this prints the results in the same form, with spaces in between, and then a hash of
 // the memories that are exported as MEMORY (names in the same form, one after another, or `-` for none). The first trap ends it, but not an exception:
-// that gives `thrown`. Prints `refused` if there is no instance.
+// that gives `thrown`. PROVIDER, if present, supplies the imports from spectest.
+// Prints `refused` if there is no instance.
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +41,7 @@ static size_t name(char *text) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 4) fail("usage: answers MODULE CALLS MEMORY");
+  if (argc != 4 && argc != 5) fail("usage: answers MODULE CALLS MEMORY [PROVIDER]");
   size_t size;
   char *wasm = load(argv[1], &size), *calls = load(argv[2], &(size_t){0});
   // Relaxed SIMD may give one of several results. This is the one that is the same everywhere.
@@ -57,7 +58,18 @@ int main(int argc, char **argv) {
   if (wasmtime_module_new(engine, (uint8_t *)wasm, size, &module)) fail("Wasmtime refuses the module");
   wasmtime_instance_t instance;
   wasm_trap_t *trap = NULL;
-  if (wasmtime_instance_new(context, module, NULL, 0, &instance, &trap) || trap) {
+  if (argc == 5) {
+    char *host = load(argv[4], &size);
+    wasmtime_module_t *provider;
+    wasmtime_linker_t *linker = wasmtime_linker_new(engine);
+    if (wasmtime_module_new(engine, (uint8_t *)host, size, &provider) ||
+        wasmtime_linker_module(linker, context, "spectest", 8, provider) ||
+        wasmtime_linker_instantiate(linker, context, module, &instance, &trap) || trap)
+      fail("Wasmtime could not link spectest");
+    wasmtime_linker_delete(linker);
+    wasmtime_module_delete(provider);
+    free(host);
+  } else if (wasmtime_instance_new(context, module, NULL, 0, &instance, &trap) || trap) {
     puts("refused");
     return 0;
   }
