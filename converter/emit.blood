@@ -1874,6 +1874,34 @@ priv fn Emit.steps(mut e: Emit, ir: Arena, n: Node) -> Option<u32> {
     if count == 4 && std.slice.any<Region>(e.regions, { r => r.is_loop }) { .Some(by) } else { .None }
 }
 
+/// A short loop has two independent exits, one on a vector mask and the
+/// other at the back edge. Keep both tests at every iteration.
+priv fn Emit.vector_rounds(mut e: Emit, ir: Arena, label: u32, body: ListId) {
+    let count = ir.count(body)
+    if count < 3 || count > 16 { return }
+    let back = ir.get(ir.item(body, count - 1))
+    if back.kind != BR_IF || back.a != label || !local_operand(ir, node_id(back.b)) { return }
+    let exit = false
+    for i in 0..count - 1 {
+        let n = ir.get(ir.item(body, i))
+        if n.kind == BR_IF && n.a != label {
+            let condition = ir.get(node_id(n.b))
+            if condition.kind != 0x50 || both_lanes(ir, ir.get(node_id(condition.a))) is .None { return }
+            exit = true
+        } else if n.kind == SET_LOCAL || n.kind == SET_SLOT {
+            if !local_operand(ir, node_id(if n.kind == SET_LOCAL { n.b } else { n.c })) { return }
+        } else { return }
+    }
+    if !exit { return }
+    for _ in 1u32..3u32 {
+        for i in 0..count - 1 { e.stmt(ir, ir.item(body, i)) }
+        e.line()
+        e.put("if !(")
+        e.cond(ir, node_id(back.b))
+        e.put(") { break }")
+    }
+}
+
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
     if is_loop {
@@ -1883,6 +1911,7 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
     e.put("while true {")
     e.open(WHILE_COST)
     if !e.shared || !is_loop || !e.shared_loop(ir, label, body) {
+        if e.x64 && !e.shared && is_loop { e.vector_rounds(ir, label, body) }
         e.stmts(ir, body)
         let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID || last.kind == FAIL)
         if !leaves {
