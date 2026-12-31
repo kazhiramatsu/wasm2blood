@@ -263,6 +263,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
 }
 
 fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
+    let seen: Map<Vec<u8>, Host> = Map.new()
     for _ in 0..r.u32()? {
         let from = r.name()?
         let name = r.name()?
@@ -293,49 +294,59 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             }
             _ => fail Fault.Type
         }
-        m.add_host(r.bytes, Host { from, name, item })?
+        m.add_host(r.bytes, Host { from, name, item }, kind, mut seen)?
     }
 }
 
 /// Repeated imports of a mutable object refer to the same storage in an
 /// instance. A single initializer must satisfy all of its declarations.
-priv fn Module.add_host(mut m: Module, wasm: [u8], next: Host) fails { Error } {
-    for h in m.hosts {
-        if next.item is .Global(b) && !m.globals[b].mutable && h.item is .Global(a) && !m.globals[a].mutable { continue }
-        if !std.slice.eq<u8>(h.name.of(wasm), next.name.of(wasm)) || !std.slice.eq<u8>(h.from.of(wasm), next.from.of(wasm)) { continue }
-        match (h.item, next.item) {
-            (.Global(first), .Global(i)) => {
-                let (a, b) = (m.globals[first], m.globals[i])
-                if a.ty != b.ty || a.mutable != b.mutable {
-                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible global imports" }
-                }
-                m.globals[i].storage = first
-            }
-            (.Memory(first), .Memory(i)) => {
-                let (a, b) = (m.memories[first], m.memories[i])
-                let (pages, max) = (std.num.max(a.pages, b.pages), std.num.min(a.max, b.max))
-                if pages > max || a.wide != b.wide || a.shared != b.shared {
-                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible memory imports" }
-                }
-                m.memories[first].pages = pages
-                m.memories[first].max = max
-                m.memories[i].storage = first
-            }
-            (.Table(first), .Table(i)) => {
-                let (a, b) = (m.tables[first], m.tables[i])
-                let (size, max) = (std.num.max(a.size, b.size), std.num.min(a.max, b.max))
-                if size > max || a.wide != b.wide || a.ty != b.ty {
-                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible table imports" }
-                }
-                m.tables[first].size = size
-                m.tables[first].max = max
-                m.tables[i].storage = first
-            }
-            _ => continue
-        }
+priv fn Module.add_host(mut m: Module, wasm: [u8], next: Host, kind: u8, mut seen: Map<Vec<u8>, Host>) fails { Error } {
+    // Both names were checked for UTF-8, so 0xff separates them even if
+    // either contains a zero byte. Use the original names, before escaping.
+    let key = Vec.with_capacity<u8>(next.from.len.to_u64() + next.name.len.to_u64() + 2)
+    key.push(kind)
+    key.push_bytes(next.from.of(wasm))
+    key.push(0xff)
+    key.push_bytes(next.name.of(wasm))
+    let .Some(h) = seen.lookup(key) else {
+        seen.insert(move key, next)
+        m.hosts.push(next)
         return
     }
-    m.hosts.push(next)
+    match (h.item, next.item) {
+        (.Global(first), .Global(i)) => {
+            let (a, b) = (m.globals[first], m.globals[i])
+            if !a.mutable && !b.mutable {
+                m.hosts.push(next)
+                return
+            }
+            if a.ty != b.ty || a.mutable != b.mutable {
+                fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible global imports" }
+            }
+            m.globals[i].storage = first
+        }
+        (.Memory(first), .Memory(i)) => {
+            let (a, b) = (m.memories[first], m.memories[i])
+            let (pages, max) = (std.num.max(a.pages, b.pages), std.num.min(a.max, b.max))
+            if pages > max || a.wide != b.wide || a.shared != b.shared {
+                fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible memory imports" }
+            }
+            m.memories[first].pages = pages
+            m.memories[first].max = max
+            m.memories[i].storage = first
+        }
+        (.Table(first), .Table(i)) => {
+            let (a, b) = (m.tables[first], m.tables[i])
+            let (size, max) = (std.num.max(a.size, b.size), std.num.min(a.max, b.max))
+            if size > max || a.wide != b.wide || a.ty != b.ty {
+                fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible table imports" }
+            }
+            m.tables[first].size = size
+            m.tables[first].max = max
+            m.tables[i].storage = first
+        }
+        _ => assert false
+    }
 }
 
 priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {

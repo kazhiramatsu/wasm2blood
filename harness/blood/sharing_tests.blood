@@ -2032,6 +2032,44 @@ priv fn import_host_touch(mut m: [u8], mut g: G) {
     }
 }
 
+test "import lookup distinguishes names with zeros, empty names and different kinds" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("import_names")?
+        // All three bus names turn into the same Blood identifier.
+        // Two even have identical bytes if joined with a zero.
+        let _ = t.assemble("$dir/client", r#"(module
+            (import "a\00" "b" (memory $left 1 1 shared))
+            (import "a" "\00b" (memory $right 1 1 shared))
+            (import "a" "_b" (memory $middle 1 1 shared))
+            (import "a\00" "b" (table $table 3 4 funcref))
+            (import "" "x" (memory $first 1 1 shared))
+            (import "x" "" (memory $last 1 1 shared))
+            (import "a\00" "b" (memory $again 1 1 shared))
+            (import "a\00" "b" (table $other 2 3 funcref))
+            (data (memory $left) (i32.const 0) "A")
+            (data (memory $right) (i32.const 0) "B")
+            (data (memory $middle) (i32.const 0) "C")
+            (data (memory $first) (i32.const 0) "D")
+            (data (memory $last) (i32.const 0) "E")
+            (func (export "entries") (result i32) (table.size $other)))"#)?
+        let body = r#"
+  let i = client.new()
+  assert client.read_bytes(i, 0, 1) == b"A"
+  assert client.read_bytes_1(i, 0, 1) == b"B"
+  assert client.read_bytes_2(i, 0, 1) == b"C"
+  assert client.read_bytes_3(i, 0, 1) == b"D"
+  assert client.read_bytes_4(i, 0, 1) == b"E"
+  assert client.read_bytes_5(i, 0, 1) == b"A"
+  assert client.entries(mut i) == 3
+  client.close_instance(move i)
+"#
+        let app = t.build_app(dir, Library { module: "client", options: ["--shared"] }, "", body, "")?
+        assert count(read_text("$dir/client/imports.blood")?, "priv fn import_") == 6
+        run(program(app, []))?
+    }
+}
+
 test "repeated imports use one handle and intersect the declared memory limits" {
     provide { Machine } {
         let t = tools()
