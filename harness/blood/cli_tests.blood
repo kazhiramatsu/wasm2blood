@@ -1,5 +1,20 @@
 namespace harness
 
+test "the converter and example keep the user's package even when target exceeds the cache limit" {
+    provide { Machine } {
+        let root = tools().scratch("cli cache")?
+        let t = Tools { root, width: 1 }
+        make_dir(t.at("target/zstd"))?
+        let file = t.at("target/zstd/imports.blood")
+        write_text(file, "namespace zstd\n")?
+        t.trim_before("converter", 0)?
+        t.trim_before("example", 0)?
+        assert read_text(file)? == "namespace zstd\n"
+        t.trim_before("check", 0)?
+        assert !exists(file)
+    }
+}
+
 test "the checkout command resolves input and output relative to its caller" {
     provide { Machine } {
         let t = tools()

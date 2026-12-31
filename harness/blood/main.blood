@@ -83,9 +83,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
     let rest = if words.is_empty() { [] } else { words[1..words.len()].to_vec() }
     let line = Line { words: rest.clone() }
     let out = line.option("--out") ?? t.at("target/kpi")
-    // The public launcher builds the converter before opening the caller's files.
-    // Those files may themselves live under target/.
-    if command != "converter" { t.trim()? }
+    t.trim_before(command, TARGET_LIMIT)?
     match command {
         "setup" => t.setup()?
         "runtimes" => t.fetch(true, line.words)?

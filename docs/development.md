@@ -44,4 +44,4 @@ Instruction counts and peak memory cover the entire process, including all worke
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
-The harness clears `target` when it exceeds 2 GB, and Blood's cache when it exceeds 1 GB.
+Development commands clear `target` when it exceeds 2 GB and Blood's cache when it exceeds 1 GB. The converter and the bundled example skip cleanup. Keep your own packages outside `target` if you also run development commands.

@@ -281,8 +281,11 @@ const BLOOD_LIMIT: u64 = 1 << 30
 
 /// Empties each cache that has outgrown its limit. Measurements in `target/kpi` are results, not cache, and stay, as does the
 /// harness itself.
-fn Tools.trim(t: Tools) needs { Machine } fails { Failure } {
-    if size(t.at("target"))? > TARGET_LIMIT {
+fn Tools.trim_before(t: Tools, command: str, target_limit: u64) needs { Machine } fails { Failure } {
+    // Both public launchers use the harness. Keep the caller's inputs and
+    // generated packages under target/ intact when running either one.
+    if command == "converter" || command == "example" { return }
+    if size(t.at("target"))? > target_limit {
         for name in names(t.at("target")) {
             if name != "kpi" && name != "harness.exe" { drop_cache(t.at("target/$name"))? }
         }
