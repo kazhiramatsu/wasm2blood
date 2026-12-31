@@ -528,7 +528,7 @@ fn shorter(a: Ty, b: Ty) -> Ty { if a == .I32 { a } else { b } }
 fn table_index(m: Module, mut r: Reader) -> u32 fails { Fault } {
     let index = r.u32()?
     if index >= m.tables.len() { fail Fault.Index }
-    index
+    m.tables[index].storage
 }
 
 /// Instructions with immediates or with effects on control. Returns false if this version does not know the opcode.

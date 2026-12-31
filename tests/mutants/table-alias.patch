@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -329,7 +329,7 @@
+                 }
+                 m.tables[first].size = size
+                 m.tables[first].max = max
+-                m.tables[i].storage = first
++                continue
+             }
+             _ => continue
+         }
