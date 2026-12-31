@@ -1,4 +1,4 @@
-# KPIs (b9acad4)
+# KPIs (1426152)
 
 | Kind | KPI | Limit | Before | Now | Verdict |
 |---|---|---|---|---|---|
@@ -6,11 +6,11 @@
 | record | Processor of the host | at least 0 | 3401 | 3401 | — |
 | **must** | Wrong results | at most 0 | 0 | 0 | ✅ |
 | **must** | Run time vs wasm2go (worst) | below 1 | 0.82 | 0.82 | ✅ |
-| **must** | Peak memory at run time vs wasm2go (worst) | below 1 | 0.89 | 0.90 | ✅ |
+| **must** | Peak memory at run time vs wasm2go (worst) | below 1 | 0.90 | 0.90 | ✅ |
 | **must** | Translation time vs wasm2go (worst) | below 1 | 0.01 | 0.01 | ✅ |
-| **must** | Peak memory of translation vs wasm2go (worst) | below 1 | 0.11 | 0.12 | ✅ |
-| record | Translate + build time vs wasm2go | below 1 | 2.04 | 2.10 | — |
-| record | Peak memory of translate + build vs wasm2go | below 1 | 2.31 | 1.99 | — |
+| **must** | Peak memory of translation vs wasm2go (worst) | below 1 | 0.12 | 0.11 | ✅ |
+| record | Translate + build time vs wasm2go | below 1 | 2.10 | 2.05 | — |
+| record | Peak memory of translate + build vs wasm2go | below 1 | 1.99 | 2.45 | — |
 | **must** | Memory growth over repetitions | at most 0 | 0 | 0 | ✅ |
 | goal | Run time vs wasm2go (mean) | at most 0.80 | 0.69 | 0.69 | ✅ |
 | goal | Peak memory at run time vs wasm2go (mean) | at most 0.70 | 0.52 | 0.52 | ✅ |
@@ -20,8 +20,8 @@
 | **must** | Peak memory at run time vs wasm2go default (worst) | below 1 | 0.88 | 0.88 | ✅ |
 | **must** | Translation time vs wasm2go default (worst) | below 1 | 0.00 | 0.00 | ✅ |
 | **must** | Peak memory of translation vs wasm2go default (worst) | below 1 | 0.03 | 0.03 | ✅ |
-| record | Translate + build time vs wasm2go default | below 1 | 0.81 | 0.84 | — |
-| record | Peak memory of translate + build vs wasm2go default | below 1 | 2.11 | 1.82 | — |
+| record | Translate + build time vs wasm2go default | below 1 | 0.84 | 0.82 | — |
+| record | Peak memory of translate + build vs wasm2go default | below 1 | 1.82 | 2.30 | — |
 | goal | Run time vs wasm2go default (mean) | at most 0.80 | 0.65 | 0.65 | ✅ |
 | goal | Instructions vs wasm2go default (mean) | at most 0.80 | 0.65 | 0.65 | ✅ |
 | goal | Run time vs WAVM (mean) | at most 1 | 0.91 | 0.91 | ✅ |
@@ -37,11 +37,11 @@
 | record | SIMD programs and loops | at least 57 | 57 | 57 | — |
 | record | SIMD instructions that Blood does not hold up | at least 50 | 40 | 40 | — |
 | **must** | SIMD: run time vs Wasmer (mean) | below 1 | 0.26 | 0.26 | ✅ |
-| **must** | SIMD: run time vs Wasmer (worst) | at most 1.02 | 0.99 | 1.00 | ✅ |
+| **must** | SIMD: run time vs Wasmer (worst) | at most 1.02 | 1.00 | 1.00 | ✅ |
 | **must** | SIMD: run time vs Wasmtime (mean) | below 1 | 0.64 | 0.64 | ✅ |
 | **must** | SIMD: run time vs Wasmtime (worst) | at most 1.02 | 0.98 | 0.98 | ✅ |
 | **must** | SIMD: run time vs wasm2go (worst) | below 1 | 0.04 | 0.04 | ✅ |
-| **must** | SIMD: run time vs wasm2go default (worst) | below 1 | 0.30 | 0.29 | ✅ |
+| **must** | SIMD: run time vs wasm2go default (worst) | below 1 | 0.29 | 0.30 | ✅ |
 | **must** | SIMD: peak memory vs wasm2go (worst) | below 1 | 0.50 | 0.50 | ✅ |
 | **must** | SIMD: peak memory vs wasm2go default (worst) | below 1 | 0.48 | 0.48 | ✅ |
 | **must** | SIMD instructions vs Wasmer (mean) | below 1 | 0.39 | 0.39 | ✅ |
@@ -51,21 +51,21 @@
 | goal | SIMD instructions vs WAVM (mean) | at most 1 | 0.73 | 0.73 | ✅ |
 | goal | SIMD instructions vs wasm2go default (mean) | at most 1 | 0.47 | 0.47 | ✅ |
 | record | SIMD: run time vs native (mean) | at most 1 | 0.98 | 0.98 | — |
-| **must** | Exceptions: run time vs Wasmer (worst) | below 1 | 0.68 | 0.67 | ✅ |
+| **must** | Exceptions: run time vs Wasmer (worst) | below 1 | 0.67 | 0.68 | ✅ |
 | **must** | Exceptions: run time vs Wasmtime (worst) | below 1 | 0.58 | 0.58 | ✅ |
 | record | Exceptions: run time vs native (mean) | at most 1 | 0.28 | 0.28 | — |
-| **must** | Tail calls: run time vs Wasmer (worst) | below 1 | 0.90 | 0.89 | ✅ |
+| **must** | Tail calls: run time vs Wasmer (worst) | below 1 | 0.89 | 0.90 | ✅ |
 | **must** | Tail calls: run time vs Wasmtime (worst) | below 1 | 0.76 | 0.76 | ✅ |
 | record | Tail calls: run time vs native (mean) | at most 1 | 1.09 | 1.09 | — |
-| **must** | 64-bit memory: run time vs Wasmtime (worst) | below 1 | 0.85 | 0.88 | ✅ |
-| record | 64-bit memory: run time vs native (mean) | at most 1 | 1.15 | 1.18 | — |
-| **must** | Garbage collection: run time vs Wasmtime (worst) | below 1 | 0.63 | 0.62 | ✅ |
-| goal | Garbage collection: peak memory vs Wasmtime (worst) | below 1 | 0.50 | 0.51 | ✅ |
-| record | Garbage collection: run time vs native (mean) | at most 1 | 0.83 | 0.85 | — |
+| **must** | 64-bit memory: run time vs Wasmtime (worst) | below 1 | 0.88 | 0.87 | ✅ |
+| record | 64-bit memory: run time vs native (mean) | at most 1 | 1.18 | 1.17 | — |
+| **must** | Garbage collection: run time vs Wasmtime (worst) | below 1 | 0.62 | 0.63 | ✅ |
+| goal | Garbage collection: peak memory vs Wasmtime (worst) | below 1 | 0.51 | 0.51 | ✅ |
+| record | Garbage collection: run time vs native (mean) | at most 1 | 0.85 | 0.83 | — |
 | goal | Default arena vs original malloc | at most 0.90 | 0.91 | 0.91 | ⚠️ not reached yet |
 | goal | --fast vs default | at most 0.95 | 0.97 | 0.97 | ⚠️ not reached yet |
 | goal | Heap size vs original malloc (worst) | at most 1.50 | 1.45 | 1.45 | ✅ |
-| goal | Physical memory per instance (KB) | at most 64 | 3.19 | 3.22 | ✅ |
+| goal | Physical memory per instance (KB) | at most 64 | 3.22 | 3.26 | ✅ |
 | goal | Functions translated (%) | at least 100 | 100 | 100 | ✅ |
 | goal | Source growth (worst, factor) | at most 8 | 5.46 | 5.46 | ✅ |
 | goal | Allocations in the translator (per function) | at most 0.50 | 0.26 | 0.26 | ✅ |
@@ -73,7 +73,7 @@
 | record | Official spec tests covered (%) | at least 100 | 97.28 | 97.28 | — |
 | **must** | Differences from wasmtime in fuzzing | at most 0 | 0 | 0 | ✅ |
 | **must** | Out-of-bounds accesses that trap with `--strict` (%) | at least 100 | 100 | 100 | ✅ |
-| record | Run time with `--strict` vs default | at most 1 | 1.57 | 1.56 | — |
+| record | Run time with `--strict` vs default | at most 1 | 1.56 | 1.57 | — |
 
 ## Details
 
@@ -81,137 +81,137 @@
 
 | Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| run sha256 | 82.9 / 144.8 / **0.57** | 4.2 / 9.6 / **0.44** | 1051.8 / 1505.2 / **0.70** |
-| run md5 | 48.6 / 60.9 / **0.80** | 4.0 / 9.7 / **0.41** | 336.2 / 349.6 / **0.96** |
-| run crc32 | 13.9 / 21.4 / **0.65** | 4.0 / 9.5 / **0.43** | 142.6 / 285.6 / **0.50** |
-| run blake3 | 46.5 / 56.7 / **0.82** | 4.0 / 9.9 / **0.41** | 533.6 / 638.9 / **0.84** |
-| run zstd | 34.9 / 55.5 / **0.63** | 53.6 / 59.9 / **0.90** | 384.6 / 733.2 / **0.52** |
-| run json | 85.7 / 121.8 / **0.70** | 42.5 / 53.9 / **0.79** | 956.9 / 1528.4 / **0.63** |
-| run json_small | 90.9 / 147.2 / **0.62** | 4.0 / 9.5 / **0.42** | 1169.8 / 2020.3 / **0.58** |
-| run sqlite | 96.4 / 127.6 / **0.75** | 7.6 / 13.9 / **0.55** | 1008.3 / 1445.1 / **0.70** |
-| run matmul | 6.1 / 254.7 / **0.02** | 5.7 / 11.5 / **0.50** | 89.9 / 2216.2 / **0.04** |
-| run dot8 | 3.7 / 161.8 / **0.02** | 5.1 / 11.3 / **0.46** | 47.0 / 925.4 / **0.05** |
-| run mandelbrot | 7.5 / 195.2 / **0.04** | 5.4 / 11.0 / **0.49** | 44.8 / 769.5 / **0.06** |
-| run chacha20 | 7.7 / 398.6 / **0.02** | 5.7 / 11.5 / **0.50** | 46.3 / 1143.8 / **0.04** |
-| run lines | 6.9 / 253.7 / **0.03** | 5.5 / 11.3 / **0.49** | 85.1 / 1171.2 / **0.07** |
-| run blend | 25.7 / 1365.3 / **0.02** | 5.6 / 11.3 / **0.50** | 173.7 / 3454.2 / **0.05** |
-| run mesh | 13.9 / 391.8 / **0.04** | 5.6 / 11.4 / **0.49** | 123.7 / 2063.0 / **0.06** |
-| translate zstd | 4.1 / 414.9 / **0.01** | 4.2 / 36.2 / **0.12** | 18.1 / 4290.9 / **0.00** |
-| translate cjson | 3.6 / 584.2 / **0.01** | 3.8 / 51.6 / **0.07** | 14.0 / 6037.2 / **0.00** |
-| translate sqlite | 13.5 / 6446.3 / **0.00** | 9.1 / 405.8 / **0.02** | 244.3 / 69446.0 / **0.00** |
-| translate + build zstd | 2744.7 / 1308.4 / **2.10** | 285.2 / 143.4 / **1.99** | — |
+| run sha256 | 82.8 / 144.6 / **0.57** | 4.1 / 9.5 / **0.43** | 1051.8 / 1505.1 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 4.1 / 9.7 / **0.42** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.3 / **0.65** | 4.0 / 9.6 / **0.42** | 142.6 / 285.5 / **0.50** |
+| run blake3 | 46.4 / 56.7 / **0.82** | 4.1 / 9.8 / **0.42** | 533.6 / 639.0 / **0.84** |
+| run zstd | 34.4 / 54.8 / **0.63** | 53.7 / 59.9 / **0.90** | 384.6 / 733.2 / **0.52** |
+| run json | 85.1 / 121.1 / **0.70** | 42.5 / 54.0 / **0.79** | 956.9 / 1528.4 / **0.63** |
+| run json_small | 90.8 / 146.9 / **0.62** | 4.1 / 9.6 / **0.43** | 1169.8 / 2020.3 / **0.58** |
+| run sqlite | 95.5 / 126.2 / **0.76** | 7.6 / 14.0 / **0.54** | 1008.3 / 1445.0 / **0.70** |
+| run matmul | 6.1 / 253.8 / **0.02** | 5.7 / 11.4 / **0.50** | 89.9 / 2216.1 / **0.04** |
+| run dot8 | 3.7 / 158.3 / **0.02** | 5.1 / 11.4 / **0.45** | 47.0 / 925.3 / **0.05** |
+| run mandelbrot | 7.5 / 193.1 / **0.04** | 5.3 / 11.2 / **0.48** | 44.8 / 769.5 / **0.06** |
+| run chacha20 | 7.7 / 397.7 / **0.02** | 5.6 / 11.5 / **0.49** | 46.3 / 1143.7 / **0.04** |
+| run lines | 6.9 / 252.0 / **0.03** | 5.5 / 11.4 / **0.48** | 85.1 / 1171.1 / **0.07** |
+| run blend | 25.6 / 1361.7 / **0.02** | 5.7 / 11.3 / **0.50** | 173.7 / 3454.2 / **0.05** |
+| run mesh | 13.9 / 390.4 / **0.04** | 5.6 / 11.3 / **0.50** | 123.7 / 2063.0 / **0.06** |
+| translate zstd | 3.9 / 408.8 / **0.01** | 4.1 / 36.0 / **0.11** | 18.1 / 4261.9 / **0.00** |
+| translate cjson | 3.5 / 556.0 / **0.01** | 3.8 / 50.6 / **0.08** | 14.0 / 6040.2 / **0.00** |
+| translate sqlite | 13.6 / 6217.2 / **0.00** | 9.5 / 400.9 / **0.02** | 244.2 / 68422.0 / **0.00** |
+| translate + build zstd | 2668.2 / 1303.5 / **2.05** | 351.1 / 143.2 / **2.45** | — |
 
 **Compared with wasm2go default** (blood / wasm2go / ratio)
 
 | Step | Time, ms | Peak, MB | Million instructions |
 |---|---|---|---|
-| run sha256 | 82.9 / 145.2 / **0.57** | 4.2 / 10.4 / **0.40** | 1051.8 / 1507.8 / **0.70** |
-| run md5 | 48.6 / 60.9 / **0.80** | 4.0 / 10.3 / **0.39** | 336.2 / 349.7 / **0.96** |
-| run crc32 | 13.9 / 21.4 / **0.65** | 4.0 / 10.4 / **0.39** | 142.6 / 285.6 / **0.50** |
-| run blake3 | 46.5 / 57.7 / **0.81** | 4.0 / 10.4 / **0.39** | 533.6 / 646.7 / **0.83** |
-| run zstd | 34.9 / 56.2 / **0.62** | 53.6 / 60.9 / **0.88** | 384.6 / 739.3 / **0.52** |
-| run json | 85.7 / 139.3 / **0.62** | 42.5 / 54.6 / **0.78** | 956.9 / 1633.7 / **0.59** |
-| run json_small | 90.9 / 164.7 / **0.55** | 4.0 / 10.3 / **0.39** | 1169.8 / 2137.8 / **0.55** |
-| run sqlite | 96.4 / 144.6 / **0.67** | 7.6 / 13.8 / **0.55** | 1008.3 / 1538.9 / **0.66** |
-| run matmul | 6.1 / 20.6 / **0.29** | 5.7 / 12.1 / **0.48** | 89.9 / 369.5 / **0.24** |
-| run dot8 | 3.7 / 16.7 / **0.22** | 5.1 / 12.0 / **0.43** | 47.0 / 192.9 / **0.24** |
-| run mandelbrot | 7.5 / 31.2 / **0.24** | 5.4 / 11.8 / **0.46** | 44.8 / 310.1 / **0.14** |
-| run chacha20 | 7.7 / 43.7 / **0.18** | 5.7 / 12.1 / **0.47** | 46.3 / 368.5 / **0.13** |
-| run lines | 6.9 / 38.1 / **0.18** | 5.5 / 11.9 / **0.46** | 85.1 / 429.7 / **0.20** |
-| run blend | 25.7 / 100.2 / **0.26** | 5.6 / 12.0 / **0.47** | 173.7 / 711.1 / **0.24** |
-| run mesh | 13.9 / 75.4 / **0.18** | 5.6 / 12.0 / **0.47** | 123.7 / 843.7 / **0.15** |
-| translate zstd | 4.1 / 2972.3 / **0.00** | 4.2 / 152.0 / **0.03** | 18.1 / 31025.0 / **0.00** |
-| translate cjson | 3.6 / 8495.1 / **0.00** | 3.8 / 403.4 / **0.01** | 14.0 / 99459.2 / **0.00** |
-| translate sqlite | 13.5 / 46121.0 / **0.00** | 9.1 / 1525.5 / **0.01** | 244.3 / 572638.5 / **0.00** |
-| translate + build zstd | 2744.7 / 3274.1 / **0.84** | 285.2 / 156.6 / **1.82** | — |
+| run sha256 | 82.8 / 145.0 / **0.57** | 4.1 / 10.4 / **0.40** | 1051.8 / 1507.8 / **0.70** |
+| run md5 | 48.5 / 60.8 / **0.80** | 4.1 / 10.4 / **0.40** | 336.2 / 349.6 / **0.96** |
+| run crc32 | 13.9 / 21.3 / **0.65** | 4.0 / 10.4 / **0.39** | 142.6 / 285.5 / **0.50** |
+| run blake3 | 46.4 / 57.6 / **0.81** | 4.1 / 10.4 / **0.39** | 533.6 / 646.7 / **0.83** |
+| run zstd | 34.4 / 55.8 / **0.62** | 53.7 / 60.8 / **0.88** | 384.6 / 740.5 / **0.52** |
+| run json | 85.1 / 138.6 / **0.61** | 42.5 / 54.5 / **0.78** | 956.9 / 1633.7 / **0.59** |
+| run json_small | 90.8 / 164.2 / **0.55** | 4.1 / 10.4 / **0.40** | 1169.8 / 2137.8 / **0.55** |
+| run sqlite | 95.5 / 143.6 / **0.66** | 7.6 / 13.8 / **0.55** | 1008.3 / 1538.9 / **0.66** |
+| run matmul | 6.1 / 20.5 / **0.30** | 5.7 / 12.0 / **0.48** | 89.9 / 369.5 / **0.24** |
+| run dot8 | 3.7 / 16.7 / **0.22** | 5.1 / 11.9 / **0.43** | 47.0 / 192.8 / **0.24** |
+| run mandelbrot | 7.5 / 31.2 / **0.24** | 5.3 / 11.8 / **0.45** | 44.8 / 310.1 / **0.14** |
+| run chacha20 | 7.7 / 43.6 / **0.18** | 5.6 / 11.9 / **0.47** | 46.3 / 368.5 / **0.13** |
+| run lines | 6.9 / 37.8 / **0.18** | 5.5 / 11.9 / **0.46** | 85.1 / 429.7 / **0.20** |
+| run blend | 25.6 / 99.8 / **0.26** | 5.7 / 11.9 / **0.48** | 173.7 / 711.1 / **0.24** |
+| run mesh | 13.9 / 75.3 / **0.18** | 5.6 / 11.9 / **0.47** | 123.7 / 843.7 / **0.15** |
+| translate zstd | 3.9 / 2893.1 / **0.00** | 4.1 / 155.8 / **0.03** | 18.1 / 31083.8 / **0.00** |
+| translate cjson | 3.5 / 8186.7 / **0.00** | 3.8 / 399.4 / **0.01** | 14.0 / 99288.4 / **0.00** |
+| translate sqlite | 13.6 / 44416.5 / **0.00** | 9.5 / 1575.4 / **0.01** | 244.2 / 569713.6 / **0.00** |
+| translate + build zstd | 2668.2 / 3269.2 / **0.82** | 351.1 / 152.9 / **2.30** | — |
 
 | Run | Time, ms (blood / WAVM / Wasmer / Wasmtime / native) | Million instructions (blood / WAVM / Wasmer / Wasmtime / native) | Peak, MB (blood / WAVM / Wasmer / Wasmtime / native) |
 |---|---|---|---|
-| sha256 | 82.9 / 97.1 / 86.4 / 137.4 / 84.2 | 1051.8 / 1044.1 / 1081.6 / 1432.2 / 1007.7 | 4.2 / 45.5 / 17.8 / 16.9 / 1.3 |
-| md5 | 48.6 / 48.8 / 68.2 / 61.3 / 48.5 | 336.2 / 335.9 / 340.8 / 349.1 / 319.9 | 4.0 / 45.5 / 17.8 / 16.9 / 1.3 |
-| crc32 | 13.9 / 14.3 / 16.1 / 16.7 / 14.9 | 142.6 / 156.5 / 202.8 / 278.2 / 151.0 | 4.0 / 45.5 / 17.8 / 16.8 / 1.3 |
-| blake3 | 46.5 / 48.7 / 47.6 / 49.7 / 45.5 | 533.6 / 551.2 / 535.4 / 578.8 / 522.0 | 4.0 / 45.5 / 17.8 / 17.1 / 1.3 |
-| zstd | 34.9 / 38.5 / 44.4 / 45.1 / 24.4 | 384.6 / 419.2 / 524.6 / 538.1 / 245.0 | 53.6 / 93.6 / 61.1 / 60.3 / 43.1 |
-| json | 85.7 / 98.1 / 97.8 / 120.8 / 109.3 | 956.9 / 1123.2 / 1143.0 / 1414.8 / 1030.8 | 42.5 / 90.3 / 61.7 / 60.6 / 51.6 |
-| json_small | 90.9 / 121.5 / 132.6 / 146.8 / 88.9 | 1169.8 / 1583.6 / 1699.6 / 1901.9 / 1216.7 | 4.0 / 46.5 / 18.4 / 17.2 / 1.4 |
-| sqlite | 96.4 / 98.3 / 103.4 / 127.1 / — | 1008.3 / 1036.8 / 1094.6 / 1266.5 / — | 7.6 / 80.9 / 33.0 / 22.4 / — |
-| matmul | 6.1 / 6.1 / 6.1 / 6.9 / 5.8 | 89.9 / 96.8 / 89.9 / 122.1 / 76.9 | 5.7 / 47.3 / 19.6 / 18.6 / 4.9 |
-| dot8 | 3.7 / 10.6 / 30.0 / 9.6 / 5.7 | 47.0 / 80.9 / 106.3 / 93.7 / 49.9 | 5.1 / 47.3 / 19.6 / 18.5 / 4.9 |
-| mandelbrot | 7.5 / 9.7 / 16.6 / 9.3 / 7.5 | 44.8 / 57.9 / 73.6 / 47.7 / 42.2 | 5.4 / 47.0 / 19.4 / 18.3 / 4.8 |
-| chacha20 | 7.7 / 7.3 / 14.6 / 11.2 / 9.8 | 46.3 / 39.8 / 90.6 / 69.3 / 46.5 | 5.7 / 47.2 / 19.6 / 18.6 / 4.9 |
-| lines | 6.9 / 8.7 / 212.5 / 16.6 / 8.7 | 85.1 / 93.7 / 1473.6 / 145.2 / 93.1 | 5.5 / 47.1 / 19.5 / 18.3 / 4.8 |
-| blend | 25.7 / 32.9 / 53.0 / 44.3 / 17.5 | 173.7 / 222.8 / 291.6 / 324.4 / 114.7 | 5.6 / 47.3 / 19.6 / 18.4 / 4.9 |
-| mesh | 13.9 / 14.0 / 75.4 / 14.2 / 9.9 | 123.7 / 145.6 / 637.0 / 131.0 / 101.1 | 5.6 / 47.3 / 19.6 / 18.6 / 4.9 |
-| parser | 10.7 / — / 15.8 / 18.3 / 8.9 | 111.9 / — / 167.9 / 171.0 / 87.8 | 4.4 / — / 19.7 / 17.5 / 3.9 |
-| parser_errors | 5.9 / — / 357.3 / 32.1 / 91.6 | 62.1 / — / 4412.4 / 339.1 / 1211.6 | 4.4 / — / 85.3 / 17.6 / 4.0 |
-| interpreter | 26.9 / — / 30.1 / 90.9 / 22.8 | 250.2 / — / 368.6 / 553.5 / 132.0 | 4.3 / — / 18.0 / 17.1 / 1.5 |
-| lexer | 28.8 / — / 32.8 / 37.8 / 28.5 | 143.9 / — / 169.4 / 243.0 / 140.9 | 4.0 / — / 17.9 / 17.0 / 1.4 |
-| tree | 67.0 / — / — / 76.1 / 63.9 | 85.4 / — / — / 131.6 / 52.5 | 11.3 / — / — / 24.1 / 8.6 |
-| routes | 16.9 / — / — / 20.3 / 12.8 | 72.8 / — / — / 114.4 / 34.4 | 9.5 / — / — / 22.1 / 6.6 |
-| trees | 17.0 / — / — / 27.8 / 57.3 | 212.7 / — / — / 338.4 / 805.3 | 8.8 / — / — / 33.8 / 3.4 |
-| formulas | 14.3 / — / — / 68.6 / 8.5 | 143.2 / — / — / 778.3 / 51.0 | 6.7 / — / — / 17.4 / 1.4 |
-| words | 18.8 / — / — / 45.7 / 15.5 | 111.0 / — / — / 377.3 / 72.9 | 12.9 / — / — / 25.4 / 10.3 |
-| box2d | 4.6 / — / — / 7.4 / — | 41.0 / — / — / 73.2 / — | 6.6 / — / — / 25.3 / — |
+| sha256 | 82.8 / 96.9 / 86.2 / 137.1 / 84.1 | 1051.8 / 1044.1 / 1081.6 / 1432.2 / 1007.7 | 4.1 / 45.6 / 17.8 / 16.9 / 1.3 |
+| md5 | 48.5 / 48.7 / 68.1 / 61.2 / 48.4 | 336.2 / 335.8 / 340.8 / 349.1 / 319.9 | 4.1 / 45.5 / 17.8 / 16.9 / 1.3 |
+| crc32 | 13.9 / 14.3 / 16.1 / 16.6 / 14.9 | 142.6 / 156.5 / 202.8 / 278.2 / 151.0 | 4.0 / 45.5 / 17.8 / 16.9 / 1.3 |
+| blake3 | 46.4 / 48.5 / 47.5 / 49.6 / 45.4 | 533.6 / 551.2 / 535.4 / 578.8 / 522.0 | 4.1 / 45.5 / 17.8 / 17.0 / 1.3 |
+| zstd | 34.4 / 38.0 / 44.0 / 44.3 / 24.0 | 384.6 / 419.1 / 524.6 / 538.1 / 245.0 | 53.7 / 93.7 / 61.1 / 60.2 / 43.1 |
+| json | 85.1 / 97.6 / 97.4 / 120.3 / 107.6 | 956.9 / 1123.3 / 1143.0 / 1414.8 / 1030.8 | 42.5 / 90.4 / 61.9 / 60.5 / 51.6 |
+| json_small | 90.8 / 121.2 / 132.4 / 146.3 / 88.9 | 1169.8 / 1583.6 / 1699.6 / 1901.9 / 1216.7 | 4.1 / 46.5 / 18.4 / 17.0 / 1.4 |
+| sqlite | 95.5 / 97.8 / 102.7 / 126.2 / — | 1008.3 / 1037.1 / 1094.6 / 1266.5 / — | 7.6 / 80.9 / 26.3 / 22.5 / — |
+| matmul | 6.1 / 6.1 / 6.1 / 6.9 / 5.8 | 89.9 / 96.8 / 89.9 / 122.1 / 76.9 | 5.7 / 47.3 / 19.6 / 18.4 / 4.9 |
+| dot8 | 3.7 / 10.6 / 30.0 / 9.6 / 5.7 | 47.0 / 80.9 / 106.3 / 93.7 / 49.9 | 5.1 / 47.2 / 19.5 / 18.6 / 4.9 |
+| mandelbrot | 7.5 / 9.6 / 16.6 / 9.3 / 7.6 | 44.8 / 57.9 / 73.6 / 47.7 / 42.2 | 5.3 / 47.0 / 19.4 / 18.3 / 4.8 |
+| chacha20 | 7.7 / 7.3 / 14.5 / 11.2 / 9.7 | 46.3 / 39.8 / 90.6 / 69.3 / 46.5 | 5.6 / 47.3 / 19.6 / 18.4 / 4.9 |
+| lines | 6.9 / 8.7 / 212.1 / 16.5 / 8.7 | 85.1 / 93.7 / 1473.6 / 145.2 / 93.1 | 5.5 / 47.1 / 19.4 / 18.5 / 4.9 |
+| blend | 25.6 / 32.8 / 52.9 / 44.1 / 17.5 | 173.7 / 222.8 / 291.6 / 324.4 / 114.7 | 5.7 / 44.9 / 19.6 / 11.8 / 4.9 |
+| mesh | 13.9 / 14.0 / 75.2 / 14.2 / 9.8 | 123.7 / 145.6 / 637.0 / 131.0 / 101.1 | 5.6 / 47.3 / 19.6 / 18.6 / 4.9 |
+| parser | 10.7 / — / 15.7 / 18.2 / 8.9 | 111.9 / — / 167.9 / 171.0 / 87.8 | 4.4 / — / 19.7 / 17.7 / 3.9 |
+| parser_errors | 5.9 / — / 354.4 / 32.0 / 92.0 | 62.1 / — / 4412.4 / 339.1 / 1211.6 | 4.4 / — / 85.2 / 17.5 / 4.0 |
+| interpreter | 26.9 / — / 30.0 / 90.7 / 22.8 | 250.2 / — / 368.6 / 553.5 / 132.0 | 4.2 / — / 18.0 / 17.1 / 1.5 |
+| lexer | 28.8 / — / 32.8 / 37.7 / 28.4 | 143.9 / — / 169.4 / 243.0 / 140.9 | 4.0 / — / 17.9 / 16.9 / 1.4 |
+| tree | 68.9 / — / — / 79.6 / 64.8 | 85.4 / — / — / 131.6 / 52.5 | 11.2 / — / — / 24.0 / 8.6 |
+| routes | 17.2 / — / — / 20.6 / 13.4 | 72.8 / — / — / 114.4 / 34.4 | 9.4 / — / — / 22.1 / 6.7 |
+| trees | 17.0 / — / — / 27.4 / 57.0 | 212.7 / — / — / 338.4 / 805.3 | 8.7 / — / — / 33.6 / 3.4 |
+| formulas | 14.2 / — / — / 68.5 / 8.5 | 143.2 / — / — / 778.3 / 51.0 | 6.7 / — / — / 17.4 / 1.4 |
+| words | 18.1 / — / — / 45.5 / 15.6 | 111.0 / — / — / 377.3 / 72.9 | 12.9 / — / — / 25.5 / 10.3 |
+| box2d | 4.6 / — / — / 7.2 / — | 41.0 / — / — / 73.2 / — | 6.6 / — / — / 25.3 / — |
 
 **SIMD instructions**: time of one step, and its ratio to others, below 1 is faster
 
 | Loop | blood, ns | Wasmer | Wasmtime | WAVM | wasm2go default | wasm2go -pure |
 |---|---:|---:|---:|---:|---:|---:|
 | bitwise | 2.33 | 0.02 | 0.80 | **1.33** | 0.32 | 0.04 |
-| add_int | 4.68 | 0.66 | 1.00 | 1.00 | 0.64 | 0.07 |
-| mul_small | 3.18 | 0.60 | 1.00 | 1.00 | 0.71 | 0.09 |
+| add_int | 4.68 | 0.66 | 1.00 | 1.00 | 0.63 | 0.07 |
+| mul_small | 3.18 | 0.60 | 1.00 | 1.00 | 0.70 | 0.09 |
 | mul_i64 | 0.89 | 0.99 | 0.17 | 0.39 | 0.04 | 0.03 |
-| saturate | 5.30 | 0.67 | 1.00 | 1.00 | 0.67 | 0.08 |
-| abs_neg | 8.82 | 0.33 | 1.00 | 1.00 | 0.77 | 0.08 |
-| popcnt | 1.74 | 0.45 | 0.99 | 1.00 | 0.56 | 0.06 |
+| saturate | 5.29 | 0.67 | 1.00 | 1.00 | 0.67 | 0.08 |
+| abs_neg | 8.81 | 0.33 | 1.00 | 1.00 | 0.77 | 0.08 |
+| popcnt | 1.74 | 0.44 | 0.99 | 0.99 | 0.56 | 0.06 |
 | avgr | 1.16 | 0.47 | 1.00 | 1.00 | 0.46 | 0.06 |
-| minmax_int | 8.81 | 0.55 | 1.00 | 1.00 | 0.76 | 0.07 |
+| minmax_int | 8.80 | 0.55 | 1.00 | 1.00 | 0.76 | 0.07 |
 | shift | 14.92 | 0.31 | 0.95 | 1.01 | 0.39 | 0.07 |
 | shift_fixed | 6.45 | 0.46 | 1.00 | **1.38** | 0.33 | 0.06 |
-| compare_small | 22.59 | 0.36 | 1.01 | 0.70 | 0.91 | 0.09 |
-| compare_large | 17.29 | 0.35 | 0.98 | 0.68 | 0.84 | 0.08 |
-| compare_float | 3.24 | 0.41 | 0.45 | 0.24 | 0.33 | 0.03 |
+| compare_small | 22.57 | 0.36 | 1.01 | 0.70 | 0.91 | 0.09 |
+| compare_large | 17.27 | 0.35 | 0.98 | 0.68 | 0.84 | 0.08 |
+| compare_float | 3.24 | 0.41 | 0.46 | 0.24 | 0.33 | 0.03 |
 | masks | 6.00 | 0.90 | 1.03 | 0.54 | 0.37 | 0.07 |
 | shuffle | 0.44 | 0.10 | 0.15 | 0.82 | 0.05 | 0.01 |
 | swizzle | 2.33 | 0.06 | 1.00 | 1.00 | 0.38 | 0.06 |
 | extend | 2.57 | 0.53 | 0.69 | 1.00 | 0.50 | 0.02 |
 | narrow | 2.65 | 0.42 | 1.00 | **1.13** | 0.50 | 0.05 |
-| extmul_small | 2.69 | 0.40 | 0.96 | 0.80 | 0.52 | 0.03 |
-| extmul_large | 1.38 | 0.22 | 0.54 | 0.41 | 0.28 | 0.03 |
+| extmul_small | 2.69 | 0.41 | 0.97 | 0.80 | 0.52 | 0.03 |
+| extmul_large | 1.37 | 0.22 | 0.53 | 0.41 | 0.28 | 0.03 |
 | pairwise | 2.83 | 0.96 | **2.14** | **1.20** | **1.13** | 0.05 |
 | dot | 4.54 | 0.79 | **1.20** | 0.97 | 0.92 | 0.09 |
-| q15mulr | 3.97 | 0.61 | **1.96** | 0.60 | 0.93 | 0.18 |
-| arith_f32 | 3.88 | 1.00 | 0.98 | 0.99 | 0.97 | 0.05 |
+| q15mulr | 3.97 | 0.61 | **1.96** | 0.60 | 0.94 | 0.19 |
+| arith_f32 | 3.88 | 1.00 | 0.99 | 0.99 | 0.98 | 0.05 |
 | arith_f64 | 7.07 | 1.00 | 0.99 | 0.99 | 1.00 | 0.09 |
 | muladd_f32 | 2.04 | 0.62 | 0.97 | 0.97 | 0.57 | 0.05 |
-| minmax_f32 | 2.98 | 0.30 | **2.97** | 0.12 | **1.81** | 0.08 |
-| minmax_f64 | 2.98 | 0.58 | **2.98** | 0.23 | **1.81** | 0.08 |
+| minmax_f32 | 2.97 | 0.30 | **2.97** | 0.12 | **1.80** | 0.08 |
+| minmax_f64 | 2.98 | 0.58 | **2.97** | 0.23 | **1.80** | 0.08 |
 | pminmax | 1.84 | 0.72 | 1.04 | 0.20 | 0.40 | 0.04 |
-| round | 2.95 | 0.91 | 0.98 | 1.00 | 0.77 | 0.04 |
+| round | 2.95 | 0.91 | 1.00 | 1.00 | 0.77 | 0.04 |
 | nearest | 2.28 | **1.92** | **2.17** | **2.07** | 1.01 | 0.06 |
-| to_float | 3.17 | 0.78 | 0.88 | 0.90 | 0.51 | 0.04 |
+| to_float | 3.16 | 0.78 | 0.88 | 0.90 | 0.51 | 0.04 |
 | to_int | 2.65 | 0.28 | 0.98 | 0.13 | 0.52 | 0.06 |
 | load_wide | 2.36 | 0.53 | 0.62 | **1.33** | 0.20 | 0.02 |
 | load_one | 3.49 | 0.44 | 0.49 | 0.94 | 0.17 | 0.02 |
-| store_lane | 2.33 | 0.32 | 0.41 | 0.47 | 0.20 | 0.06 |
+| store_lane | 2.33 | 0.32 | 0.41 | 0.48 | 0.20 | 0.06 |
 | splat | 3.31 | 0.75 | 1.02 | 0.81 | 0.43 | 0.06 |
-| lanes_int | 5.25 | 1.00 | 0.70 | 0.85 | 0.34 | 0.03 |
-| lanes_float | 1.36 | 0.53 | 0.77 | 0.84 | 0.14 | 0.01 |
+| lanes_int | 5.25 | 1.00 | 0.71 | 0.85 | 0.34 | 0.03 |
+| lanes_float | 1.36 | 0.53 | 0.76 | 0.84 | 0.14 | 0.01 |
 | relaxed_madd_f32 | 1.75 | 0.53 | 0.90 | — | — | — |
 | relaxed_madd_f64 | 1.75 | 0.53 | 0.90 | — | — | — |
 | relaxed_minmax_f32 | 1.20 | 0.12 | **1.20** | — | — | — |
 | relaxed_minmax_f64 | 1.20 | 0.23 | **1.20** | — | — | — |
-| relaxed_select | 5.29 | 0.02 | 1.00 | — | — | — |
-| relaxed_swizzle | 0.61 | 0.04 | 0.64 | — | — | — |
+| relaxed_select | 5.28 | 0.02 | 1.00 | — | — | — |
+| relaxed_swizzle | 0.61 | 0.04 | 0.65 | — | — | — |
 | relaxed_to_int | 2.28 | 0.27 | 0.79 | — | — | — |
-| relaxed_q15mulr | 3.49 | 0.54 | **1.72** | — | — | — |
+| relaxed_q15mulr | 3.49 | 0.53 | **1.73** | — | — | — |
 | relaxed_dot | 0.78 | 0.62 | 0.78 | — | — | — |
 | relaxed_dot_add | 0.52 | 0.21 | 0.63 | — | — | — |
 
 **Allowed to be slower**, because Blood itself, not the translation, holds them up (ratio to Wasmer / Wasmtime):
 
 - minmax_f32 (0.30 / 2.97): Blood has no minimum and maximum of lanes in which NaN wins, `fmin` and `fmax` on ARM, so they take comparisons and selections
-- minmax_f64 (0.58 / 2.98): the same with lanes of 64 bits
+- minmax_f64 (0.58 / 2.97): the same with lanes of 64 bits
 - nearest (1.92 / 2.17): Blood has no rounding to the nearest even number, `frintn` on ARM, so it takes two additions and a selection
 - pairwise (0.96 / 2.14): Blood has no addition of neighbouring lanes, `saddlp` and `uaddlp` on ARM, so it takes shifts and an addition
 - dot (0.79 / 1.20): Blood has no addition of neighbouring lanes, `addp` on ARM, and LLVM only finds it if another instruction hides the products
@@ -219,14 +219,14 @@
 - pminmax (0.72 / 1.04): Blood leaves the order of instructions to LLVM, whose choice costs one more copy of a register in each round. **Not slower any more**
 - relaxed_minmax_f32 (0.12 / 1.20): for the same reason as minmax_f32
 - relaxed_minmax_f64 (0.23 / 1.20): for the same reason as minmax_f32
-- relaxed_q15mulr (0.54 / 1.72): for the same reason as q15mulr
+- relaxed_q15mulr (0.53 / 1.73): for the same reason as q15mulr
 
 **The converter**, by number of threads (time, ms / peak, MB / million instructions)
 
 | Module | 1 | 2 | 4 |
 |---|---|---|---|
-| sqlite | 31.6 / 6.2 / 242.8 | 17.8 / 7.4 / 243.8 | 12.8 / 9.0 / 244.4 |
-| esbuild | 458.1 / 39.1 / 4467.0 | 243.1 / 45.2 / 4469.5 | 150.5 / 52.0 / 4471.4 |
+| sqlite | 31.1 / 6.2 / 242.6 | 18.3 / 7.5 / 243.6 | 12.3 / 9.1 / 244.2 |
+| esbuild | 449.8 / 39.1 / 4462.5 | 238.3 / 45.4 / 4465.1 | 146.5 / 50.5 / 4466.8 |
 
 ## How it is measured
 
