@@ -179,7 +179,7 @@ priv fn has_vector(m: Module) -> bool {
     false
 }
 
-priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice, shared_index: u32) -> Plan {
+priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice, move shared_indices: Vec<u32>) -> Plan {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
     let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
@@ -206,7 +206,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
-        shared_with: options.shared_with.clone(), shared_index
+        shared_with: options.shared_with.clone(), shared_indices
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
@@ -272,9 +272,10 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let shift = if p.module.heap { 1u32 } else { 0 }
-    let lower = Lower { strict: p.strict, shared: p.shared, shared_memory: p.shared_index + shift, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
+    let first = if p.shared { p.shared_indices[0] + shift } else { 0u32 }
+    let lower = Lower { strict: p.strict, shared: p.shared, shared_memory: first, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
     let emit = Emit {
-        out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, shared_memory: p.shared_index + shift, x64: p.x64, state_machines: p.state_machines
+        out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, shared_memory: first, shared_indices: p.shared_indices.clone(), x64: p.x64, state_machines: p.state_machines
         comparing: p.comparing.clone(), throws: p.asks.throws.clone()
         exception_words: p.module.exception_words, collects: p.asks.collects.clone(), shift
     }
@@ -403,20 +404,16 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     m.settle_objects(calls)
     m.settle_tables(calls)?
     m.check_wasi(wasm)?
-    let shared_index = 0u32
+    let shared_indices: Vec<u32> = []
     if options.shared {
-        let found = false
         for i in 0..m.memories.len().to_u32() {
-            if !m.memories[i].shared { continue }
-            if found { fail Error { message: "--shared supports only one shared memory" } }
-            shared_index = i
-            found = true
+            if m.memories[i].shared { shared_indices.push(i) }
         }
-        if !found { fail Error { message: "--shared needs a memory declared shared" } }
+        if shared_indices.is_empty() { fail Error { message: "--shared needs a memory declared shared" } }
     }
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
-    let plan = make_plan(move m, wasm, calls, options, move choice, shared_index)
+    let plan = make_plan(move m, wasm, calls, options, move choice, move shared_indices)
 
     let all = all_jobs(plan, wasm)
     let queue = Queue.new(all.jobs.len())
