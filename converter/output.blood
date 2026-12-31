@@ -375,6 +375,16 @@ priv fn Module.segment_slice(m: Module, s: u32, many: bool) -> str {
     "[$at..$at + ${m.data[s].bytes.len}u64]"
 }
 
+/// In a shared instance even private memory is checked on every access.
+/// The object heap still uses the full, padded reservation.
+priv fn Plan.private_storage(p: Plan, i: u32) -> str {
+    if !p.shared { return "std.Vec.zeroed_u8(LEN)" }
+    if p.shares(i) { return "[]" }
+    let memory = p.module.memories[i]
+    let bytes = if memory.host { "(most_pages${numbered(i.to_u64())}.to_u32().to_u64() << 16u64)" } else { "${memory.max << 16}u64" }
+    return "std.Vec.zeroed_u8(std.num.max($bytes, 134217728u64))"
+}
+
 fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
     let fields = allocator_fields(p)
@@ -435,8 +445,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(asks.clause())
     out.push_str(" {\n")
     if p.shared { write_shared_start(mut out, p, asks, files) }
-    out.push_str(if p.shares(0) && !p.module.heap { "  let mem: Vec<u8> = []\n" } else { "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n" })
-    write_sizes(mut out, p.module, p.imports, p.shared)
+    if p.shared { write_sizes(mut out, p.module, p.imports, true) }
+    let storage = if p.module.heap { "std.Vec.zeroed_u8(LEN)" } else { p.private_storage(0) }
+    out.push_str("  let mem: Vec<u8> = $storage\n")
+    if !p.shared { write_sizes(mut out, p.module, p.imports, false) }
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host || p.shares(0) { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     for memory in p.shared_indices {
@@ -462,7 +474,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 1..p.module.memories.len() {
         if p.shares(i.to_u32()) { continue }
         let other = p.module.memories[i]
-        out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
+        out.push_str(", m$i: ${p.private_storage(i.to_u32())}, ")
         out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
     }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
@@ -477,7 +489,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(global.init.first_text(global.ty))
     }
     if p.module.heap {
-        out.push_str(if p.shares(0) { ", m0: [], open: [], held: []" } else { ", m0: std.Vec.zeroed_u8(LEN), open: [], held: []" })
+        out.push_str(", m0: ${p.private_storage(0)}, open: [], held: []")
         for (name, value) in HEAP_FIELDS { out.push_str(", $name: ${value}i32") }
     }
     out.push_str(" }\n")
@@ -783,7 +795,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         // The host works with a memory of the module, not with its objects.
         out.push_str(if p.module.heap { "\n  let mem: Vec<u8> = std.mem.take(mut g.m0)\n  let r = " } else { " " })
         if p.module.heap && p.asks.func(i).throws { out.push_str("try ") }
-        out.push_str("${p.imports[i]}(mut ${if p.module.heap { "mem" } else { "m" }}[0..LEN], mut g")
+        out.push_str("${p.imports[i]}(mut ${if p.module.heap { "mem" } else { "m" }}[0..${if p.shared { "" } else { "LEN" }}], mut g")
         write_arguments(mut out, t)
         if p.module.heap {
             out.push_str(")\n  g.m0 = move mem\n  ${if p.asks.func(i).throws { "r?" } else { "r" }}\n}\n")
