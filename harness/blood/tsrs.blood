@@ -414,8 +414,12 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let matched = options.contains("--match-build")
-    let external = !reference.is_empty()
-    if external && (!against.is_empty() || !reference.starts_with("/") || !exists(reference)) {
+    let plain = options.contains("--native-release")
+    let external = !reference.is_empty() || plain
+    if plain && (!against.is_empty() || !reference.is_empty() || !options.contains("--sources") || options.contains("--parallel") || options.contains("--variants") || options.contains("--tsrs-fast")) {
+        fail Failure { message: "--native-release requires a source comparison with no other reference" }
+    }
+    if !reference.is_empty() && (!against.is_empty() || !reference.starts_with("/") || !exists(reference)) {
         fail Failure { message: "--reference expects an absolute executable path and excludes --against" }
     }
     let no_check = options.contains("--noCheck")
@@ -587,7 +591,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
     let before = if matched { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
-    let blood = if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
+    let blood = if plain { t.tsrs_plain_native(dir)? } else if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
     let optimized = after.command(dir, root)
     if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
         t.build_converter()?
@@ -600,7 +604,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         if diff || !exists("$dir/app/main.blood") { t.tsrs_prepare(dir, wasm, t.converter())? }
         t.tsrs_binary(dir, after)?
     }
-    let control = if external {
+    let control = if plain { "native-release" } else if external {
         if reference == t.programs("tsrs-wasmtime/runner") { "wasmtime" } else { "reference" }
     } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
     let label = if pgo || thin || full { after.label() } else { "candidate" }
@@ -621,14 +625,17 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
-    if external { report.push("The reference executable is `$reference`.\n\n") }
+    if plain {
+        report.push("The two native commands use the same libraries. tsrs-1 is the npm binary. native-release is the upstream CLI built from the same tag with Cargo release settings on this runner, without PGO or BOLT.\n\n")
+    } else if external { report.push("The reference executable is `$reference`.\n\n") }
     if no_check { report.push("All source compilations use --noCheck. Elapsed time includes startup, file access, parsing, binding, global diagnostics and exit.\n\n") }
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
         report.push("Each block of six rounds uses all six orders.\n\n")
         if matched { report.push("Both converters use ${build.label()} with separate training data from the same held-out project.\n\n") }
     }
-    report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
+    report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`.\n\n")
+    if !plain { report.push("Both Wasm hosts use the same module.\n\n") }
     report.push("All timed project commands must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"

@@ -66,6 +66,31 @@ priv fn upstream(p: Program) needs { Machine } fails { Failure } {
     if !watch(p)? { fail Failure { message: "tsrs input build failed: ${p.path}" } }
 }
 
+// The public Linux binaries also use PGO and BOLT. Build a GNU CLI with
+// the upstream release profile and no training for a second native control.
+// It uses the exact same lib.*.d.ts files as the installed npm package.
+fn Tools.tsrs_plain_native(t: Tools, dir: str) -> Program needs { Machine } fails { Failure } {
+    if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "build tsrs on GitHub Actions" } }
+    let .Some(temp) = std.sys.Env.var("RUNNER_TEMP") else { fail Failure { message: "RUNNER_TEMP is required" } }
+    let target = if std.os.host_cpu() is .X86_64 { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" }
+    let exe = "$dir/native/tsrs-plain"
+    if !exists(exe) {
+        let root = "$temp/tsrs-$TSRS_VERSION"
+        tsrs_checkout(root, "oxc-project/tsrs", TSRS_REVISION)?
+        let channel = "+1.100.1"
+        upstream(program("rustup", ["toolchain", "install", "1.100.1", "--profile", "minimal"]).in_dir(root))?
+        say(output(program("rustc", [channel.clone(), "--version"]).in_dir(root))?)
+        let cargo = program("cargo", [
+            channel, "build", "--release", "--locked", "--target", target.clone(),
+            "-p", "tsrs_cli", "--bin", "tsrs", "--features", "tsrs_cli/noembed"
+        ]).in_dir(root).set("TSRS_TS_VERSION", "7.1.2").set("CARGO_TARGET_DIR", "$temp/plain-native")
+        upstream(cargo)?
+        run(program("cp", ["$temp/plain-native/$target/release/tsrs", exe.clone()]))?
+    }
+    say(output(program("sha256sum", ["$dir/native/tsrs", exe.clone()]))?)
+    program(exe, ["--singleThreaded"]).set("RAYON_NUM_THREADS", "1").in_dir("$dir/inputs")
+}
+
 fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failure } {
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "build tsrs on GitHub Actions" } }
     let .Some(temp) = std.sys.Env.var("RUNNER_TEMP") else { fail Failure { message: "RUNNER_TEMP is required" } }
