@@ -18,12 +18,15 @@ priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { M
     remove("$archive.sha")?
 }
 
-priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, arena: bool) needs { Machine } fails { Failure } {
+@derive(Copy, Eq)
+priv enum TsrsHeap { Original, Reclaim, Bump }
+
+priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, heap: TsrsHeap) needs { Machine } fails { Failure } {
     make_dir(dir)?
     let package = "$dir/tsrs"
     remove(package)?
     let convert = program(converter, [wasm.clone(), "-o", package.clone()])
-    if arena {
+    if heap != .Original {
         // The release is stripped. These WASI libc functions were identified
         // from their bodies and signatures. Do not try this list on any other file.
         let digest = output(program("sha256sum", [wasm.clone()]))?
@@ -31,6 +34,7 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, arena:
             fail Failure { message: "no known allocator mapping for this tsrs.wasm" }
         }
         convert = convert.with(["--malloc-fns", "malloc=8671,free=8672,calloc=8673,realloc=8674,posix_memalign=8676"])
+        if heap == .Bump { convert = convert.with(["--fast"]) }
     }
     if !watch(convert)? { fail Failure { message: "tsrs.wasm translation failed" } }
     let stubs = read_text("$package/imports.blood")?
@@ -45,7 +49,7 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, arena:
     }
     let parts = 0u64
     for name in names(package) {
-        if arena && name.starts_with("code_") {
+        if heap != .Original && name.starts_with("code_") {
             let code = read_text("$package/$name")?
             if code.contains("x8670(") || code.contains("x8675(") {
                 fail Failure { message: "old sbrk or internal chunk disposal still in use" }
@@ -158,7 +162,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let pgo = options.contains("--pgo")
     let thin = options.contains("--thin")
     let bolt = options.contains("--bolt")
-    let arena = options.contains("--arena")
+    let bump = options.contains("--fast")
+    let arena = options.contains("--arena") || bump
+    if bump && !against.is_empty() { fail Failure { message: "--fast compares all allocators with one converter" } }
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let dir = t.programs("tsrs-bench")
@@ -181,7 +187,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let diff = !against.is_empty()
     let compare = pgo || thin || bolt || diff || arena
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
-    let trial = if arena { t.programs("tsrs-arena") } else { dir.clone() }
+    let trial = if bump { t.programs("tsrs-bump") } else if arena { t.programs("tsrs-arena") } else { dir.clone() }
     let after = TsrsBuild { pgo, thin, layout: if bolt { .Bolt } else { .Plain } }
     let before = if diff { TsrsBuild {} } else if arena { after } else if bolt { TsrsBuild { pgo, thin, layout: .Reloc } } else { TsrsBuild { pgo: thin && pgo } }
     let blood = before.command(base, root)
@@ -190,17 +196,17 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         t.build_converter()?
     }
     if !exists(blood.path) {
-        t.tsrs_prepare(base, wasm, if diff { against } else { t.converter() }, false)?
+        t.tsrs_prepare(base, wasm, if diff { against } else { t.converter() }, .Original)?
         t.tsrs_binary(base, before)?
     }
     if !exists(optimized.path) {
         if trial != base || !exists("$trial/app/main.blood") {
-            t.tsrs_prepare(trial, wasm, t.converter(), arena)?
+            t.tsrs_prepare(trial, wasm, t.converter(), if bump { .Bump } else if arena { .Reclaim } else { .Original })?
         }
         t.tsrs_binary(trial, after)?
     }
     let control = if before.pgo || before.thin { before.label() } else { "wasm2blood" }
-    let label = if arena { "arena" } else if pgo || thin || bolt { after.exe() } else { "candidate" }
+    let label = if bump { "bump" } else if arena { "arena" } else if pgo || thin || bolt { after.exe() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
@@ -208,6 +214,16 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     engines.push(Engine { name: control.clone(), program: blood })
     if compare {
         engines.push(Engine { name: label.clone(), program: optimized })
+        if bump {
+            let reuse = t.programs("tsrs-arena")
+            let recycled = after.command(reuse, root)
+            if !exists(recycled.path) {
+                if !exists(t.converter()) { t.build_converter()? }
+                t.tsrs_prepare(reuse, wasm, t.converter(), .Reclaim)?
+                t.tsrs_binary(reuse, after)?
+            }
+            engines.push(Engine { name: "arena", program: recycled })
+        }
     } else {
         engines.push(Engine { name: "node-wasm", program: node })
     }
@@ -235,7 +251,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
-        report.push("Each block of six rounds uses all six orders. The paired ratios compare measurements in the same round.\n\n")
+        report.push(if bump {
+            "Every 24 rounds cover all 24 orders. The three translations use the module allocator, a plain bump arena (--fast) and a reclaiming arena. Each process owns exactly one fresh Wasm instance.\n\n"
+        } else { "Each block of six rounds uses all six orders.\n\n" })
     }
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
     report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
@@ -249,6 +267,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     ratios.push("|---|---:|---:|---:|\n")
     let counts = ""
+    let phases = ""
+    let phase_log = "project\tround\tposition\tengine\tparse_ms\tbind_ms\tparse_bind_ms\tcheck_ms\n"
+    let reuse_report = ""
+    if bump {
+        phases.push("\nSeparate type checks with --diagnostics. Parse + bind is the median of the per-run sums. All times in milliseconds.\n\n| Project | Engine | Parse | Bind | Parse + bind | Check |\n|---|---|---:|---:|---:|---:|\n")
+        reuse_report.push("\n| Project | Arena M instructions | Arena / original time | Bump / arena time | Bump / arena instructions |\n|---|---:|---:|---:|---:|\n")
+    }
     let paired = ""
     if compare {
         paired.push("\n| Project | Faster rounds | Median paired ratio | Peak MB ratio |\n|---|---:|---:|---:|\n")
@@ -288,8 +313,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         for _ in engines { times.push([]) }
         for r in 0..rounds {
             for pos in 0..engines.len() {
-                let offset = if compare && (r / 3) % 2 == 1 { engines.len() - pos } else { pos }
-                let n = (r + offset) % engines.len()
+                let n = tsrs_order(r, pos, engines.len(), compare)
                 let engine = engines[n]
                 let p = engine.program.clone().with(flags)
                 let u = t.measure(p)?
@@ -322,7 +346,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         if compare { paired.push(tsrs_pairs(name, times[1], times[2])) }
         if !startup { completed += 1 }
         write_text("$dir/times.tsv", log)?
-        write_text("$dir/summary.md", "$report$ratios$paired$counts")?
+        write_text("$dir/summary.md", "$report$ratios$paired$counts$reuse_report$phases")?
         if compare {
             let previous = tsrs_instructions(dir, name, engines[1], flags, wanted, times[1], x64)?
             let current = tsrs_instructions(dir, name, engines[2], flags, wanted, times[2], x64)?
@@ -331,13 +355,108 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
                 counts.push("\n$method\n\n| Project | $control | $label | $label / $control |\n|---|---:|---:|---:|\n")
             }
             counts.push("| $name | ${fixed(previous, 2)} | ${fixed(current, 2)} | ${fixed(current / previous, 3)}× |\n")
+            if bump {
+                let reuse = tsrs_instructions(dir, name, engines[3], flags, wanted, times[3], x64)?
+                reuse_report.push("| $name | ${fixed(reuse, 2)} | ${fixed(medians[3] / medians[1], 3)}× | ${fixed(medians[2] / medians[3], 3)}× | ${fixed(current / reuse, 3)}× |\n")
+            }
+        }
+        if bump && !startup {
+            phases.push(tsrs_phases(dir, name, engines, flags, rounds, mut phase_log)?)
+            write_text("$dir/phases.tsv", phase_log)?
         }
     }
     report.push("${ratios}| Geometric mean (type checks) |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
-    report.push("\n$paired$counts")
+    report.push("\n$paired$counts$reuse_report$phases")
     write_text("$dir/summary.md", report)?
     say(report)
+}
+
+priv fn tsrs_order(round: u64, pos: u64, count: u64, compare: bool) -> u64 {
+    if compare && count == 4 {
+        let orders: [[u64; 4]; 6] = [
+            [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3],
+            [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1]
+        ]
+        return (round + orders[round / 4 % 6][pos]) % count
+    }
+    let offset = if compare && (round / 3) % 2 == 1 { count - pos } else { pos }
+    (round + offset) % count
+}
+
+test "single CPU comparisons balance every engine and cover every ordering" {
+    for (size, rounds) in [(3u64, 6u64), (4u64, 24u64)] {
+        let seen: Vec<str> = []
+        for r in 0..rounds {
+            let order = ""
+            for pos in 0..size {
+                let n = tsrs_order(r, pos, size, true)
+                assert n < size && !order.contains("$n")
+                order.push("$n")
+            }
+            assert !seen.contains(order)
+            seen.push(move order)
+        }
+    }
+}
+
+priv fn tsrs_ms(text: str, phase: str) -> f64 fails { Failure } {
+    for line in text.lines() {
+        if cut(line, ":") is .Some((name, value)) && name.trim() == "$phase time" {
+            let seconds = value.trim()
+            if seconds.ends_with("s") { return number(seconds[0..seconds.len() - 1])? * 1000.0 }
+        }
+    }
+    fail Failure { message: "missing $phase time in tsrs diagnostics: $text" }
+}
+
+test "tsrs diagnostics read milliseconds from the exact phase" {
+    let text = "Parse time:     0.187s\nBind time:   0.029s\nCheck time:    1.041s\n"
+    assert fixed(tsrs_ms(text, "Parse")?, 0) == "187"
+    assert fixed(tsrs_ms(text, "Bind")?, 0) == "29"
+    assert fixed(tsrs_ms(text, "Check")?, 0) == "1041"
+}
+
+priv struct PhaseTimes {
+    parse: Vec<f64> = []
+    bind: Vec<f64> = []
+    both: Vec<f64> = []
+    check: Vec<f64> = []
+}
+
+// Turn on the compiler's internal timers in a separate pass. Keep the
+// full type check so all bind work and its retained data are represented.
+priv fn tsrs_phases(dir: str, name: str, engines: Vec<Engine>, flags: Vec<str>, rounds: u64, mut log: str) -> str needs { Machine } fails { Failure } {
+    let times: Vec<PhaseTimes> = []
+    for _ in engines { times.push(PhaseTimes {}) }
+    for r in 0..rounds {
+        for pos in 0..engines.len() {
+            let n = tsrs_order(r, pos, engines.len(), true)
+            let e = engines[n]
+            let result = finish(e.program.clone().with(flags).with(["--diagnostics"]))?
+            if !result.ok { fail Failure { message: "tsrs statistics failed: ${result.out}${result.err}" } }
+            let data = "${result.out}${result.err}"
+            if r == 0 { write_text("$dir/$name.${e.name}.phases.txt", data)? }
+            let parse = tsrs_ms(data, "Parse")?
+            let bind = tsrs_ms(data, "Bind")?
+            let check = tsrs_ms(data, "Check")?
+            times[n].parse.push(parse)
+            times[n].bind.push(bind)
+            times[n].both.push(parse + bind)
+            times[n].check.push(check)
+            log.push("$name\t${r+1}\t${pos+1}\t${e.name}\t${fixed(parse, 0)}\t${fixed(bind, 0)}\t${fixed(parse + bind, 0)}\t${fixed(check, 0)}\n")
+        }
+    }
+    let report = ""
+    for n in 0..engines.len() {
+        let parse = tsrs_median(mut times[n].parse)
+        let bind = tsrs_median(mut times[n].bind)
+        let both = tsrs_median(mut times[n].both)
+        let check = tsrs_median(mut times[n].check)
+        report.push("| $name | ${engines[n].name} | ${fixed(parse, 1)} | ${fixed(bind, 1)} | ${fixed(both, 1)} | ${fixed(check, 1)} |\n")
+    }
+    say(report)
+    report
 }
 
 priv fn tsrs_pairs(name: str, old: Vec<Usage>, new: Vec<Usage>) -> str {

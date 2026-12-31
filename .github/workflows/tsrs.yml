@@ -51,13 +51,17 @@ jobs:
         with:
           path: target/harness/tsrs-arena/app/pgo
           key: tsrs-7.1.0-llvm18-ts593-pgo-arena1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+      - uses: actions/cache@v6
+        with:
+          path: target/harness/tsrs-bump/app/pgo
+          key: tsrs-7.1.0-llvm18-ts593-pgo-bump1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
           clang --version
           llvm-profdata --version
           valgrind --version
-          ./harness.sh tsrs --pgo --arena --rounds 24
+          ./harness.sh tsrs --pgo --fast --rounds 24
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
@@ -67,6 +71,8 @@ jobs:
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/phases.tsv
+            target/harness/tsrs-bench/*.phases.txt
             target/harness/tsrs-bench/summary.md
             target/harness/tsrs-bench/*.files.txt
             target/harness/tsrs-bench/*.diagnostics.txt
