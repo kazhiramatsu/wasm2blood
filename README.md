@@ -83,7 +83,7 @@ The generated package exposes the module’s exports. If it imports functions fr
 | Project | What it does |
 |---|---|
 | [blood-linux](https://github.com/kazhiramatsu/blood-linux) | Runs a Linux kernel inside an ordinary process. |
-| [tsrs](harness/TSRS.md) | Checks TypeScript projects with a read-only host and a pool of Blood workers. |
+| [tsrs 7.1.0](https://github.com/kazhiramatsu/wasm2blood/blob/9fc04f73acc50e428518a5707ed96e6eab242051/harness/TSRS.md) | Checks TypeScript projects with a read-only host and a pool of Blood workers. |
 | [Blood plugin for protoc](wasmify/) | [Wraps C++ classes](docs/usage.md#libraries-wrapped-by-wasmify) described by [@goccy’s wasmify](https://github.com/goccy/wasmify). |
 
 ## Using Wasm from Blood

@@ -16,7 +16,6 @@ Use [wasm2blood](../wasm2blood) to translate modules. The separate development h
 ./harness.sh modules        # check acceptance of valid and damaged modules
 ./harness.sh converter      # build the converter into target/converter
 ./harness.sh example        # translate zstd and run the bundled Blood program
-./harness.sh tsrs-build     # package the tsrs executable and Wasm module on Linux in GitHub Actions
 ./harness.sh sharing        # zstd and atomic updates with one or two workers
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts

@@ -210,7 +210,7 @@ fn Tools.setup(t: Tools) needs { Machine } fails { Failure } {
     say("ready: ${t.root}/.tools")
 }
 
-fn Tools.download(t: Tools, url: str, sha: str) -> str needs { Machine } fails { Failure } {
+priv fn Tools.download(t: Tools, url: str, sha: str) -> str needs { Machine } fails { Failure } {
     say("downloading $url")
     let path = t.at(".tools/download")
     run(program("curl", ["-fsSL", "--retry", "2", "-o", "$path", "$url"]))?
