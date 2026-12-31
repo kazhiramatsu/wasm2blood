@@ -28,7 +28,7 @@ priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
   let m: [u8] = own(mut w)
   if n < 0i32 { return 0i32 }
   let size: i32 = (n + 19i32) & (-16i32)
-  if g.bump.to_u32().to_u64() + size.to_u32().to_u64() > g.end.to_u32().to_u64() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
+  if size.to_u32() > (g.end - g.bump).to_u32() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
   let a: i32 = g.bump
   g.bump = a + size
   st32(mut m, a, 0u64, n)
