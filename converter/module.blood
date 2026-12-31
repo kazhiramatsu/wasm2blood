@@ -41,7 +41,7 @@ pub struct GlobalExport { name: Span, global: u32 }
 /// What a table holds, how many it holds at the start, and at most. If it is an import (`host`), it may be larger at the start. A `wide`
 /// one has indices of 64 bits. At the start, all entries are `init`.
 @derive(Copy)
-pub struct Table { ty: Ty, size: u64, max: u64, host: bool = false, wide: bool = false, init: Init = Init.Known(Bits { low: 0 }) }
+pub struct Table { ty: Ty, size: u64, max: u64, storage: u32, host: bool = false, wide: bool = false, init: Init = Init.Known(Bits { low: 0 }) }
 
 /// More than this no table grows to, nor in other implementations.
 const MAX_TABLE: u64 = 10_000_000
@@ -293,44 +293,49 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             }
             _ => fail Fault.Type
         }
-        // Whoever imports something twice expects that a change of one shows in the other.
-        for h in m.hosts {
-            let same = match (h.item, item) {
-                (.Memory(_), .Memory(_)) => true
-                (.Table(_), .Table(_)) => true
-                (.Global(first), .Global(next)) => m.globals[first].mutable || m.globals[next].mutable
-                _ => false
-            }
-            if same && std.slice.eq<u8>(h.from.of(r.bytes), from.of(r.bytes)) && std.slice.eq<u8>(h.name.of(r.bytes), name.of(r.bytes)) {
-                if h.item is .Global(first) && item is .Global(next) {
-                    let (a, b) = (m.globals[first], m.globals[next])
-                    if a.ty != b.ty || a.mutable != b.mutable {
-                        fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} has incompatible global imports" }
-                    }
-                    m.globals[next].storage = first
-                    break
-                }
-                if h.item is .Memory(first) && item is .Memory(next) {
-                    // One host supplies the memory. Its limits must fit every
-                    // declaration, even when only the last index is used.
-                    let (a, b) = (m.memories[first], m.memories[next])
-                    let (pages, max) = (std.num.max(a.pages, b.pages), std.num.min(a.max, b.max))
-                    if pages > max || a.wide != b.wide || a.shared != b.shared {
-                        fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} has incompatible memory imports" }
-                    }
-                    m.memories[first].pages = pages
-                    m.memories[first].max = max
-                    m.memories[next].storage = first
-                    break
-                }
-                fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is imported twice, but sharing it is not supported" }
-            }
-        }
-        // The first import already provides the value or the memory.
-        if item is .Global(i) && m.globals[i].storage != i { continue }
-        if item is .Memory(i) && m.memories[i].storage != i { continue }
-        m.hosts.push(Host { from, name, item })
+        m.add_host(r.bytes, Host { from, name, item })?
     }
+}
+
+/// Repeated imports of a mutable object refer to the same storage in an
+/// instance. A single initializer must satisfy all of its declarations.
+priv fn Module.add_host(mut m: Module, wasm: [u8], next: Host) fails { Error } {
+    for h in m.hosts {
+        if next.item is .Global(b) && !m.globals[b].mutable && h.item is .Global(a) && !m.globals[a].mutable { continue }
+        if !std.slice.eq<u8>(h.name.of(wasm), next.name.of(wasm)) || !std.slice.eq<u8>(h.from.of(wasm), next.from.of(wasm)) { continue }
+        match (h.item, next.item) {
+            (.Global(first), .Global(i)) => {
+                let (a, b) = (m.globals[first], m.globals[i])
+                if a.ty != b.ty || a.mutable != b.mutable {
+                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible global imports" }
+                }
+                m.globals[i].storage = first
+            }
+            (.Memory(first), .Memory(i)) => {
+                let (a, b) = (m.memories[first], m.memories[i])
+                let (pages, max) = (std.num.max(a.pages, b.pages), std.num.min(a.max, b.max))
+                if pages > max || a.wide != b.wide || a.shared != b.shared {
+                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible memory imports" }
+                }
+                m.memories[first].pages = pages
+                m.memories[first].max = max
+                m.memories[i].storage = first
+            }
+            (.Table(first), .Table(i)) => {
+                let (a, b) = (m.tables[first], m.tables[i])
+                let (size, max) = (std.num.max(a.size, b.size), std.num.min(a.max, b.max))
+                if size > max || a.wide != b.wide || a.ty != b.ty {
+                    fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible table imports" }
+                }
+                m.tables[first].size = size
+                m.tables[first].max = max
+                m.tables[i].storage = first
+            }
+            _ => continue
+        }
+        return
+    }
+    m.hosts.push(next)
 }
 
 priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {
@@ -411,7 +416,7 @@ priv fn Module.read_table(mut m: Module, mut r: Reader, host: bool) fails { Faul
     let (size, max) = r.limits(flags & 1 != 0, if wide { 0xffff_ffff_ffff_ffff } else { 0xffff_ffff })?
     if !sets && !host && !ty.has_default() { fail Fault.Mismatch }
     let init = if sets { m.constant(mut r, ty)? } else { Init.Known(Bits { low: 0 }) }
-    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), host, wide, init })
+    m.tables.push(Table { ty, size, max: least(max ?? MAX_TABLE, MAX_TABLE), storage: m.tables.len().to_u32(), host, wide, init })
 }
 
 fn Module.read_memories(mut m: Module, mut r: Reader) fails { Fault, Error } { for _ in 0..r.u32()? { m.read_memory(mut r, false)? } }
@@ -516,6 +521,7 @@ fn Module.read_elements(mut m: Module, mut r: Reader) fails { Fault, Error } {
         if s.mode == .Active {
             if flags & 2 != 0 { s.table = r.u32()? }
             if s.table >= m.tables.len() { fail Fault.Index }
+            s.table = m.tables[s.table].storage
             match m.constant(mut r, index_type(m.tables[s.table].wide))? {
                 // No table is as large as the largest number.
                 .Known(bits) => { s.at = least(bits.low, 0xffff_ffff).to_u32() }
