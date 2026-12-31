@@ -121,3 +121,9 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
   forget_wait(move line)
   status
 }
+
+/// Borrow only the pages already in use, for the lifetime of the lock.
+@inline(always)
+pub fn SharedBytes.visible(mut ram: SharedBytes) -> [u8] from { ram } {
+  ram.bytes[0..ram.pages.to_u32().to_u64() << 16u64]
+}
