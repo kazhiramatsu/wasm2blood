@@ -87,6 +87,104 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "mask-engines" => {
+            for name in RUNTIMES {
+                let .Some(dir) = t.runtime(name)? else { fail Failure { message: "$name required" } }
+                let (bench, code) = (t.programs("$name-bench"), t.programs(name))
+                make_dir(code)?
+                run(program("clang++", [
+                    "-std=c++17", "-O2", "-I", "$dir/include", t.at("harness/programs/$name.cpp"), "-L", "$dir/lib", "-l$name"
+                    "-Wl,-rpath,$dir/lib", "-o", "$bench"
+                ]))?
+                for module in ["simd", "simd_ops"] {
+                    let (from, to) = (t.module(module), "$code/$module.bin")
+                    if name == "wasmer" {
+                        // Its C library has no LLVM, but loads what LLVM made. The cache would go to the user's home directory.
+                        run(program("$dir/bin/wasmer", [
+                            "compile", "--llvm", "--enable-relaxed-simd", "--enable-exceptions", "--enable-tail-call", from, "-o", to
+                        ]).set("WASMER_DIR", t.programs("wasmer-home")))?
+                    } else {
+                        run(program(bench, ["compile", from, to]))?
+                    }
+                }
+            }
+        }
+        "build-mask" => {
+            t.build_converter()?
+            for task in ["mandelbrot", "mul_i64", "popcnt"] {
+                let dir = t.scratch("loop_${rest[0]}_$task")?
+                let module = if task == "mandelbrot" { "simd" } else { "simd_ops" }
+                let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+                let lib = Library { module: module.clone(), options }
+                let body = if task == "mandelbrot" { r#"
+  let i = simd.new()
+  simd.prepare(mut i)
+  let p = simd.output(mut i)
+  let count = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  let best = 0xffff_ffff_ffff_ffffu64
+  for _ in 0u64..count {
+    let start = std.perf.now_ns()
+    simd.mandelbrot(mut i)
+    best = std.num.min(best, std.perf.now_ns() - start)
+  }
+  std.sys.Stdio.write_out("${best} ${fnv(simd.bytes(i, p, 262144i32))}\n")?
+"# } else { r#"
+  let i = MODULE.new()
+  let p = MODULE.output(mut i)
+  MODULE.LOOP(mut i, 0i32)
+  let reps = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  let elapsed = 0xffff_ffff_ffff_ffffu64
+  for _ in 0u64..reps {
+    let start = std.perf.now_ns()
+    MODULE.LOOP(mut i, 1000i32)
+    elapsed = std.num.min(elapsed, std.perf.now_ns() - start)
+  }
+  std.sys.Stdio.write_out("${elapsed} ${fnv(MODULE.bytes(i, p, 8192i32))}\n")?
+"# }
+                let _ = t.build_app(dir, lib, "", body.replace("MODULE", module).replace("LOOP", task), ", std.sys.Env")?
+            }
+        }
+        "compare-mask" => {
+            t.build_usage()?
+            for task in ["mandelbrot", "mul_i64", "popcnt"] {
+                let expected = ""
+                let count = false
+                let versions = ["before", "after", "wasmtime", "wasmer"]
+                for round in 0u64..16u64 {
+                    for index in 0u64..versions.len() {
+                        let name = versions[(index + round) % versions.len()].clone()
+                        let host = name == "wasmer" || name == "wasmtime"
+                        let app = if host {
+                            let args: Vec<str> = if task == "mandelbrot" { [task.clone(), "4"] } else { ["loops", "simd_ops", "4", task.clone()] }
+                            t.bench("$name-bench").with(args)
+                        } else {
+                            t.bench("tests/loop_${name}_$task/app/app")
+                        }
+                        let u = t.measure(app)?
+                        let values = u.out.trim().split(" ")
+                        let at = if host && task != "mandelbrot" { 1u64 } else { 0u64 }
+                        if expected.is_empty() { expected = values[at+1].clone() }
+                        assert expected == values[at+1] && expected != "0"
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { count = true; "unavailable" }
+                        say("$task $name $round: ${values[at]} ns $instructions million instructions, ${fixed(u.peak_mb,3)} MB, answer $expected")
+                    }
+                }
+                if count && std.os.host_arch_raw() is .Some(.X86_64) {
+                    let few = ""
+                    for name in ["before", "after"] {
+                        let app = t.programs("tests/loop_${name}_$task/app/app")
+                        let report = t.programs("$name.callgrind")
+                        let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone(), "short"]))?
+                        let answer = out.trim().split(" ")[1].clone()
+                        if few.is_empty() { few = answer.clone() }
+                        assert few == answer
+                        for row in read_text(report)?.lines() {
+                            if row.starts_with("summary:") { say("count $task $name $row") }
+                        }
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
