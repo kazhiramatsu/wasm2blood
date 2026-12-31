@@ -278,15 +278,49 @@ priv fn add_layout(mut steps: Vec<Step>, original: [Step], name: str) {
     }
 }
 
+/// Each distinct memory with a declared maximum can be shared. Two
+/// imports of one spectest field must change together. Other hosts
+/// would need their own setup before replay.
+priv fn shareable_groups(o: Outline, wasm: Vec<u8>) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    let seen: Map<str, u64> = Map.new()
+    let index = 0u64
+    for item in o.imports {
+        if item.module != "spectest" { return [] }
+        if item.item != .Memory { continue }
+        if seen.lookup(item.name) is .Some(first) {
+            groups[first].push(index)
+        } else {
+            seen.insert(item.name.clone(), groups.len())
+            groups.push([index])
+        }
+        index += 1
+    }
+    for i in index..o.memories.len() { groups.push([i]) }
+    let eligible: Vec<Vec<u64>> = []
+    for group in groups {
+        if group.all({ i => wasm[o.memories[i].at] == 1 || wasm[o.memories[i].at] == 5 }) { eligible.push(group.clone()) }
+    }
+    eligible
+}
+
+priv fn toggle_shared(mut wasm: Vec<u8>, o: Outline, group: Vec<u64>) {
+    for i in group {
+        let at = o.memories[i].at
+        wasm[at] = wasm[at] ^ 2
+    }
+}
+
 /// Share each eligible memory separately, all of them and all but one.
 /// This covers every nonempty subset of the generator's one to three
-/// memories and keeps the replay count linear even for larger inputs.
-/// Leave the original binary intact so other modes can replay it too.
+/// distinct memories and keeps the replay count linear even for larger
+/// inputs. Leave the original binary intact for the other modes.
 fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     remove(dir)?
     make_dir(dir)?
     let tests: Vec<Test> = []
     let (count, mixed, later, together, except) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    let repeated = 0u64
     for one in all {
         let steps: Vec<Step> = []
         let start = 0u64
@@ -298,51 +332,43 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
             let .Some(path) = one.binary(one.steps[first]) else { continue }
             let wasm = read_bytes(path)?
             let shape = outline(wasm)?
-            if !shape.imports.is_empty() || !shape.shared_indices().is_empty() { continue }
-            let eligible: Vec<u64> = []
-            for i in 0..shape.memories.len() {
-                let at = shape.memories[i].at
-                let flags = wasm[at]
-                if flags != 1 && flags != 5 { continue } // a maximum is required
-                let name = "$i-${file_name(path)}"
-                wasm[at] = flags | 2
+            if !shape.shared_indices().is_empty() { continue }
+            let eligible = shareable_groups(shape, wasm)
+            if eligible.is_empty() { continue }
+            count += 1
+            if shape.memories.len() > eligible[0].len() { mixed += 1 }
+            if eligible.any({ group => group.len() > 1 }) { repeated += 1 }
+            for group in eligible {
+                let name = "${group[0]}-${file_name(path)}"
+                toggle_shared(mut wasm, shape, group)
                 write_bytes("$dir/$name", wasm)?
-                wasm[at] = flags
+                toggle_shared(mut wasm, shape, group)
                 add_layout(mut steps, one.steps[first..start], name)
-                eligible.push(i)
-                if i > 0 { later += 1 }
+                if group[0] > 0 { later += 1 }
             }
             if eligible.len() > 1 {
                 let name = "all-${file_name(path)}"
-                for i in eligible {
-                    let at = shape.memories[i].at
-                    wasm[at] = wasm[at] | 2
-                }
+                for group in eligible { toggle_shared(mut wasm, shape, group) }
                 write_bytes("$dir/$name", wasm)?
                 add_layout(mut steps, one.steps[first..start], name)
                 together += 1
             }
             // With two memories, each of these would duplicate a single.
             if eligible.len() > 2 {
-                for i in eligible {
-                    let at = shape.memories[i].at
-                    let name = "except-$i-${file_name(path)}"
-                    let flags = wasm[at]
-                    wasm[at] = flags ^ 2
+                for group in eligible {
+                    let name = "except-${group[0]}-${file_name(path)}"
+                    toggle_shared(mut wasm, shape, group)
                     write_bytes("$dir/$name", wasm)?
-                    wasm[at] = flags
+                    toggle_shared(mut wasm, shape, group)
                     add_layout(mut steps, one.steps[first..start], name)
                     except += 1
                 }
-            }
-            if !eligible.is_empty() {
-                count += 1
-                if shape.memories.len() > 1 { mixed += 1 }
             }
         }
         if !steps.is_empty() { tests.push(Test { name: one.name.clone(), dir: dir.clone(), steps, vectors: one.vectors }) }
     }
     say("$count modules with one shared memory, including $mixed with private memories")
+    say("$repeated modules replayed with repeated imports of a shared memory")
     say("$later layouts share a memory other than memory 0")
     say("$together additional layouts share all eligible memories together")
     say("$except additional layouts leave one eligible memory private")
