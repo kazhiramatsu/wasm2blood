@@ -124,6 +124,94 @@ test "workers share bytes, growth and notifications but keep their own globals" 
     }
 }
 
+test "eight workers publish ordinary stores through repeated mixed-width barriers" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_epochs")?
+        let _ = t.assemble("$dir/epochs", r#"(module
+            (memory 1 9 shared)
+            ;; Offsets 0, 4 and 8 hold a ticket counter, arrivals and a 64-bit epoch.
+            ;; At 16 and 20 count the threads reported by notify and those that
+            ;; returned 0 from wait. The other threads may see the new epoch
+            ;; immediately or lose the race between the load and the wait.
+            (func $barrier (param $id i32) (param $epoch i32) (local $rc i32)
+                (if (i32.eq (i32.and (i32.atomic.rmw.add (i32.const 4) (i32.const 1)) (i32.const 7)) (i32.const 7))
+                    (then
+                        (i32.atomic.store (i32.const 8) (i32.add (local.get $epoch) (i32.const 1)))
+                        (drop (i32.atomic.rmw.add (i32.const 16) (memory.atomic.notify (i32.const 8) (i32.const 2))))
+                        (drop (i32.atomic.rmw.add (i32.const 16) (memory.atomic.notify (i32.const 8) (i32.const -1)))))
+                    (else
+                        (loop $again
+                            (if (i32.eq (i32.atomic.load (i32.const 8)) (local.get $epoch))
+                                (then
+                                    (local.set $rc (if (result i32) (i32.and (local.get $id) (i32.const 1))
+                                        (then (memory.atomic.wait32 (i32.const 8) (local.get $epoch) (i64.const 5000000000)))
+                                        (else (memory.atomic.wait64 (i32.const 8) (i64.extend_i32_u (local.get $epoch)) (i64.const 5000000000)))))
+                                    (if (i32.eq (local.get $rc) (i32.const 2)) (then unreachable))
+                                    (if (i32.eqz (local.get $rc)) (then
+                                        (drop (i32.atomic.rmw.add (i32.const 20) (i32.const 1)))))
+                                    (br $again)))))))
+            ;; Give each ticket its own byte on the first new page.
+            (func $issue (local $left i32)
+                (local.set $left (i32.const 32))
+                (loop $again
+                    (drop (i32.atomic.rmw8.add_u offset=65536
+                        (i32.atomic.rmw.add (i32.const 0) (i32.const 1)) (i32.const 1)))
+                    (br_if $again (local.tee $left (i32.sub (local.get $left) (i32.const 1))))))
+            (func (export "work") (param $id i32) (result i32)
+                (local $round i32) (local $first i32) (local $pos i32) (local $who i32)
+                (local.set $first (memory.grow (i32.const 1)))
+                (call $barrier (local.get $id) (i32.const 0))
+                (if (i32.ne (memory.size) (i32.const 9)) (then unreachable))
+                (loop $each
+                    (call $issue)
+                    ;; Publish a word with an ordinary store, then read all eight.
+                    (local.set $pos (i32.add (i32.mul (local.get $round) (i32.const 8)) (local.get $id)))
+                    (i32.store offset=256 (i32.mul (local.get $pos) (i32.const 4)) (i32.add (local.get $pos) (i32.const 1)))
+                    (call $barrier (local.get $id) (i32.add (local.get $round) (i32.const 1)))
+                    (local.set $who (i32.const 0))
+                    (loop $check
+                        (local.set $pos (i32.add (i32.mul (local.get $round) (i32.const 8)) (local.get $who)))
+                        (if (i32.ne (i32.load offset=256 (i32.mul (local.get $pos) (i32.const 4))) (i32.add (local.get $pos) (i32.const 1)))
+                            (then unreachable))
+                        (br_if $check (i32.lt_u (local.tee $who (i32.add (local.get $who) (i32.const 1))) (i32.const 8))))
+                    (br_if $each (i32.lt_u (local.tee $round (i32.add (local.get $round) (i32.const 1))) (i32.const 256))))
+                (local.get $first)))"#)?
+        let body = r#"
+  let memory = epochs.shared_memory(1, 9)
+  provide { std.tasks.PoolTasks } {
+    let pages = std.tasks.run_workers(8) { id =>
+      let i = epochs.new_in(memory)
+      let old = epochs.work(mut i, id.to_i32())
+      epochs.close_instance(move i)
+      old
+    }
+    assert pages.len() == 8
+    for n in 1u64..9u64 { assert pages.contains(n.to_i32()) }
+  }
+  let i = epochs.new_in(memory)
+  memory.release()
+  assert epochs.memory_pages(i) == 9
+  let header = epochs.read_bytes(i, 0, 24)
+  assert std.bytes.load_u32_le(header, 0) == 65536
+  assert std.bytes.load_u32_le(header, 4) == 2056
+  assert std.bytes.load_u64_le(header, 8) == 257
+  let notified = std.bytes.load_u32_le(header, 16)
+  assert std.bytes.load_u32_le(header, 20) == notified
+  let tickets = epochs.read_bytes(i, 65536, 65536)
+  for counter in tickets { assert counter == 1 }
+  epochs.close_instance(move i)
+"#
+        for flags in [["--shared"].to_vec(), ["--shared", "--restructure", "--state-machines"].to_vec()] {
+            let lib = Library { module: "epochs", options: flags.clone() }
+            let app = t.build_app(dir, lib, "", body, "")?
+            let ran = t.batch([program(app, [])], LIMIT)?
+            if !ran[0].ok { warn(ran[0].err) }
+            assert ran[0].ok && !ran[0].late
+        }
+    }
+}
+
 test "a Wasm producer publishes ordinary stores on a new page to a waiting consumer" {
     provide { Machine } {
         let t = tools()
