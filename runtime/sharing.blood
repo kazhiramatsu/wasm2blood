@@ -3,7 +3,7 @@
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv wide: bool, priv waiters: Vec<Registration> }
+pub linear struct SharedBytes { priv bytes: Box<Vec<u8>>, priv pages: i32, priv wide: bool, priv waiters: Vec<Registration> }
 // The lock order is fixed when we create the
 // memory. Keep it on the handle, outside the mutable bytes and queue.
 pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>>, priv order: u64 }
@@ -24,7 +24,7 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
-  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, wide, waiters: [] })
+  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Box.new(std.Vec.zeroed_u8(length)), pages, wide, waiters: [] })
   SharedMemory { state, order: std.sync.next_unique_id() }
 }
 
@@ -45,7 +45,7 @@ pub fn SharedMemory.release(move m: SharedMemory) {
 }
 
 // The byte vector always covers exactly this memory's maximum size.
-priv fn SharedBytes.maximum(ram: SharedBytes) -> i32 { (ram.bytes.len() >> 16u64).to_i32() }
+priv fn SharedBytes.maximum(ram: SharedBytes) -> i32 { (ram.bytes.view().len() >> 16u64).to_i32() }
 
 /// The current size, maximum size and address width used to check an import.
 pub fn SharedMemory.limits(m: SharedMemory) -> (i32, i32, bool) {
@@ -71,7 +71,7 @@ pub fn SharedMemory.grow(m: SharedMemory, count: i32) -> i32 {
 @inline(always)
 pub fn SharedBytes.visible_bytes(mut ram: SharedBytes) -> [u8] from { ram } {
   let used = ram.pages.to_u32().to_u64() << 16u64
-  own(mut ram.bytes[0..used])
+  own(mut std.Box.view_of_mut(mut ram.bytes)[0][0..used])
 }
 
 /// Lend only the visible bytes while holding the lock. No package importing
@@ -79,7 +79,7 @@ pub fn SharedBytes.visible_bytes(mut ram: SharedBytes) -> [u8] from { ram } {
 @inline(always)
 pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) -> T {
   let pages = ram.pages
-  use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
+  use(mut std.Box.view_of_mut(mut ram.bytes)[0][0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
 // The caller has already extended the address to 64 bits, even for
@@ -138,7 +138,7 @@ priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, lim
     let width = if wide { 8u64 } else { 4u64 }
     let key = wait_address(ram.pages, start, offset, width)
     // A client's address may exceed this package's own RESERVED.
-    let found = if wide { std.bytes.load_u64_le(ram.bytes, key).to_i64() } else { std.bytes.load_u32_le(ram.bytes, key).to_i32().to_i64() }
+    let found = if wide { std.bytes.load_u64_le(ram.bytes.view(), key).to_i64() } else { std.bytes.load_u32_le(ram.bytes.view(), key).to_i32().to_i64() }
     if found != expected { .Err(1i32) }
     else if limit == 0 { .Err(2i32) }
     else {
