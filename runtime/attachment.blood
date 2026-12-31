@@ -18,3 +18,15 @@ priv fn shared_write(m: SharedMemory, from: u64, bytes: [u8]) {
 priv fn shared_data(m: SharedMemory, apply: (mut [u8]) -> ()) {
   m.state.with_mutex { mut lock => lock.access { mut ram, extent => apply(mut ram) } }
 }
+
+// Check a whole active segment against the current size under the same
+// lock that installs it. An empty segment still checks its start.
+priv fn shared_segment(m: SharedMemory, at: u64, count: u64, apply: (mut [u8]) -> ()) -> bool {
+  m.state.with_mutex { mut lock =>
+    let ram: [u8] = lock.visible_bytes()
+    if at > ram.len() || count > ram.len() - at { false } else {
+      apply(mut ram[at..at + count])
+      true
+    }
+  }
+}

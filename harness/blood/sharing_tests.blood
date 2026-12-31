@@ -730,6 +730,82 @@ test "a WASI worker can publish file bytes without sharing its I/O buffers or di
     }
 }
 
+test "active segments stop at the first error and keep earlier shared writes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("ordered_segments")?
+        // The first two segments follow linking.wast. On a five-page
+        // import, the first one fits and the second crosses the end.
+        let _ = t.assemble("$dir/setup", r#"(module
+            (import "host" "mem" (memory $m 1 6 shared))
+            (import "host" "offset" (global $at i64))
+            (import "host" "limit" (global $end i32))
+            (memory $alias 1 6 shared)
+            (memory $other i64 1 1 shared)
+            (memory $scratch 1 1)
+            (data (memory $m) (i32.const 0) "abc")
+            (data (memory $m) (i32.const 327670) "zzzzzzzzzzzzzzzzzz")
+            (data (memory $alias) (i32.const 3) "d")
+            (data (memory $other) (global.get $at) "hi")
+            (data (memory $alias) (i32.const 4) "e")
+            (data (memory $scratch) (global.get $end) "")
+            (data (memory $alias) (i32.const 5) "f")
+            (func (export "install_data") (result i32) (i32.const 13)))"#)?
+        make_dir("$dir/setup")?
+        // A trap ends the process. Invoke the very same installer here
+        // and observe its status before the constructor asserts success.
+        write_text("$dir/setup/imports.blood", r#"namespace setup
+priv fn import_host_mem() -> (i32, i32) { (6, 6) }
+priv fn import_host_offset() -> i64 { 65534 }
+priv fn import_host_limit() -> i32 { 65536 }
+pub fn probe(m: SharedMemory, other: SharedMemory, at: i64, end: i32) -> bool {
+  let i = Instance { mem: [], g: G {
+    pages: m.pages(), max_pages: 6, shared: m.share(), shared1: m.share(), shared2: other.share()
+    m3: std.Vec.zeroed_u8(65536u64), pages3: 1, max_pages3: 1, g0: at, g1: end
+  } }
+  let ok = install_data(mut i.mem, mut i.g)
+  close_instance(move i)
+  ok
+}
+pub fn inspect(m: SharedMemory, at: u64, size: u64) -> Vec<u8> {
+  shared_read(m, at, size)
+}
+"#)?
+        let body = r#"
+  let m = setup.shared_memory(5, 6)
+  let other = setup.shared_memory_for(1, 1, true)
+  if (std.sys.Env.arg(0u64) ?? "") == "trap" {
+    setup.close_instance(setup.new_in(m, m, other))
+  }
+  assert !setup.probe(m, other, 0, 0)
+  assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 0, 0, 0]
+  assert setup.inspect(m, 327670, 10) == std.Vec.zeroed_u8(10u64)
+  assert m.grow(1) == 5
+  for at in [65535i64, -1i64, 4294967296i64] {
+    assert !setup.probe(m, other, at, 0)
+    assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 100, 0, 0]
+    assert setup.inspect(other, 65535, 1) == [0u8]
+  }
+  assert !setup.probe(m, other, 65534, 65537)
+  assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 100, 101, 0]
+  assert setup.inspect(other, 65534, 2) == b"hi"
+  let i = setup.new_in(m, m, other)
+  m.release()
+  other.release()
+  assert setup.read_bytes_1(i, 0, 6) == b"abcdef"
+  assert setup.read_bytes(i, 327670, 18) == b"zzzzzzzzzzzzzzzzzz"
+  assert setup.install_data_(mut i) == 13
+  setup.close_instance(move i)
+"#
+        let lib = Library { module: "setup", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["trap"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        assert !result[1].ok && !result[1].late
+    }
+}
+
 test "joining a memory clears explicit zeros in active segments and preserves gaps" {
     provide { Machine } {
         let t = tools()
