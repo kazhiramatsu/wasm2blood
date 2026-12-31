@@ -1534,6 +1534,7 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     r.left -= 1
     match group_item(ir, id) {
         .Access(memory) => {
+            if r.accesses == 0 { r.memory = memory }
             if memory != r.memory { return false }
             r.accesses += 1
             return true
@@ -1549,6 +1550,15 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
         }
     }
     true
+}
+
+/// A block starts with a straight-line region. A choice can also
+/// belong to this region when neither arm can jump out of it.
+fn block_item(ir: Arena, id: NodeId) -> GroupItem {
+    if ir.get(id).kind != IF { return group_item(ir, id) }
+    let range = LockRange { left: GROUP_LENGTH, accesses: 0, memory: 0 }
+    if !range.include(ir, id, GROUP_DEPTH) { return .Stop }
+    if range.accesses == 0 { .Local } else { .Access(range.memory) }
 }
 
 /// A choice between two accesses to the same memory also needs the
