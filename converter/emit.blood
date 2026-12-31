@@ -1551,14 +1551,27 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     true
 }
 
+/// A choice between two accesses to the same memory also needs the
+/// lock on every path. The full scan below still checks the condition
+/// and both arms before committing to this group.
+priv fn first_access(ir: Arena, id: NodeId, depth: u32) -> GroupItem {
+    let n = ir.get(id)
+    if n.kind != IF || depth == 0 { return group_item(ir, id) }
+    let (yes, no) = (list_id(n.b), list_id(n.c))
+    if ir.count(yes) == 0 || ir.count(no) == 0 { return .Stop }
+    let .Access(memory) = group_item(ir, ir.item(yes, 0)) else { return .Stop }
+    let .Access(other) = group_item(ir, ir.item(no, 0)) else { return .Stop }
+    if memory == other { .Access(memory) } else { .Stop }
+}
+
 /// Begin with an unconditional access. Only commit the range after we have
 /// checked the entire next statement, including any nested conditions.
 priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32, u32) {
-    let .Access(memory) = group_item(ir, ir.item(list, first)) else { return (first, 0, 0) }
+    let .Access(memory) = first_access(ir, ir.item(list, first), depth) else { return (first, 0, 0) }
     if !e.shares(memory) { return (first, 0, 0) }
-    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, memory }
-    let (stop, accesses) = (first + 1, 1u32)
-    for i in first + 1..ir.count(list) {
+    let range = LockRange { left: GROUP_LENGTH, accesses: 0, memory }
+    let (stop, accesses) = (first, 0u32)
+    for i in first..ir.count(list) {
         if !range.include(ir, ir.item(list, i), depth) { break }
         if range.accesses != accesses { stop = i + 1; accesses = range.accesses }
     }

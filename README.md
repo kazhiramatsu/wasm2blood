@@ -234,6 +234,8 @@ Use `--shared` only when workers need to see the same bytes. Even with one worke
 
 A branch to a Wasm `block` exits it. The first unconditional accesses inside the block can therefore use the same lock as the accesses just before it. For the two decompressions, this reduced lock acquisitions from 966,155 to 876,424. Over 21 runs per version, median time fell from 23.08 to 21.38 ms on [Linux ARM64](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763335179) and from 13.62 to 12.54 ms on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763334856). On ARM64 the instruction count fell from 166.19 to 156.85 million.
 
+A group can also start at an `if` when both arms begin with an access to the same shared memory. The converter checks the condition and both arms before taking the lock. With support for several memories, this reduced the count from 876,424 to 786,610 for the same two decompressions. In a separate comparison of 21 runs per version, the median on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52902605027/job/163780725299) fell from 23.52 to 20.46 ms and the instruction count from 163.48 to 153.52 million. The median on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52902605027/job/163780724824) fell from 14.74 to 12.96 ms.
+
 <details>
 <summary>Grouping conditional branches and borrowing the visible bytes</summary>
 

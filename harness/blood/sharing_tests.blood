@@ -1268,6 +1268,44 @@ test "a block entrance can share a lock but a branch must still bypass later wri
     }
 }
 
+test "a shared choice starts a group and both arms count toward its lock budget" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_choice")?
+        let wat = r#"(module (memory 1 1 shared) (memory 1 1 shared)
+            (func (export "run") (param i32)
+                (if (local.get 0) (then
+"#
+        // The group holds 64 statements counting the choice, both arms and
+        // the final two stores. The following load needs a fresh lock.
+        for n in 0u64..36u64 { wat.push("(i32.store8 1 (i32.const $n) (i32.const 17))\n") }
+        wat.push(") (else\n")
+        for n in 0u64..25u64 { wat.push("(i32.store8 1 (i32.const $n) (i32.const 23))\n") }
+        wat.push(r#"))
+                (i32.store8 1 (i32.const 36) (i32.const 42))
+                (i32.store8 1 (i32.const 37) (i32.const 43))
+                (i32.store8 0 (i32.const 0) (i32.load8_u 1 (i32.const 0)))))"#)
+        let wasm = t.assemble("$dir/choice", wat)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared1.state.with_mutex") == 1
+        assert count(code, "st8_held(") == 63
+        assert count(code, "ld8u_in(g.shared1") == 1
+        let body = r#"
+  let i = choice.new()
+  choice.run(mut i, 1)
+  assert choice.read_bytes(i, 0, 1)[0] == 17
+  choice.run(mut i, 0)
+  assert choice.read_bytes(i, 0, 1)[0] == 23
+  let data = choice.read_bytes_1(i, 0, 38)
+  assert data[24] == 23 && data[25] == 17 && data[35] == 17
+  assert data[36] == 42 && data[37] == 43
+  choice.close_instance(move i)
+"#
+        let lib = Library { module: "choice", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "the arms of a shared lock group use only their enclosing block" {
     provide { Machine } {
         let wat = "(module (memory 1 1 shared) (func (export \"write\") (param i32)\n"
