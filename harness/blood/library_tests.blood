@@ -710,6 +710,48 @@ layer Respond: answers.Callbacks {
     }
 }
 
+test "a callback reply longer than the ABI can represent never reaches wasm_alloc" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callback_length")?
+        let _ = t.assemble("$dir/replies", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") i64 1 2 shared)
+            (global $amount (mut i32) (i32.const -1))
+            (func (export "wasm_alloc") (param i32) (result i32)
+                (global.set $amount (local.get 0)) (i32.const 0))
+            (func (export "requested") (param i32) (result i32)
+                (drop (call $invoke (local.get 0) (i32.const 0) (i32.const 0) (i32.const 0)))
+                (global.get $amount)))"#)?
+        // Lazily reserve the bytes. The allocator refuses all requests,
+        // so even a broken implementation never copies the large reply.
+        let definitions = r#"
+layer Reply: replies.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    std.Vec.zeroed_u8(if object == 0 { 3u64 } else { 4294967297u64 })
+  }
+}
+"#
+        let body = r#"
+  let i = replies.new()
+  let seen = ""
+  provide { Reply } {
+    let small = replies.requested(mut i, 0)
+    let large = replies.requested(mut i, 1)
+    seen.push("$small $large")
+  }
+  CLOSE
+  std.sys.Stdio.write_out(seen)?
+"#
+        for options in [["--strict"].to_vec(), ["--shared"].to_vec()] {
+            let lib = Library { module: "replies", options: options.clone() }
+            let close = if options.contains("--shared") { "replies.close_instance(move i)" } else { "" }
+            let app = t.build_app(dir, lib, definitions, body.replace("CLOSE", close), "")?
+            assert output(program(app, []))? == "3 3"
+        }
+    }
+}
+
 test "callbacks go to the host" {
     provide { Machine } {
         let t = tools()

@@ -45,7 +45,8 @@ fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
                 write_arguments(mut out, t)
                 out.push_str(")\n")
             }
-            out.push_str("  if answer.is_empty() { return 0i64 }\n")
+            // wasm_alloc and the low half of the result both use a u32 size.
+            out.push_str("  if answer.is_empty() || answer.len() > 0xffff_ffffu64 { return 0i64 }\n")
             let caught = if p.asks.func(allocator).throws { " catch { _ => { assert false; 0i32 } }" } else { "" }
             out.push_str("  let at = f$allocator(mut m, mut g, answer.len().to_u32().to_i32())$caught\n")
             if p.shared {
