@@ -1167,7 +1167,7 @@ fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Ve
             let size: u64 = 0
             for n in first..pieces.len().to_u32() {
                 size += if pieces[n].clear { ZERO_RUN } else { pieces[n].bytes.len.to_u64() }
-                if size < DATA_FILE && n + 1 - first < 128 && n + 1 < pieces.len().to_u32() { continue }
+                if size < DATA_FILE && n + 1 < pieces.len().to_u32() { continue }
                 files.push(DataFile { pieces: Span { at: first, len: n + 1 - first }, into })
                 first = n + 1
                 size = 0

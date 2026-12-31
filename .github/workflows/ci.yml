@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches-ignore: [try/tsrs-data-files]
   pull_request:
   workflow_dispatch:
 
