@@ -1341,7 +1341,8 @@ test "copies and growth keep a shared memory32 separate from two private memorie
                 (memory.copy $bus $work (local.get 0) (local.get 1) (local.get 2)))
             (func (export "receive") (param i64 i32 i32)
                 (memory.copy $work $bus (local.get 0) (local.get 1) (local.get 2)))
-            (func (export "grow_local") (result i64) (memory.grow $work (i64.const 1)))
+            (func (export "grow_local") (param i64) (result i64) (memory.grow $work (local.get 0)))
+            (func (export "grow_aux") (param i32) (result i32) (memory.grow $aux (local.get 0)))
             (func (export "grow_bus") (result i32) (memory.grow $bus (i32.const 1)))
             (func (export "local_pages") (result i64) (memory.size $work))
             (func (export "bus_pages") (result i32) (memory.size $bus))
@@ -1380,7 +1381,9 @@ test "copies and growth keep a shared memory32 separate from two private memorie
     assert mixed.bytes_1(a, 65536, 0).is_empty()
     mixed.write_bytes_1(mut a, 65536, [])
     mixed.receive(mut a, 65536, 65536, 0)
-    assert mixed.grow_local(mut a) == 1 && mixed.grow_local(mut a) == -1
+    assert mixed.grow_local(mut a, -1i64) == -1 && mixed.grow_local(mut a, 4294967297i64) == -1
+    assert mixed.grow_aux(mut a, -1) == -1 && mixed.memory_pages_2(a) == 1
+    assert mixed.grow_local(mut a, 1) == 1 && mixed.grow_local(mut a, 1) == -1
     assert mixed.local_pages(mut a) == 2 && mixed.local_pages(mut b) == 1
     assert mixed.bus_pages(mut a) == 1 && mixed.grow_bus(mut b) == 1 && mixed.bus_pages(mut a) == 2
     mixed.receive(mut a, 65536, 0, 16)

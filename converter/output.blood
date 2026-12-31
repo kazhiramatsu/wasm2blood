@@ -222,8 +222,23 @@ priv fn write_copies(mut out: std.bytes.Bytes, text: str, wide: bool, numbers: [
 }
 
 priv fn copy_width(text: str, wide: bool, numbers: [str]) -> str {
-    let result = text.clone()
-    if wide { for name in numbers { result = result.replace(" $name: i32", " $name: i64").replace("$name.to_u32().to_u64()", "$name.to_u64()") } }
+    if !wide { return text.clone() }
+    // Match a whole parameter. Widening s must leave pages and from_pages
+    // unsigned, just as widening d must leave old alone in grow_other.
+    let result = ""
+    let cast = ""
+    for part in text.split_views(".to_u32().to_u64()") {
+        result.push(cast)
+        result.push(part)
+        let at = part.len()
+        while at > 0 {
+            let c = part.byte(at - 1)
+            if !(is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_') { break }
+            at -= 1
+        }
+        cast = if std.slice.any<str>(numbers, { name => name == part[at..] }) { ".to_u64()" } else { ".to_u32().to_u64()" }
+    }
+    for name in numbers { result = result.replace(" $name: i32", " $name: i64") }
     result
 }
 

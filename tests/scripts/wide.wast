@@ -135,6 +135,24 @@
 (assert_return (invoke "table_in" (i64.const 4) (i32.const 0) (i32.const 1)))
 (assert_return (invoke "call" (i64.const 4)) (i32.const 2))
 
+;; Only copy addresses change width. Growth still checks an unsigned page count for each additional memory.
+(module
+  (memory 1 2)
+  (memory $small 1 2)
+  (memory $large i64 2 3)
+  (func (export "small") (param i32) (result i32) (memory.grow $small (local.get 0)))
+  (func (export "large") (param i64) (result i64) (memory.grow $large (local.get 0)))
+  (func (export "sizes") (result i32 i32 i64) (memory.size) (memory.size $small) (memory.size $large)))
+(assert_return (invoke "small" (i32.const -1)) (i32.const -1))
+(assert_return (invoke "large" (i64.const -1)) (i64.const -1))
+(assert_return (invoke "large" (i64.const 0x100000001)) (i64.const -1))
+(assert_return (invoke "sizes") (i32.const 1) (i32.const 1) (i64.const 2))
+(assert_return (invoke "small" (i32.const 1)) (i32.const 1))
+(assert_return (invoke "large" (i64.const 1)) (i64.const 2))
+(assert_return (invoke "small" (i32.const -2)) (i32.const -1))
+(assert_return (invoke "large" (i64.const -3)) (i64.const -1))
+(assert_return (invoke "sizes") (i32.const 1) (i32.const 2) (i64.const 3))
+
 ;; A segment whose place is known when an instance is made.
 (module
   (import "spectest" "global_i64" (global $at i64))
