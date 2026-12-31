@@ -423,6 +423,45 @@ test "strict host reads and writes stop at each memory's current size" {
     }
 }
 
+test "many table imports leave the right bound for a computed data offset" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("table_imports")?
+        let wat = r#"(module
+            (import "h" "at" (global $at i32))
+            (import "h" "empty" (memory 0 0))
+            (import "h" "ram" (memory $a 1 3))
+            (import "h" "ram" (memory $b 1 2))
+"#
+        let stubs = r#"namespace catalog
+priv fn import_h_at() -> i32 { 131070 }
+priv fn import_h_empty() -> (i32, i32) { (0, 0) }
+priv fn import_h_ram() -> (i32, i32) { (2, 2) }
+"#
+        for k in 0u64..256u64 {
+            wat.push("(import \"h\" \"t$k\" (table 0 0 funcref))\n")
+            stubs.push("priv fn import_h_t$k() -> (i32, i32) { (0, 0) }\n")
+        }
+        wat.push(r#" (import "h" "last" (table $last 1 10 funcref))
+            (data (memory $b) (global.get $at) "ok")
+            (func (export "expand") (result i32)
+                (table.grow $last (ref.null func) (i32.const 2)))
+            (func (export "more") (result i32) (memory.grow $a (i32.const 1))))"#)
+        stubs.push("priv fn import_h_last() -> (i32, i32) { (7, 9) }\n")
+        let _ = t.assemble("$dir/catalog", wat)?
+        make_dir("$dir/catalog")?
+        write_text("$dir/catalog/imports.blood", stubs)?
+        let lib = Library { module: "catalog", options: ["--strict"] }
+        let body = r#"
+  let i = catalog.new()
+  assert catalog.memory_pages(i) == 0 && catalog.memory_pages_2(i) == 2
+  assert catalog.bytes_1(i, 131070, 2) == b"ok" && catalog.more(mut i) == -1
+  assert catalog.expand(mut i) == 7 && catalog.expand(mut i) == -1
+"#
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a 64-bit memory reaches beyond 4 GiB" {
     provide { Machine } {
         let t = tools()

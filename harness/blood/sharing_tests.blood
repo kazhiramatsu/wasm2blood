@@ -639,6 +639,15 @@ test "WASI sees the first memory32 even with a private memory64" {
 "#
         let lib = Library { module: "session", options: ["--shared"] }
         run(program(t.build_app(dir, lib, "", body, "")?, []))?
+        // An export of a later index still denotes the first memory.
+        let alias = t.scratch("wasi_alias")?
+        let repeated = wat.replace(r#"(memory $host (export "memory") 1 2 shared)"#, r#"
+            (import "env" "m" (memory $host 1 2 shared))
+            (import "env" "m" (memory $alias 1 2 shared))
+            (export "memory" (memory $alias))"#)
+        let _ = t.assemble("$alias/session", repeated)?
+        let through_alias = body.replace("session.bytes_1(", "session.bytes_2(").replace("session.read_bytes(", "session.read_bytes_1(")
+        run(program(t.build_app(alias, lib, "", through_alias, "")?, []))?
         let wide = t.assemble("$dir/wide", wat.replace("1 2 shared", "i64 1 2 shared").replace("(i32.const 0) \"12345678!\"", "(i64.const 0) \"12345678!\""))?
         let made = t.translate(wide, ["--shared"])?
         assert !made.ok && made.err.contains("WASI with a 64-bit memory")
@@ -1845,6 +1854,42 @@ pub fn main() {
 }
 "#
         run(program(t.build_workspace(dir, ["bus", "client"], body)?, []))?
+    }
+}
+
+test "hundreds of private imports keep their own page limits beside shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_imports")?
+        // Keep every other buffer empty. Only two have room to grow.
+        let wat = r#"(module
+            (import "h" "first" (memory $first 1 2))
+            (import "h" "bus" (memory $bus 1 1 shared))
+"#
+        for k in 0u64..270u64 { wat.push("(import \"h\" \"empty$k\" (memory 0 0))\n") }
+        wat.push(r#" (import "h" "last" (memory $last i64 2 4))
+            (import "h" "tab" (table $t 7 9 funcref))
+            (data (memory $last) (i64.const 131070) "AB")
+            (func (export "transfer") (result i32)
+                (if (i32.ne (memory.grow $first (i32.const 1)) (i32.const 1)) (then unreachable))
+                (if (i64.ne (memory.grow $last (i64.const 2)) (i64.const 2)) (then unreachable))
+                (memory.copy $bus $last (i32.const 0) (i64.const 131070) (i32.const 2))
+                (memory.copy $first $bus (i32.const 131070) (i32.const 0) (i32.const 2))
+                (table.grow $t (ref.null func) (i32.const 2)))
+            (func (export "more") (result i32)
+                (table.grow $t (ref.null func) (i32.const 1))))"#)
+        let _ = t.assemble("$dir/many", wat)?
+        let body = r#"
+  let i = many.new()
+  assert many.memory_pages(i) == 1 && many.memory_pages_1(i) == 1
+  assert many.memory_pages_271(i) == 0 && many.memory_pages_272(i) == 2
+  assert many.transfer(mut i) == 7 && many.more(mut i) == -1
+  assert many.memory_pages(i) == 2 && many.memory_pages_272(i) == 4
+  assert many.bytes(i, 131070, 2) == b"AB"
+  many.close_instance(move i)
+"#
+        let lib = Library { module: "many", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
     }
 }
 
