@@ -1,0 +1,43 @@
+name: Measure the cost of a choice inside a shared loop
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Classify input bytes and count both branches with one and two workers
+        run: |
+          back=2
+          for tag in before after; do
+            git restore --source="HEAD~$back" -- converter/emit.blood
+            back=$((back-1))
+            ./harness.sh build-bins "$tag"
+            head -38 "target/harness/tests/handshake_bins_$tag/counts/code_0.blood"
+          done
+          ./harness.sh compare-waits bins before after
+          ./harness.sh compare-waits pair before after
+      - name: Check the instruction count and the time with zstd
+        run: |
+          back=2
+          for tag in before after; do
+            git restore --source="HEAD~$back" -- converter/emit.blood
+            back=$((back-1))
+            ./harness.sh build-shared-zstd "$tag"
+            grep -c 'while again' "target/harness/tests/handshake_zstd_$tag/zstd/code_0.blood" || true
+          done
+          ./harness.sh compare-waits zstd before after
+
