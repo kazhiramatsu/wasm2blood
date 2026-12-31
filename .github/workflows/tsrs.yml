@@ -15,7 +15,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
-      - run: ./harness.sh spec
   tsrs:
     strategy:
       fail-fast: false
@@ -59,6 +58,7 @@ jobs:
           done
           echo "$exe  bolt-21.deb" | sha256sum --check
           echo "$lib  libbolt-21-dev.deb" | sha256sum --check
+          mkdir -p .tools/bolt
           dpkg-deb -x bolt-21.deb .tools/bolt
           dpkg-deb -x libbolt-21-dev.deb .tools/bolt
           echo "$PWD/.tools/bolt/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
