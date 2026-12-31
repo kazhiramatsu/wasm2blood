@@ -50,6 +50,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
 - For an imported global variable, `imports.blood` has a function that returns its initial value, and for an imported memory or table one that returns its size at the start and the most that it may grow to.
+- Importing a memory more than once under the same module and field name gives one memory with several indices. The host supplies its sizes once. All declarations must agree on address width and sharing, and the sizes must fit them all. For example, `(memory 1 4)` and `(memory 2 3)` together require at least two pages and allow at most three.
 
 When you build your program, `blood build --release --lto thin` is worth a try. It made our SQLite and JSON workloads 5–7% faster and CRC-32 6% slower. The numbers below are without it.
 
@@ -180,7 +181,7 @@ Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)`
 
 #### Sharing several memories
 
-`new()` creates a fresh handle for each shared memory. To attach a second instance, pass one handle per shared memory to `new_in`, in increasing memory-index order. Omit the private memories. The first handle is `memory_handle(i)`. The others use their Wasm memory index as a suffix. Call `release()` once on each handle you obtain. Each instance keeps its own shares until you call `close_instance(move i)`.
+`new()` creates a fresh handle for each distinct shared memory. To attach a second instance, pass one handle per shared index to `new_in`, in increasing memory-index order. Omit the private memories. For repeated imports of the same memory, pass the same handle at each of its indices, for example `new_in(bus, bus)`. The constructor checks this before installing data. The first handle is `memory_handle(i)`. The others use their Wasm memory index as a suffix. Call `release()` once on each handle you obtain. Each instance keeps its own shares until you call `close_instance(move i)`.
 
 For example, translate this module with `wasm2blood router.wasm --shared -o router`. Memory 0 is private. Memory 1 is a 32-bit inbox and memory 2 is a 64-bit outbox.
 
@@ -209,7 +210,7 @@ router.close_instance(move sender)
 
 The package that owns the handle type also offers `shared_memory_for(initial, maximum, wide)`. Set `wide` to `true` for memory64. The two-argument `shared_memory` uses the address width of that package's first shared memory. All handles passed to `new_in` must have the same owner package. Name that common owner in each client's `--shared-with` option.
 
-Two indices can name the same memory if the handle meets both declarations. In that case growth and notifications are shared, active segments run in module order and overlapping copies use a single lock. For distinct handles a copy takes both locks in a fixed order, even when another worker copies in the opposite direction. The two wait queues stay independent.
+Even two different import names can use the same handle if it meets both declarations. In that case growth and notifications are shared, active segments run in module order and overlapping copies use a single lock. For distinct handles a copy takes both locks in a fixed order, even when another worker copies in the opposite direction. The two wait queues stay independent.
 
 #### Access and synchronization
 
@@ -231,6 +232,8 @@ Two indices can name the same memory if the handle meets both declarations. In t
 The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers that each grow the same memory by one page. They wait at the same address with both widths, check each other's ordinary stores across 256 rounds, and verify that all 65,536 tickets on the first new page are issued exactly once. In another test, two workers take the same pair of handles in opposite orders, transfer messages across 256 rounds and check that notifying a different memory at the same address wakes nobody.
 
 In an [eight-worker stress test](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52906981156), two indices named the same shared memory32. Workers copied values to a shared memory64 and back and checked their own private buffers. Across 108 runs on Linux ARM64, Linux x64 and macOS, all 7,077,888 tickets were unique within their runs, all 442,368 transfers preserved the values and 196,304 reported notifications matched the number of waits that returned 0.
+
+A [second run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52916342682) repeated both a shared and a private import by name. All 108 trials passed the same ticket and transfer checks. The number of notifications again matched the number of successful waits (194,026).
 
 Use `--shared` only when workers need to see the same bytes. On [macOS](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52905103026/job/163788930353), one worker took 2.14 ms with private memory (`--strict --keep-malloc`) and 11.93 ms with shared memory to decompress `words.zst` twice. Both used the module's allocator and returned the same output hash and page count. Times are medians of 21 runs each.
 
@@ -521,11 +524,11 @@ If a module needs something that is not supported, wasm2blood stops and lists th
 
 ### Official test suite
 
-The [official tests](https://github.com/WebAssembly/spec/tree/wg-3.0/test/core) for WebAssembly 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 62,971 assertions. With `--strict`, wasm2blood runs 61,260 of them and passes them all. The others are out of scope because they
+The [official tests](https://github.com/WebAssembly/spec/tree/wg-3.0/test/core) for WebAssembly 3.0, together with those for [atomic instructions](https://github.com/WebAssembly/threads/blob/main/test/core/threads/atomic.wast) and [wide arithmetic](https://github.com/WebAssembly/wide-arithmetic/blob/main/test/core/wide-arithmetic.wast), contain 62,971 assertions. With `--strict`, wasm2blood runs [61,266 of them](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52915035893/job/163821374452) and passes them all. The others are out of scope because they
 
 - test the text format, while wasm2blood only reads binaries (1,245),
 - link several modules together that share a memory, a table or variables, or make several instances of one module (451, see below),
-- import the same memory or variable twice (10), or
+- import the same mutable global twice (4), or
 - expect a stack overflow where Blood needs no stack (5, see below).
 
 CI also runs the tests without `--strict`, to make sure that the default deviates from the specification only where the next section says so, and those for SIMD with `--x64`. In addition, it compares random modules with [Wasmtime](https://wasmtime.dev).
@@ -570,9 +573,13 @@ By default each 32-bit linear memory reserves 4 GiB + 16 MiB of address space. T
 
 With [`--shared`](#threads), each shared memory reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
 
-A module may have several memories. When all addresses are 32 bits wide, each additional private memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Use `write_bytes_1`, `read_bytes_1` and `memory_pages_1` for memory 1, and so on. Only a private memory 1 also offers `bytes_1`. Such a module keeps its own `malloc`.
+In the same mode each private memory reserves its own maximum per instance, with a floor of 128 MiB. A declared maximum of zero needs no buffer. The floor avoids clearing the full buffer on each reuse of a small allocation. For an imported private memory the host can supply a lower maximum. A host function that receives memory 0 as a mutable slice must use the current page count for the accessible range. The object heap keeps its separate reservation.
 
-A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A private memory in such a module uses a reservation rounded up to a power of two, at least 4 GiB and at most 16 GiB, or 8 GiB if the module names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`. [WASI](#wasi) requires a 32-bit memory 0. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
+In a [test with 16 instances](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52914753475), each had a two-page and a four-page private buffer and shared one page with the others. The 32 private reservations fell from 128.5 GiB to 4 GiB in total. Both Linux runners could then run the program with an 8 GiB address space limit. Across 21 runs on a [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52914753475/job/163820436608), the median time for 32 batches fell from 10.46 to 8.32 ms, instructions from 1.282 to 1.279 million, and peak resident memory stayed at 2.40 MB.
+
+A module may have several memories. Without `--shared`, when all addresses are 32 bits wide, each additional memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Use `write_bytes_1`, `read_bytes_1` and `memory_pages_1` for memory 1, and so on. Only a private memory 1 also offers `bytes_1`. Such a module keeps its own `malloc`.
+
+A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. Without `--shared`, the reservation rounds up to a power of two, normally between 4 and 16 GiB, or 8 GiB if the module names no maximum. An initial size above the usual limit raises the reservation to fit it. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`. [WASI](#wasi) requires a 32-bit memory 0. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
 
 ### Objects
 
@@ -622,7 +629,7 @@ The `fuzz --count N` command collects N modules with at least one result, except
 
 Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each memory with a declared maximum. If several memories have a maximum, the harness also shares them all together. With three or more, it then leaves each one private in turn. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
-On GitHub Actions, use `./harness.sh sharing --rounds 21` to reproduce the shared memory measurements. It rotates the order of six workloads and reports medians. The two zstd runs use the same binary and allocator. One uses `--strict --keep-malloc` and the other uses `--shared`. Each times two decompressions of `words.zst` and checks the output hash and page count. Two counter runs time 65,536 atomic updates in total with one and two workers, including worker startup. The copy runs transfer 4 bytes 200,000 times or 128 KiB 2,048 times from a shared memory32 to a shared memory64. Each checks the destination against the source after timing. Instruction counts and peak memory cover the entire process, including all workers. A missing instruction counter is reported as `unavailable`.
+On GitHub Actions, use `./harness.sh sharing --rounds 21` to reproduce the shared memory measurements. It rotates the order of seven workloads and reports medians. The two zstd runs use the same binary and allocator. One uses `--strict --keep-malloc` and the other uses `--shared`. Each times two decompressions of `words.zst` and checks the output hash and page count. Two counter runs time 65,536 atomic updates in total with one and two workers, including worker startup. The copy runs transfer 4 bytes 200,000 times or 128 KiB 2,048 times from a shared memory32 to a shared memory64. Each checks the destination against the source after timing. The last workload times 32 batches of 16 instances sharing a page. It includes creation, growth of two private buffers, transfers through the shared page, verification of each result and closing the instances. Instruction counts and peak memory cover the entire process, including all workers. A missing instruction counter is reported as `unavailable`.
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
