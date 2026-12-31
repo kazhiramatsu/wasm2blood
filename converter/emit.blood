@@ -1455,6 +1455,7 @@ priv fn local_operand(ir: Arena, id: NodeId) -> bool {
     match n.kind {
         LOCAL | SLOT | I32 | I64 | F32 | F64 => true
         ALIGN | IN_MEMORY | FAR => local_operand(ir, node_id(n.a))
+        SELECT => local_operand(ir, node_id(n.a)) && local_operand(ir, node_id(n.b)) && local_operand(ir, node_id(n.c))
         _ => false
     }
 }
