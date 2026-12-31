@@ -20,13 +20,18 @@ fn Tools.build_usage(t: Tools) needs { Machine } fails { Failure } {
 
 /// Runs a program that has to succeed. Its messages are dropped.
 fn Tools.measure(t: Tools, p: Program) -> Usage needs { Machine } fails { Failure } {
+    t.measure_status(p, .Some(0u8))?
+}
+
+/// Some compilers return a nonzero code for matching diagnostics.
+fn Tools.measure_status(t: Tools, p: Program, expected: Option<u8>) -> Usage needs { Machine } fails { Failure } {
     let result = t.programs("usage.txt")
     let watched = p.clone()
     watched.path = t.programs("usage")
     watched.arguments = [result.clone(), p.path.clone()]
     for a in p.arguments { watched.arguments.push(a.clone()) }
     let done = finish(watched)?
-    if !done.ok { fail Failure { message: "${p.shown()} failed\n${done.out}${done.err}" } }
+    if expected is .None || done.code != expected { fail Failure { message: "${p.shown()} failed\n${done.out}${done.err}" } }
     let words = read_text(result)?.trim().split(" ")
     let count = number(words[2])?
     Usage {

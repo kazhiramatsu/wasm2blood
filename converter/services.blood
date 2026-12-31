@@ -36,8 +36,14 @@ fn Asks.way(a: Asks, way: u32) -> Needs { Needs { callbacks: a.callbacks.way(way
 fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
     let answered: Vec<u32> = []
     let targets: Vec<u32> = []
+    let files = m.has_files
     for i in 0..m.imported() {
         if !live[i] { continue }
+        // The tsrs benchmark supplies a read-only bridge through the host's Fs.
+        if is_text(wasm, m.imports[i].from, "tsrs_host") && is_text(wasm, m.imports[i].name, "fs") {
+            targets.push(i)
+            files = true
+        }
         if answer_allocator(m, wasm, i) is .Some(_) { answered.push(i) }
         if wasi_call(m, wasm, i) is .Some(.Known { name, of_files }) && (of_files || !is_pure(name)) { targets.push(i) }
     }
@@ -56,7 +62,7 @@ fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) ->
     let allocating: Vec<u32> = []
     for func in g.allocating { if live[func] { allocating.push(func) } }
     Asks {
-        callbacks: leading_to(g, m, live, cut, [], move answered), wasi, has_files: m.has_files, throws: leading_to(g, m, live, cut, g.shields, move throwing)
+        callbacks: leading_to(g, m, live, cut, [], move answered), wasi, has_files: files, throws: leading_to(g, m, live, cut, g.shields, move throwing)
         collects: leading_to(g, m, live, cut, [], move allocating)
     }
 }

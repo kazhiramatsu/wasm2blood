@@ -28,11 +28,27 @@ jobs:
           lscpu
           free -h
           node --version
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: exe
         with:
           path: target/harness/tsrs-bench/app/app
           key: tsrs-7.1.0-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
-      - name: Compile and check tsrs
+      - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs
+          ./harness.sh tsrs --rounds 16
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.exe.outputs.cache-hit != 'true' && hashFiles('target/harness/tsrs-bench/app/app') != '' }}
+        with:
+          path: target/harness/tsrs-bench/app/app
+          key: ${{ steps.exe.outputs.cache-primary-key }}
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: tsrs-${{ runner.arch }}
+          if-no-files-found: ignore
+          path: |
+            target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/summary.md

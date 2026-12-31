@@ -31,20 +31,29 @@ priv fn Tools.tsrs_build(t: Tools, dir: str) needs { Machine } fails { Failure }
     if !stubs.contains("import_tsrs_host_fs(") || !stubs.contains("import_tsrs_host_fs_take(") {
         fail Failure { message: "unexpected tsrs ABI" }
     }
-    // The host stages one reply per instance until fs_take. Grant only this
-    // package's read-only file bridge access to the benchmark directory.
+    // The host stages one reply per instance until fs_take.
     let lib = read_text("$package/lib.blood")?
+    if !lib.contains("struct G { priv pages:") || !lib.contains("pub fn tsrs_run(") {
+        fail Failure { message: "unexpected tsrs module interface" }
+    }
+    let parts = 0u64
+    for name in names(package) {
+        if name.starts_with("data_") {
+            parts += 1
+            if read_bytes("$package/$name")?.len() > 512 * 1024 {
+                fail Failure { message: "$name: tsrs data initializer too large" }
+            }
+        }
+    }
+    say("tsrs data initializers: $parts")
     write_text("$package/lib.blood", lib.replace("struct G { priv pages:", "struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv pages:"))?
     write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
     let build = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
-    for name in ["app", "tsrs"] {
-        let manifest = "$dir/$name/package.blood"
-        write_text(manifest, read_text(manifest)?.replace("caps: []", "caps: [.Fs]"))?
-    }
     if !watch(build.with(["--release"]))? { fail Failure { message: "building the translated tsrs failed" } }
 }
 
-fn Tools.tsrs(t: Tools) needs { Machine } fails { Failure } {
+fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
+    if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let dir = t.programs("tsrs-bench")
     let x64 = std.os.host_cpu() is .X86_64
@@ -60,10 +69,13 @@ fn Tools.tsrs(t: Tools) needs { Machine } fails { Failure } {
     let native = program("$dir/native/tsrs", []).in_dir(root)
     let node = program("node", ["$dir/wasm/bin/tsrs-wasm.js"]).in_dir(root)
     let blood = program("$dir/app/app", []).in_dir(root).set("TSRS_BENCH_ROOT", root)
-    say(output(native.clone().with(["--version"]))?)
-    say(output(node.clone().with(["--version"]))?)
+    let version = output(native.clone().with(["--version"]))?
+    say(version)
     if !exists(blood.path) { t.tsrs_build(dir)? }
-    say(output(blood.clone().with(["--version"]))?)
+    for p in [node.clone(), blood.clone()] {
+        let actual = output(p.clone().with(["--version"]))?
+        if actual != version { fail Failure { message: "version mismatch: $actual" } }
+    }
     write_text("$root/check.ts", "const value: string = 42;\n")?
     let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
     let expected = finish(native.clone().with(args))?
@@ -74,4 +86,124 @@ fn Tools.tsrs(t: Tools) needs { Machine } fails { Failure } {
             fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}" }
         }
     }
+
+    let engines: Vec<Engine> = [
+        Engine { name: "tsrs", program: native.clone() }
+        Engine { name: "tsrs-1", program: native.with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1") }
+        Engine { name: "wasm2blood", program: blood }
+        Engine { name: "node-wasm", program: node }
+    ]
+    t.build_usage()?
+    tsrs_inputs(root)?
+    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
+    report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
+    report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+    for (name, entry, minimum) in [
+        ("type-fest", "type-fest/index.d.ts", 100u64)
+        ("zod", "zod/src/v4/index.ts", 40u64)
+        ("effect", "effect/src/index.ts", 200u64)
+    ] {
+        let flags: Vec<str> = [
+            "--noEmit", "--incremental", "false", "--pretty", "false", "--strict",
+            "--skipLibCheck", "false", "--target", "ES2022", "--module", "ESNext",
+            "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", entry.clone()
+        ]
+        let checked = tsrs_verify(root, name, entry, minimum, flags, engines)?
+        let times: Vec<Vec<Usage>> = []
+        for _ in engines { times.push([]) }
+        for r in 0..rounds {
+            for pos in 0..engines.len() {
+                let n = (r + pos) % engines.len()
+                let engine = engines[n]
+                let p = engine.program.clone().with(flags)
+                let u = t.measure_status(p, checked.code)?
+                if u.out != checked.out { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
+                let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "" }
+                let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count"
+                say(row)
+                log.push("$row\n")
+                times[n].push(move u)
+            }
+        }
+        for n in 0..engines.len() {
+            report.push(tsrs_row(name, engines[n].name, times[n]))
+        }
+        write_text("$dir/times.tsv", log)?
+        write_text("$dir/summary.md", report)?
+    }
+    say(report)
+}
+
+priv fn tsrs_inputs(root: str) needs { Machine } fails { Failure } {
+    npm_package("$root/type-fest", "type-fest", "4.41.0", "TeTSQ6H5YHvpqVwBRcnLDCBnDOHWYu7IvGbHT6N8AOymcr9PJGjc1GTtiWZTYg0NCgYwvnYWEkVChQAr9bjfwA==")?
+    npm_package("$root/zod", "zod", "4.1.12", "JInaHOamG8pt5+Ey8kGmdcAcg3OL9reK8ltczgHTAwNhMys/6ThXHityHxVV2p3fkw/c+MAvBHFVYHFZDmjMCQ==")?
+    npm_package("$root/effect", "effect", "3.19.4", "gApFffMwpDVgmw/FzCaYWt6zw4m0xAnQf5+cPS0+Sl85AxfeovJeEIsiEQVlk+ZvtBYcoPXxi65GIyruzanQ5g==")?
+    let deps = "$root/effect/node_modules"
+    npm_package("$deps/fast-check", "fast-check", "3.23.2", "h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A==")?
+    npm_package("$deps/pure-rand", "pure-rand", "6.1.0", "bVWawvoZoBYpp6yIoQtQXHZjmz35RSVHnUOTefl8Vcjr8snTPY1wnpSPMWekcFwbxI6gtmT7rSYPFvz71ldiOA==")?
+    npm_package("$deps/@standard-schema/spec", "@standard-schema/spec", "1.0.0", "m2bOd0f2RT9k8QJx1JN85cZYyH1RqFBdlwtkSlf4tBDYLCiiZnv1fIIwacK6cqwXavOydf0NPToMQgpKq+dVlA==")?
+}
+
+// Before timing, compare diagnostics as bytes and the entire list of files.
+// Keep an entry-point and a minimum file count as a guard against doing no work.
+priv fn tsrs_verify(root: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) -> Finished needs { Machine } fails { Failure } {
+    say("$name: ${std.text.join(flags, " ")}")
+    let expected = finish(engines[0].program.clone().with(flags))?
+    if !(expected.code == .Some(0u8) || ((expected.code == .Some(1u8) || expected.code == .Some(2u8)) && expected.out.contains("error TS"))) || !expected.err.is_empty()
+       || expected.out.contains("TS2307:") || expected.out.contains("TS6053:") || expected.out.contains("TS2688:") {
+        fail Failure { message: "$name: failed to load project: ${expected.code}\n${expected.out}${expected.err}" }
+    }
+    let files: Vec<str> = []
+    for e in engines {
+        let p = e.program.clone().with(flags)
+        let got = finish(p.clone())?
+        if got.code != expected.code || got.out != expected.out || got.err != expected.err {
+            fail Failure { message: "$name ${e.name}: expected ${expected.code} ${expected.out}, got ${got.code} ${got.out}${got.err}" }
+        }
+        let listed = finish(p.with(["--listFiles"]))?
+        if listed.code != expected.code || !listed.err.is_empty() || !listed.out.starts_with(expected.out) {
+            fail Failure { message: "$name ${e.name}: --listFiles failed: ${listed.code} ${listed.err}" }
+        }
+        let paths: Vec<str> = []
+        let sources = 0u64
+        for line in listed.out[expected.out.len()..listed.out.len()].lines() {
+            if line.trim().is_empty() { continue }
+            if line.starts_with("$root/$name/") && !line.contains("/node_modules/") { sources += 1 }
+            paths.push(line.clone())
+        }
+        paths.sort()
+        if files.is_empty() {
+            files = paths.clone()
+            if !files.contains("$root/$entry") || sources < minimum {
+                fail Failure { message: "$name: only $sources project files in ${listed.out}" }
+            }
+        } else if files != paths {
+            for f in files { if !paths.contains(f) { warn("missing ${e.name}: $f") } }
+            for f in paths { if !files.contains(f) { warn("extra ${e.name}: $f") } }
+            fail Failure { message: "$name ${e.name} source list differs" }
+        }
+        say("verified $name ${e.name}: $sources project files, ${files.len()} with libraries, exit ${got.code}, ${got.out.len()} bytes of diagnostics")
+    }
+    expected
+}
+
+priv fn tsrs_median(mut xs: Vec<f64>) -> f64 {
+    xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    (xs[(xs.len() - 1) / 2] + xs[xs.len() / 2]) * 0.5
+}
+
+priv fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> str {
+    let ms: Vec<f64> = []
+    let peaks: Vec<f64> = []
+    let counts: Vec<f64> = []
+    for u in runs {
+        ms.push(u.ms)
+        peaks.push(u.peak_mb)
+        if u.minstr is .Some(v) { counts.push(v) }
+    }
+    let median = tsrs_median(mut ms)
+    let peak = tsrs_median(mut peaks)
+    let count = if counts.len() == runs.len() { fixed(tsrs_median(mut counts), 2) } else { "n/a" }
+    "| $name | $engine | ${fixed(median, 3)} | ${fixed(ms[0], 3)} | ${fixed(ms[ms.len() - 1], 3)} | ${fixed(peak, 2)} | $count |\n"
 }
