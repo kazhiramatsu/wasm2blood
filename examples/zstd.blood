@@ -1,0 +1,18 @@
+namespace app
+
+fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
+    let i: zstd.Instance = zstd.new()
+    let size: i32 = packed.len().to_i32()
+    let from: i32 = zstd.malloc(mut i, size)
+    let to: i32 = zstd.malloc(mut i, limit)
+    zstd.write_bytes(mut i, from, packed)
+    let written: i32 = zstd.ZSTD_decompress(mut i, to, limit, from, size)
+    assert zstd.ZSTD_isError(mut i, written) == 0
+    zstd.read_bytes(i, to, written)
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let packed = std.sys.Fs.read("tests/fixtures/words.zst")?
+    let plain = decompress(packed, 400000)
+    std.sys.Stdio.write_out("${plain.len()} bytes\n")?
+}

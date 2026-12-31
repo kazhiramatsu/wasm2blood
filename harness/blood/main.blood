@@ -7,6 +7,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   runtimes [NAME]                download the other runtimes that `measure` compares with, or one of them
   blood [--update]               is there a newer release of Blood? Pins it if asked to
   converter                      build the converter
+  example                        translate zstd and run the bundled Blood example
   tsrs-build [--from-source | --simd128] [--wasm-only]
                                  package tsrs on Linux in GitHub Actions
   tsrs-run ROOT --noEmit ARGS    check a TypeScript project on GitHub Actions, --blood-next separates jobs
@@ -91,6 +92,10 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "example" => {
+            t.build_converter()?
+            say(t.zstd_example()?.trim())
+        }
         "tsrs-build" => t.package_tsrs(rest)?
         "tsrs-run" => return t.tsrs_run(rest)?
         "check" => return verdict(t.check()?)

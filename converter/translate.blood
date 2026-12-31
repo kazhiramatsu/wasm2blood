@@ -381,7 +381,7 @@ priv fn write_body(mut lower: Lower, mut emit: Emit, p: Plan, func: u32, body: L
 fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.Fs, std.tasks.Tasks } fails { Fault, Error } {
     // This thread may work on the parallel steps too, and those count for themselves.
     let start = std.perf.heap_allocs()
-    let m = Module.parse(wasm)?
+    let m = Module.parse(wasm, options.shared)?
     let sizes: Vec<u64> = []
     // Reading takes time for a function as well as for its bytes.
     for body in m.bodies { sizes.push(body.len.to_u64() + 16) }
