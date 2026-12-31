@@ -195,6 +195,16 @@ The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers
 
 Use `--shared` only when workers need to see the same bytes. Even with one worker, locking still costs time. For example, decompressing `words.zst` twice on a Neoverse N2 took 2.40 ms with private memory (`--strict --keep-malloc`).
 
+The converter now counts a conditional inside a group as part of the same lock. In a [counted run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52891393811/job/163743982405), this freed room for more groups in large functions and reduced lock acquisitions for the two decompressions from 1,325,491 to 966,155. The table gives medians over 21 runs of each version. On the N2, the instruction count fell from 204.64 to 166.19 million.
+
+| CPU | Time before | Time after | Peak before | Peak after |
+|---|---:|---:|---:|---:|
+| [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52892061914/job/163746217396) | 33.81 ms | 23.49 ms | 3.76 MB | 3.92 MB |
+| [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52892061914/job/163746217039) | 17.34 ms | 13.57 ms | 4.49 MB | 4.44 MB |
+
+<details>
+<summary>Grouping conditional branches and borrowing the visible bytes</summary>
+
 Allowing short conditional branches under the lock reduced the number of lock acquisitions in the same two decompressions from [4.21 million](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52879620202/job/163704860422) to 1.96 million. Each row below gives the medians of 21 alternating runs with one worker. All runs produced the same output hash and used 258 pages.
 
 | CPU | Time before | Time with branches | Instructions before | Instructions with branches |
@@ -205,6 +215,8 @@ Allowing short conditional branches under the lock reduced the number of lock ac
 Keeping local expressions in the scalar loads and stores saved another 4% of the instructions in a separate comparison. Over 21 runs the median fell from 48.73 to 46.41 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723883989) and from 35.28 to 33.61 ms on a [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723884358). Peak memory changed from 3.85 to 3.83 MB and from 4.59 to 4.61 MB respectively.
 
 Borrowing the visible bytes directly inside the lock raised the number of groups that fit in one generated function from 96 to 224. Each lock still covers at most 64 statements. Over 21 runs, the same two decompressions took 46.27 ms before and 33.66 ms after on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52888792175/job/163735455181). The instruction count fell from 261.17 to 204.64 million and peak memory from 3.83 to 3.76 MB. On an [EPYC 9V45](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52888792175/job/163735455981), the median time fell from 29.77 to 21.83 ms and peak memory from 4.61 to 4.49 MB.
+
+</details>
 
 <details>
 <summary>Grouping short loop iterations</summary>
