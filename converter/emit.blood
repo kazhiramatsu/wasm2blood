@@ -1411,9 +1411,9 @@ priv fn is_safe_divisor(n: Node) -> bool {
 // ---- statements ----
 
 // Hold the lock for at most 64 statements. Leave room for Blood to expand
-// with_mutex and access both in deeply nested code and in a long function
+// with_mutex both in deeply nested code and in a long function
 // (256 separate blocks exceed its limit).
-priv const GROUP_LIMIT: u32 = 96
+priv const GROUP_LIMIT: u32 = 224
 priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
@@ -1533,6 +1533,19 @@ priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32
     (stop, accesses)
 }
 
+/// A direct borrow of the visible bytes needs only one block expansion
+/// per group. The slice and page count stay inside with_mutex.
+priv fn Emit.open_group(mut e: Emit, repeats: bool) {
+    e.line()
+    if repeats { e.put("let more = ") }
+    e.put("g.shared.state.with_mutex { mut lock =>")
+    e.open(GROUP_COST)
+    e.line()
+    e.put("let ram: [u8] = lock.visible_bytes()")
+    e.line()
+    e.put("let pages = (ram.len() >> 16u64).to_i32()")
+}
+
 /// A group cannot leave the current state. Return the index of the first
 /// statement left to write, unchanged if there is no group here.
 priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
@@ -1543,16 +1556,13 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     let lock = e.groups[accesses] > 0
     if lock {
         e.groups[accesses] -= 1
-        e.line()
-        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
-        e.open(GROUP_COST)
+        e.open_group(false)
         e.held = true
     }
     for j in first..stop { e.stmt(ir, ir.item(list, j)) }
     if lock {
         e.held = false
         e.close(GROUP_COST)
-        e.put(" }")
     }
     stop
 }
@@ -1575,9 +1585,7 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     }
     if accesses == 0 || e.groups[accesses] == 0 { return false }
     e.groups[accesses] -= 1
-    e.line()
-    e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
-    e.open(GROUP_COST)
+    e.open_group(true)
     e.line()
     e.put("let left = ")
     e.number(GROUP_LENGTH / count)
@@ -1599,7 +1607,6 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     e.line()
     e.put("again")
     e.close(GROUP_COST)
-    e.put(" }")
     e.line()
     e.put("if !more { break }")
     true
