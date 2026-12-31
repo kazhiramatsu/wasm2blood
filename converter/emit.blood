@@ -1501,11 +1501,11 @@ priv fn group_access(ir: Arena, v: Node, memory: u32) -> bool {
 }
 
 @derive(Copy)
-priv enum GroupItem { Access, Local, Stop }
+enum GroupItem { Access, Local, Stop }
 
 /// Lower.push already saves reads and possible traps. Scalar operands may
 /// still contain local computations. LockRange.include handles conditions.
-priv fn group_item(ir: Arena, id: NodeId, memory: u32) -> GroupItem {
+fn group_item(ir: Arena, id: NodeId, memory: u32) -> GroupItem {
     let n = ir.get(id)
     if n.kind == SET_SLOT || n.kind == SET_LOCAL {
         let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })

@@ -80,6 +80,7 @@ pub struct Lower {
     ir: Arena = Arena {}
     strict: bool = false
     shared: bool = false
+    shared_memory: u32 = 0
     x64: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
@@ -468,7 +469,16 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
         .Function => { assert false }
         .Block | .Try => {
             w.structure_jumps(mut frame)
-            if frame.uses > 0 { w.wrap(BLOCK, frame.label, frame.first_stmt.to_u64()) }
+            if frame.uses > 0 {
+                // A branch to a block label leaves it. These first operations
+                // always run once and can use a lock opened just before the block.
+                let first = frame.first_stmt.to_u64()
+                if w.shared && frame.kind == .Block {
+                    let end = std.num.min(first + 64, w.stmts.len())
+                    while first < end && !(group_item(w.ir, w.stmts[first].id, w.shared_memory) is .Stop) { first += 1 }
+                }
+                w.wrap(BLOCK, frame.label, first)
+            }
         }
         // A loop nobody continues runs once, so its statements just stay in the parent.
         .Loop => {
