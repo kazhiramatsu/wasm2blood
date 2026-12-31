@@ -1,0 +1,50 @@
+name: Compare the three x64 loops before and after multi-memory support
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 21
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Keep the inputs and toolchain constant across the 17 changes
+        run: |
+          test "$(git rev-parse --short HEAD~18)" = 53b7014
+          git restore --source=HEAD~18 -- converter runtime harness/blood/converter.blood
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter runtime harness/blood/converter.blood
+          ./harness.sh build-mask after
+          BLOOD_CPU=native ./harness.sh build-mask native
+          cd target/harness/tests
+          for task in abs_neg popcnt splat; do
+            for build in before after native; do
+              at="loop_${build}_$task"
+              objdump -d -Mintel --no-show-raw-insn "$at/app/app" | sed '1,4d' > "$at/code.asm"
+              echo "$task $build"
+              grep -Ec 'vpopcntb|vpabsq|vpbroadcast|vbroadcast' "$at/code.asm" || :
+            done
+            if cmp -s "loop_before_$task/code.asm" "loop_after_$task/code.asm"; then
+              echo "Identical disassembly for $task"
+            else
+              diff -u "loop_before_$task/code.asm" "loop_after_$task/code.asm" | head -26 || :
+            fi
+          done
+      - name: Check results over 21 rotations and compare instruction counts
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-three
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_after_*/*/code_*.blood
+          retention-days: 2
