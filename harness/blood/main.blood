@@ -18,7 +18,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
           [--rounds N]
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
-  sharing [--rounds N]           measure zstd, atomic updates and shared memory copies
+  sharing [--rounds N]           measure shared zstd, atomic updates, copies and instance creation
   speed [--rounds N]             time the converter with different numbers of threads
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names
