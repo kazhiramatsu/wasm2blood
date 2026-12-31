@@ -1962,6 +1962,62 @@ pub fn main() {
     }
 }
 
+test "lock groups stop at a change of memory even inside a conditional or a loop" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_boundaries")?
+        let wasm = t.assemble("$dir/pair", r#"(module
+            (memory $a 1 1 shared)
+            (memory $scratch 1 1)
+            (memory $b 1 1 shared)
+            (func (export "choose") (param i32)
+                (i32.store $a (i32.const 0) (i32.const 11))
+                (i32.store $a (i32.const 4) (i32.const 12))
+                (i32.store $b (i32.const 0) (i32.const 21))
+                (i32.store $b (i32.const 4) (i32.const 22))
+                (if (local.get 0)
+                    (then (i32.store $a (i32.const 4) (i32.const 13)))
+                    (else (i32.store $b (i32.const 4) (i32.const 23))))
+                (i32.store $scratch (i32.const 0) (i32.const 9)))
+            (func (export "advance") (param i32)
+                (loop $again
+                    (drop (i32.atomic.rmw.add $b (i32.const 8) (i32.const 1)))
+                    (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))))
+            (func (export "both") (param i32)
+                (loop $again
+                    (drop (i32.atomic.rmw.add $a (i32.const 8) (i32.const 2)))
+                    (drop (i32.atomic.rmw.add $b (i32.const 8) (i32.const 3)))
+                    (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))))"#)?
+        let lib = Library { module: "pair", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 1
+        assert count(code, "g.shared2.state.with_mutex") == 2
+        assert count(code, "while again && left > 0") == 1
+        let body = r#"
+  let i = pair.new()
+  pair.choose(mut i, 0)
+  assert pair.read_bytes(i, 4, 1)[0] == 12 && pair.read_bytes_2(i, 4, 1)[0] == 23
+  pair.choose(mut i, 1)
+  assert pair.read_bytes(i, 4, 1)[0] == 13 && pair.read_bytes_2(i, 4, 1)[0] == 22
+  pair.advance(mut i, 100)
+  pair.both(mut i, 30)
+  assert pair.read_bytes(i, 8, 1)[0] == 60 && pair.read_bytes_2(i, 8, 1)[0] == 190
+  assert pair.bytes_1(i, 0, 1)[0] == 9
+  let h = pair.memory_handle_2(i)
+  let j = pair.new_in(h, h)
+  h.release()
+  pair.both(mut j, 5)
+  assert pair.read_bytes(j, 8, 1)[0] == 215 && pair.read_bytes_2(i, 8, 1)[0] == 215
+  pair.close_instance(move j)
+  pair.close_instance(move i)
+"#
+        let app = t.build_app(dir, lib, "", body, "")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
