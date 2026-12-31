@@ -1420,7 +1420,7 @@ priv const GROUP_COST: u32 = 15 * IF_COST
 
 priv fn Emit.score(e: Emit, accesses: u32) -> u32 {
     if accesses < 2 || e.give_up != MAX_COST { return accesses }
-    accesses + std.num.min(64u32, e.depth_of_loops * 4u32)
+    accesses + std.num.min(64u32, e.depth_of_loops * 16u32)
 }
 
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
