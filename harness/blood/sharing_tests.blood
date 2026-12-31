@@ -323,8 +323,8 @@ priv fn import_host_swap(mut g: G, value: i32) -> i32 {
     }
 }
 
-// The complete scripts still run in every ordinary mode. Run the modules
-// with one shared memory a second time through the locking path.
+// Replay selected modules under the lock. The complete scripts still
+// run in every ordinary mode.
 priv fn shared_part(move script: Test, selected: Vec<u64>) -> Test {
     let n = 0u64
     let steps: Vec<Step> = []
@@ -351,6 +351,35 @@ test "the shared modules in both atomic instruction suites" {
             assert o.failures.is_empty() && o.skipped.is_empty()
         }
         assert outcomes[0].passed == 248 && outcomes[1].passed == 652
+    }
+}
+
+test "fixed memory32 and memory64 scripts agree in every shared layout" {
+    provide { Machine } {
+        let t = tools()
+        let mode = "shared_layouts"
+        let scripts = t.own_tests(["memories", "wide"], mode)?
+        assert scripts.len() == 2
+        // Pick self-contained modules with at least two explicit maxima.
+        // The others exercise imports, implicit limits or validation.
+        let selected: Vec<Test> = []
+        for s in scripts {
+            selected.push(shared_part(s.clone(), if s.name == "wide" { [1, 2] } else { [1] }))
+        }
+        let tests = shared_cases(selected, t.programs("scripts_shared_layouts"))?
+        assert tests.len() == 2
+        for flags in [["--shared", "--strict"].to_vec(), ["--shared", "--strict", "--restructure", "--state-machines", "--x64"].to_vec()] {
+            let outcomes = t.run_tests(Mode { name: mode.clone(), arguments: flags.clone() }, tests)?
+            assert outcomes.len() == tests.len()
+            for i in 0..outcomes.len() {
+                let o = outcomes[i]
+                if !o.failures.is_empty() { warn("${tests[i].name} ${o.failures[0]}") }
+                assert o.failures.is_empty() && o.skipped.is_empty()
+                // Two eligible memories give three layouts, three give seven.
+                if tests[i].name == "wide" { assert o.passed == 85 * 3 + 9 * 7 }
+                else { assert o.passed == 78 * 3 }
+            }
+        }
     }
 }
 
