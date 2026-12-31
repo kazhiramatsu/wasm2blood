@@ -1,0 +1,106 @@
+namespace harness
+
+// Pin both the guest and its PGO training input.
+const TSRS_VERSION: str = "7.1.0"
+const TSRS_WASM_INTEGRITY: str = "TsjMhQiALv52CAhYJDhYANYaBU7Q2VdQGIeKfoYWYrGlEjKwpNheXVCSdSkDcQSJHMAMC4pQpLTLE+G/Au5CGA=="
+
+priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { Machine } fails { Failure } {
+    let base = if cut(name, "/") is .Some(parts) { parts.1.clone() } else { name.clone() }
+    let url = "https://registry.npmjs.org/$name/-/$base-$version.tgz"
+    make_dir(dir)?
+    let archive = "$dir.tgz"
+    say("fetching $name@$version")
+    run(program("curl", ["-fsSL", "--retry", "3", "-o", "$archive", "$url"]))?
+    run(program("openssl", ["dgst", "-sha512", "-binary", "-out", "$archive.sha", "$archive"]))?
+    let actual = output(program("openssl", ["base64", "-A", "-in", "$archive.sha"]))?
+    if actual.trim() != integrity { fail Failure { message: "wrong SHA-512 for $url" } }
+    run(program("tar", ["xzf", "$archive", "--strip-components=1", "-C", "$dir"]))?
+    remove(archive)?
+    remove("$archive.sha")?
+}
+
+fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str) needs { Machine } fails { Failure } {
+    make_dir(dir)?
+    let package = "$dir/tsrs"
+    remove(package)?
+    // tsrs already allocates nodes and symbols in an arena. Retain its WASI
+    // allocator for the backing chunks and transient vectors and tables.
+    let convert = program(t.converter(), [wasm.clone(), "-o", package.clone(), "--keep-malloc", "--fs-import", "tsrs_host:fs"])
+    if !watch(convert)? { fail Failure { message: "tsrs.wasm translation failed" } }
+    let stubs = read_text("$package/imports.blood")?
+    if !stubs.contains("import_tsrs_host_fs(") || !stubs.contains("import_tsrs_host_fs_take(") {
+        fail Failure { message: "unexpected tsrs ABI" }
+    }
+    // The host stages one reply per instance until fs_take.
+    let lib = read_text("$package/lib.blood")?
+    if !lib.contains("pub struct G { priv pages:") || !lib.contains("pub struct Instance {") || !lib.contains("pub fn tsrs_run(") {
+        fail Failure { message: "unexpected tsrs module interface" }
+    }
+    // The instance owns the parent directory descriptors until close().
+    let globals = "pub linear struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv anchors: Map<str, str> = Map.new(), priv handles: Vec<std.os.Fd> = [], priv pages:"
+    write_text("$package/lib.blood", lib.replace("pub struct G { priv pages:", globals).replace("pub struct Instance {", "pub linear struct Instance {"))?
+    write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
+    let main = read_text(t.at("harness/tsrs/main.blood"))?
+    let _ = t.prepare_workspace(dir, ["tsrs"], main)?
+}
+
+priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
+    let build = t.blood(["build", "app.main", "--release", "-o", exe.clone()]).with(flags).in_dir("$dir/app")
+    say(build.shown())
+    if !watch(build)? { fail Failure { message: "building tsrs $exe failed" } }
+}
+
+// Train on a fixed set of declarations, independently of the requested project.
+priv fn tsrs_training(dir: str) -> Program needs { Machine } fails { Failure } {
+    let root = "$dir/train"
+    if !exists("$root/typescript/lib/typescript.d.ts") {
+        npm_package("$root/typescript", "typescript", "5.9.3", "jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==")?
+    }
+    program("$dir/app/instrumented", [
+        "--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022",
+        "--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable",
+        "--skipLibCheck", "false", "typescript/lib/typescript.d.ts"
+    ]).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1").set("TSRS_FAST", "0")
+}
+
+// Instrument and compile with the same link mode. Training without ThinLTO
+// would give different control-flow hashes for thousands of functions.
+priv fn Tools.tsrs_build(t: Tools, dir: str) needs { Machine } fails { Failure } {
+    t.build_converter()?
+    npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)?
+    t.tsrs_prepare(dir, "$dir/wasm/tsrs.wasm")?
+    t.tsrs_compile(dir, "instrumented", ["--lto", "thin", "--pgo", "generate"])?
+    let prefix = "$dir/train-thin"
+    remove("$prefix.profraw")?
+    let train = tsrs_training(dir)?.set("LLVM_PROFILE_FILE", "$prefix.profraw")
+    if !output(train)?.is_empty() { fail Failure { message: "unexpected diagnostics during tsrs training" } }
+    run(program("llvm-profdata", ["merge", "-o", "$prefix.profdata", "$prefix.profraw"]))?
+    t.tsrs_compile(dir, "pgo-thin", ["--lto", "thin", "--pgo", "use=$prefix.profdata"])?
+}
+
+fn tsrs_request(exe: str, root: str, args: Vec<str>) -> Program {
+    let prefix: Vec<str> = if args.contains("--blood-next") { ["--blood-batch"] } else { [] }
+    program(exe, prefix).with(args).in_dir(root).set("TSRS_BENCH_ROOT", root)
+}
+
+// All options after ROOT go to tsrs. Its --fast flag has no effect on the
+// allocator chosen when the module was translated.
+fn Tools.tsrs_run(t: Tools, words: Vec<str>) -> u8 needs { Machine } fails { Failure } {
+    if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
+    if words.len() < 2 || !words[0].starts_with("/") || words[0].len() < 2 || !is_dir(words[0]) || !words.contains("--noEmit") {
+        fail Failure { message: "expected tsrs-run /absolute/project/root --noEmit ARGS [--blood-next --noEmit ARGS ...]" }
+    }
+    let end = words[0].len()
+    while end > 1 && words[0].byte(end - 1) == '/' { end -= 1 }
+    if end == 1 { fail Failure { message: "expected a project directory" } }
+    let root = words[0][0..end].clone()
+    let dir = t.programs("tsrs-bench")
+    let exe = "$dir/app/pgo-thin"
+    if !exists(exe) { t.tsrs_build(dir)? }
+    let p = tsrs_request(exe, root, words[1..words.len()].to_vec())
+    let c = p.command()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let result = std.sys.Process.run_status(c) catch { e => fail problem(e) }
+    if result.status is .Code(rc) { rc } else { fail Failure { message: "tsrs terminated without an exit code" } }
+}
