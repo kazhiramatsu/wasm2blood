@@ -1525,12 +1525,10 @@ fn group_item(ir: Arena, id: NodeId) -> GroupItem {
     group_access(ir, n)
 }
 
-@derive(Copy)
 priv struct LockRange { left: u32, accesses: u32, memory: u32 }
 
-/// Both arms must reach their end without leaving the group. Only one
-/// executes, so keep the smaller remaining budget and the larger
-/// access count. The depth limit bounds the cost of scanning both.
+/// Both arms must reach their end without leaving the group. Charge both
+/// against the limit, even though at most one of them will run.
 priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -> bool {
     if r.left == 0 { return false }
     r.left -= 1
@@ -1545,17 +1543,11 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     }
     let n = ir.get(id)
     if n.kind != IF || depth == 0 || !local_operand(ir, node_id(n.a)) { return false }
-    let entry = r
-    for i in 0..ir.count(list_id(n.b)) {
-        if !r.include(ir, ir.item(list_id(n.b), i), depth - 1) { return false }
+    for arm in [list_id(n.b), list_id(n.c)] {
+        for i in 0..ir.count(arm) {
+            if !r.include(ir, ir.item(arm, i), depth - 1) { return false }
+        }
     }
-    let then_arm = r
-    r = entry
-    for i in 0..ir.count(list_id(n.c)) {
-        if !r.include(ir, ir.item(list_id(n.c), i), depth - 1) { return false }
-    }
-    r.left = std.num.min(r.left, then_arm.left)
-    r.accesses = std.num.max(r.accesses, then_arm.accesses)
     true
 }
 
