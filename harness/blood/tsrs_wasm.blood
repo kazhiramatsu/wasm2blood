@@ -1,0 +1,109 @@
+namespace harness
+
+// Same inputs as oxc-project/tsrs v7.1.0, tools/wasm/build.sh. Keep the
+// external compiler and its target directory under RUNNER_TEMP. No change to
+// upstream source or the Wasm ABI. One factor changes per comparison.
+priv const TSRS_REVISION: str = "a65767fabed748f84e7293abfa4c853a02f560be"
+
+priv fn section_size(bytes: [u8], mut offset: u64) -> u64 fails { Failure } {
+    let size = 0u64
+    for shift in 0u64..5u64 {
+        if offset >= bytes.len() { break }
+        let b = bytes[offset]
+        offset += 1
+        size |= (b & 127u8).to_u64() << (shift * 7)
+        if b < 128u8 { return size }
+    }
+    fail Failure { message: "bad length in compiler output" }
+}
+
+// Read only the target_features custom section. Passing --all-features
+// could enable instructions that were unavailable to the release build.
+priv fn wasm_features(bytes: [u8]) -> Vec<str> fails { Failure } {
+    let at = 8u64
+    while at < bytes.len() {
+        let kind = bytes[at]
+        at += 1
+        let len = section_size(bytes, mut at)?
+        let end = at + len
+        if end > bytes.len() { fail Failure { message: "truncated compiler output" } }
+        let section = bytes[at..end]
+        at = end
+        if kind != 0 || len < 16 || section[0..16] != b"\x0ftarget_features" { continue }
+        let flags: Vec<str> = []
+        let cursor = 16u64
+        let count = section_size(section, mut cursor)?
+        for _ in 0..count {
+            if cursor >= len { fail Failure { message: "missing Wasm feature" } }
+            let prefix = section[cursor]
+            cursor += 1
+            let size = section_size(section, mut cursor)?
+            if cursor + size > len { fail Failure { message: "invalid Wasm feature name" } }
+            let name = std.text.from_utf8_slice(section[cursor..cursor+size]) catch { _ => fail Failure { message: "non-UTF8 Wasm feature" } }
+            cursor += size
+            if prefix == 43 { flags.push(if name == "nontrapping-fptoint" { "--enable-nontrapping-float-to-int" } else { "--enable-$name" }) }
+        }
+        return flags
+    }
+    fail Failure { message: "missing target_features" }
+}
+
+test "tsrs Wasm build enables only features named by the compiler" {
+    let bytes = b"\x00asm\x01\x00\x00\x00\x00\x1e\x0ftarget_features\x02+\x07simd128-\x02gc"
+    let flags = wasm_features(bytes)?
+    assert flags.len() == 1 && flags[0] == "--enable-simd128"
+}
+
+priv fn upstream(p: Program) needs { Machine } fails { Failure } {
+    say(p.shown())
+    if !watch(p)? { fail Failure { message: "tsrs input build failed: ${p.path}" } }
+}
+
+fn Tools.tsrs_wasm(t: Tools) needs { Machine } fails { Failure } {
+    if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "build tsrs on GitHub Actions" } }
+    let .Some(temp) = std.sys.Env.var("RUNNER_TEMP") else { fail Failure { message: "RUNNER_TEMP is required" } }
+    let root = "$temp/tsrs-$TSRS_VERSION"
+    let out = t.programs("tsrs-modules")
+    make_dir(out)?
+    run(program("git", ["init", "-q", root.clone()]))?
+    upstream(program("git", ["fetch", "--no-tags", "--depth", "1", "https://github.com/oxc-project/tsrs.git", TSRS_REVISION]).in_dir(root))?
+    run(program("git", ["checkout", "-q", "--detach", "FETCH_HEAD"]).in_dir(root))?
+    if output(program("git", ["rev-parse", "HEAD"]).in_dir(root))?.trim() != TSRS_REVISION { fail Failure { message: "wrong tsrs source revision" } }
+    upstream(program("rustup", ["target", "add", "wasm32-wasip1"]).in_dir(root))?
+    let compiler = output(program("rustc", ["--version"]).in_dir(root))?.trim().clone()
+    let optimizer = output(program("wasm-opt", ["--version"]))?.trim().clone()
+    if !compiler.starts_with("rustc 1.100.1 ") || !optimizer.contains("version 133") {
+        fail Failure { message: "unexpected tsrs tools: $compiler / $optimizer" }
+    }
+    let sysroot = output(program("rustc", ["--print", "sysroot"]).in_dir(root))?.trim().clone()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cargo = std.sys.Env.var("CARGO_HOME") ?? "$home/.cargo"
+    let remap = "--remap-path-prefix=$root=/tsrs --remap-path-prefix=$cargo/registry/src=/cargo --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc --remap-path-prefix=$home=/home"
+    let report = "# tsrs $TSRS_VERSION input modules\n\n$TSRS_REVISION, $compiler, $optimizer.\n\n| Module | Bytes | SHA-256 |\n|---|---:|---|\n"
+    for level in ["s", "3"] {
+        let target = "$temp/target-tsrs-$level"
+        let build = program("cargo", ["build", "--release", "-p", "tsrs_wasm", "--target", "wasm32-wasip1", "--locked"])
+            .in_dir(root).set("TSRS_TS_VERSION", "7.1.2").set("CARGO_TARGET_DIR", target)
+            .set("CARGO_PROFILE_RELEASE_OPT_LEVEL", level).set("CARGO_PROFILE_RELEASE_LTO", "fat")
+            .set("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1").set("CARGO_PROFILE_RELEASE_PANIC", "abort")
+            .set("CARGO_PROFILE_RELEASE_DEBUG", "false").set("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")
+            .set("CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "$remap -C llvm-args=-inlinehint-threshold=150")
+        upstream(build)?
+        let raw = "$target/wasm32-wasip1/release/tsrs_wasm.wasm"
+        let flags = wasm_features(read_bytes(raw)?)?
+        for pass in ["s", "3", "raw"] {
+            if level == "s" && pass != "s" { continue }
+            let name = "rust-$level-binaryen-$pass"
+            let wasm = "$out/$name.wasm"
+            let opt = program("wasm-opt", flags)
+            if pass != "raw" { opt = opt.with(["-O$pass"]) }
+            upstream(opt.with(["--strip-debug", "--strip-producers", raw.clone(), "-o", wasm.clone()]))?
+            let size = read_bytes(wasm)?.len()
+            let hash = output(program("sha256sum", [wasm.clone()]))?.split(" ")[0]
+            say("$name $size bytes $hash")
+            report.push("| $name | $size | $hash |\n")
+            write_text("$out/summary.md", report)?
+        }
+    }
+    say(report)
+}

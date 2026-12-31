@@ -247,6 +247,12 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let node = program("node", ["$dir/wasm/bin/tsrs-wasm.js"]).in_dir(root)
     let version = output(native.clone().with(["--version"]))?
     say(version)
+    if options.contains("--scheduling") {
+        t.build_usage()?
+        tsrs_inputs(root)?
+        t.tsrs_scheduling(dir, arch, rounds, native, version)?
+        return
+    }
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()

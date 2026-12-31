@@ -1,0 +1,58 @@
+namespace harness
+
+// Keep the parser's parallelism unchanged. Naming the locality assignment
+// disables stealing in checkerpool.rs, while preserving canonical history.
+fn Tools.tsrs_scheduling(t: Tools, dir: str, arch: str, rounds: u64, native: Program, version: str) needs { Machine } fails { Failure } {
+    let report = "## tsrs $TSRS_VERSION native on $arch, $rounds rounds per setting\n\n"
+    report.push("Parser parallelism is unchanged. Only --checkers is fixed at 1 or 4. Each group uses all 24 orders in 24 rounds. Normal = TSRS_FAST=0, local = TSRS_FAST=1 with TSRS_CHECKER_ASSIGNMENT=locality and TSRS_SHARED_RESULTS=0, share = remove TSRS_SHARED_RESULTS=0, auto = remove TSRS_CHECKER_ASSIGNMENT as well. See *.stats.txt for separate sharing counters and diagnostic timers.\n")
+    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    for k in [1u64, 4u64] {
+        let p = native.clone().with(["--checkers", "$k"])
+        let fast = p.clone().set("TSRS_FAST", "1")
+        let fixed_order = fast.clone().set("TSRS_CHECKER_ASSIGNMENT", "locality")
+        let engines: Vec<Engine> = [
+            Engine { name: "normal-$k", program: p.set("TSRS_FAST", "0") }
+            Engine { name: "local-$k", program: fixed_order.clone().set("TSRS_SHARED_RESULTS", "0") }
+            Engine { name: "share-$k", program: fixed_order }
+            Engine { name: "auto-$k", program: fast }
+        ]
+        tsrs_smoke("$dir/inputs", version, native, engines)?
+        report.push("\n### --checkers $k\n\n| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+        let ratios = "\nElapsed time ratios by step.\n\n| Project | Local / normal | Share / local | Auto / share | Auto / normal |\n|---|---:|---:|---:|---:|\n"
+        let sums: Vec<f64> = [0.0, 0.0, 0.0, 0.0]
+        let projects = 0u64
+        for (name, entry, minimum) in tsrs_projects() {
+            if entry.is_empty() { continue }
+            let flags = tsrs_flags(name, entry)
+            tsrs_verify(dir, name, entry, minimum, flags, engines)?
+            for e in engines {
+                let diagnostic = e.program.clone().with(flags).with(["--diagnostics"]).set("TSRS_SHARED_RESULTS_STATS", "1")
+                let d = finish(diagnostic)?
+                if !d.ok { fail Failure { message: "checker statistics failed: ${d.out}${d.err}" } }
+                write_text("$dir/$name.${e.name}.stats.txt", "${d.out}${d.err}")?
+                say("$name ${e.name} ${d.err}")
+            }
+            let runs = t.tsrs_times(name, engines, flags, rounds, true, "", mut log)?
+            let ms: Vec<f64> = []
+            for n in 0..engines.len() {
+                let (line, median) = tsrs_row(name, engines[n].name, runs[n])
+                report.push(line)
+                ms.push(median)
+            }
+            ratios.push("| $name |")
+            let relative = [ms[1]/ms[0], ms[2]/ms[1], ms[3]/ms[2], ms[3]/ms[0]]
+            for n in 0..relative.len() {
+                ratios.push(" ${fixed(relative[n], 3)}× |")
+                sums[n] += std.f64.ln(relative[n])
+            }
+            ratios.push("\n")
+            projects += 1
+            write_text("$dir/times.tsv", log)?
+        }
+        report.push("${ratios}| Geometric mean |")
+        for sum in sums { report.push(" ${fixed(std.f64.exp(sum / projects.to_f64()), 3)}× |") }
+        report.push("\n")
+        write_text("$dir/summary.md", report)?
+    }
+    say(report)
+}
