@@ -10,7 +10,7 @@ pub struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32 }
 pub struct SharedMemory {
   state: std.sync.Shared<std.sync.Mutex<SharedBytes>>
   priv queue: std.sync.Shared<std.sync.Mutex<Vec<Registration>>>
-  priv wide: bool, priv order: u64
+  priv wide: bool, priv initial: i32, priv order: u64
 }
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
@@ -31,12 +31,12 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   let length = limit.to_u32().to_u64() << 16u64
   let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit })
   let queue = std.sync.Shared.new_mutex<Vec<Registration>>(std.Vec.with_capacity(1u64))
-  SharedMemory { state, queue, wide, order: std.sync.next_unique_id() }
+  SharedMemory { state, queue, wide, initial: pages, order: std.sync.next_unique_id() }
 }
 
 /// Another handle to the same bytes and page count.
 pub fn SharedMemory.share(m: SharedMemory) -> SharedMemory {
-  SharedMemory { state: m.state.share(), queue: m.queue.share(), wide: m.wide, order: m.order }
+  SharedMemory { state: m.state.share(), queue: m.queue.share(), wide: m.wide, initial: m.initial, order: m.order }
 }
 
 priv fn forget_wait(move line: Registration) {
@@ -105,7 +105,11 @@ pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i3
 }
 
 pub fn SharedMemory.notify_at(m: SharedMemory, start: u64, offset: u64, count: i32) -> i32 {
-  let key = wait_address(m.pages(), start, offset, 4u64)
+  // An aligned word cannot straddle a page. Pages present at creation
+  // never go away, so only a later page needs the current size.
+  let key = wait_address(SHARED_LIMIT, start, offset, 4u64)
+  let page = (key >> 16u64).to_i32()
+  assert page < m.initial || page < m.pages()
   m.queue.with_mutex { mut waiters =>
     let n = 0u32
     let i = 0u64
