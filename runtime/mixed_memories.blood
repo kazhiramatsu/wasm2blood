@@ -9,6 +9,7 @@ priv fn copy_to_shared(handle: SharedMemory, from: [u8], d: i32, s: i32, n: i32,
 
 // Keep the destination borrow in the caller. A private memory 0 can be
 // a mutable slice, which with_mutex cannot capture directly.
+@inline(always)
 priv fn read_shared_pages(handle: SharedMemory, use: ([u8], i32) -> ()) {
   handle.state.with_mutex { mut lock =>
     let ram = lock.visible_bytes()
