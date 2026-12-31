@@ -1411,7 +1411,7 @@ priv fn is_safe_divisor(n: Node) -> bool {
 // Hold the lock for at most 64 statements. Leave room for Blood to expand
 // with_mutex and access both in deeply nested code and in a long function
 // (256 separate blocks exceed its limit).
-priv const GROUP_LIMIT: u32 = 96
+priv const GROUP_LIMIT: u32 = 160
 priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
