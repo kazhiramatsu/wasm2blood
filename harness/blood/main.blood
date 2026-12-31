@@ -88,6 +88,99 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-mask" => {
+            t.build_converter()?
+            for task in ["splat"] {
+                let dir = t.scratch("loop_${rest[0]}_$task")?
+                let module = if task == "crc32" { "hash_crc32" } else if task == "mandelbrot" { "simd" } else { "simd_ops" }
+                let options: Vec<str> = if std.os.host_arch_raw() is .Some(.X86_64) { ["--x64"] } else { [] }
+                let lib = Library { module: module.clone(), options }
+                let body = if task == "crc32" { r#"
+  let v: Vec<u8> = std.Vec.zeroed_u8(16384u64)
+  for k in 0u64..16384u64 { v[k] = ((k * 7u64 + 3u64) & 255u64).to_u8() }
+  let i: hash_crc32.Instance = hash_crc32.new()
+  let p: i32 = hash_crc32.Hash_GetBuffer(mut i)
+  let best: u64 = 99999999999u64
+  let checks = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  for _r in 0u64..checks {
+    hash_crc32.write_bytes(mut i, p, v)
+    let t: u64 = std.perf.now_ns()
+    hash_crc32.Hash_Init(mut i, (-306674912i32))
+    for _k in 0u64..if checks == 1 { 64u64 } else { 2048u64 } { hash_crc32.Hash_Update(mut i, 16384i32) }
+    hash_crc32.Hash_Final(mut i)
+    let d: u64 = std.perf.now_ns() - t
+    if d < best { best = d }
+  }
+  std.sys.Stdio.write_out("${best} ${fnv(hash_crc32.bytes(i, p, 4i32))}\n")?
+"# } else if task == "mandelbrot" { r#"
+  let i = simd.new()
+  simd.prepare(mut i)
+  let p = simd.output(mut i)
+  let count = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  let best = 0xffff_ffff_ffff_ffffu64
+  for _ in 0u64..count {
+    let start = std.perf.now_ns()
+    simd.mandelbrot(mut i)
+    best = std.num.min(best, std.perf.now_ns() - start)
+  }
+  std.sys.Stdio.write_out("${best} ${fnv(simd.bytes(i, p, 262144i32))}\n")?
+"# } else { r#"
+  let i = MODULE.new()
+  let p = MODULE.output(mut i)
+  MODULE.LOOP(mut i, 0i32)
+  let reps = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  let elapsed = 0xffff_ffff_ffff_ffffu64
+  for _ in 0u64..reps {
+    let start = std.perf.now_ns()
+    MODULE.LOOP(mut i, 1000i32)
+    elapsed = std.num.min(elapsed, std.perf.now_ns() - start)
+  }
+  std.sys.Stdio.write_out("${elapsed} ${fnv(MODULE.bytes(i, p, 8192i32))}\n")?
+"# }
+                let _ = t.build_app(dir, lib, "", body.replace("MODULE", module).replace("LOOP", task), ", std.sys.Env")?
+            }
+        }
+        "compare-mask" => {
+            t.build_usage()?
+            for task in ["splat"] {
+                let expected = ""
+                let count = false
+                let versions = ["before","native","single","singlehost","double","doublehost","both","bothhost"]
+                for round in 0u64..21u64 {
+                    for index in 0u64..versions.len() {
+                        let name = versions[(index + round) % versions.len()].clone()
+                        let host = name == "wasmer" || name == "wasmtime"
+                        let app = if host {
+                            let args: Vec<str> = if task == "mandelbrot" || task == "crc32" { [task.clone(), "4"] } else { ["loops", "simd_ops", "4", task.clone()] }
+                            t.bench("$name-bench").with(args)
+                        } else {
+                            t.bench("tests/loop_${name}_$task/app/app")
+                        }
+                        let u = t.measure(app)?
+                        let values = u.out.trim().split(" ")
+                        let at = if host && task != "mandelbrot" && task != "crc32" { 1u64 } else { 0u64 }
+                        if expected.is_empty() { expected = values[at+1].clone() }
+                        assert expected == values[at+1] && expected != "0"
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { count = true; "unavailable" }
+                        say("$task $name $round: ${values[at]} ns $instructions million instructions, ${fixed(u.peak_mb,3)} MB, answer $expected")
+                    }
+                }
+                if !rest.contains("hardware") && count && std.os.host_arch_raw() is .Some(.X86_64) {
+                    let few = ""
+                    for name in ["before","single","double","both"] {
+                        let app = t.programs("tests/loop_${name}_$task/app/app")
+                        let report = t.programs("$name.callgrind")
+                        let out = output(program("valgrind", ["--tool=callgrind", "--callgrind-out-file=$report", app.clone(), "short"]))?
+                        let answer = out.trim().split(" ")[1].clone()
+                        if few.is_empty() { few = answer.clone() }
+                        assert few == answer
+                        for row in read_text(report)?.lines() {
+                            if row.starts_with("summary:") { say("count $task $name $row") }
+                        }
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
