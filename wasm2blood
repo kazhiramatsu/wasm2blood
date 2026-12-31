@@ -1,0 +1,4 @@
+#!/bin/sh
+# harness.sh builds from the checkout. Resolve module paths from the caller.
+set -eu
+exec "$(dirname "$0")/harness.sh" --wasm2blood "$(pwd -P)" "$@"

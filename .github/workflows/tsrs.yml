@@ -22,7 +22,34 @@ jobs:
       - name: Run the README command from a clean checkout
         run: |
           set -o pipefail
-          ./harness.sh example | tee "$RUNNER_TEMP/output"
+          ./wasm2blood example | tee "$RUNNER_TEMP/output"
           test "$(tail -n 1 "$RUNNER_TEMP/output")" = "394954 bytes"
           test -f target/harness/example/zstd/package.blood
           cmp examples/zstd.blood target/harness/example/app/main.blood
+      - name: Call wasm2blood from another directory on PATH
+        run: |
+          set -eu
+          export PATH="$PWD:$PATH"
+          wasm2blood --help | tee "$RUNNER_TEMP/help"
+          grep -F -- '--strict' "$RUNNER_TEMP/help"
+          grep -F 'wasm2blood example' "$RUNNER_TEMP/help"
+          wasm2blood --version
+          dir="$RUNNER_TEMP/example with spaces"
+          mkdir -p "$dir"
+          cp tests/fixtures/zstd.wasm "$dir/input file.wasm"
+          cd "$dir"
+          wasm2blood "input file.wasm" --strict -o mylib
+          test -f "$dir/mylib/package.blood"
+          test ! -e "$GITHUB_WORKSPACE/mylib/package.blood"
+          status=0
+          wasm2blood missing.wasm -o broken 2> "$RUNNER_TEMP/error" || status=$?
+          cat "$RUNNER_TEMP/error"
+          test "$status" -eq 1
+          grep -F missing.wasm "$RUNNER_TEMP/error"
+      - name: Use the standalone converter and the legacy harness
+        run: |
+          ./harness.sh converter
+          export PATH="$PWD/target/converter:$PATH"
+          wasm2blood --version
+          wasm2blood tests/fixtures/zstd.wasm --strict -o mylib
+          test -f mylib/package.blood
