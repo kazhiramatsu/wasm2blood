@@ -1,0 +1,12 @@
+diff --git a/converter/output.blood b/converter/output.blood
+--- a/converter/output.blood
++++ b/converter/output.blood
+@@ -236,7 +236,7 @@
+             if !(is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_') { break }
+             at -= 1
+         }
+-        cast = if std.slice.any<str>(numbers, { name => name == part[at..] }) { ".to_u64()" } else { ".to_u32().to_u64()" }
++        cast = if std.slice.any<str>(numbers, { name => part.ends_with(name) }) { ".to_u64()" } else { ".to_u32().to_u64()" }
+     }
+     for name in numbers { result = result.replace(" $name: i32", " $name: i64") }
+     result
