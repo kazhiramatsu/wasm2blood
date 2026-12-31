@@ -94,7 +94,8 @@ pub struct Emit {
     priv func: u32 = 0
     priv imported: u32 = 0
     /// Lists that `scan_all` still has to visit.
-    priv pending: Vec<ListId> = []
+    priv pending: Vec<(ListId, u32)> = []
+    priv loop_depth: u32 = 0
     priv regions: Vec<Region> = []
     priv states: Vec<State> = []
     priv tasks: Vec<Task> = []
@@ -338,11 +339,13 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
 /// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
 priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
     if e.shared { e.groups = [0u32; 65] }
-    e.pending.push(body)
-    while (try e.pending.pop()) is .Ok(list) {
+    e.pending.push((body, 0))
+    while (try e.pending.pop()) is .Ok((list, depth)) {
+        e.loop_depth = depth
         if e.shared { e.count_groups(ir, list) }
         e.scan_list(ir, list)
     }
+    e.loop_depth = 0
     if e.shared { e.limit_groups() }
 }
 
@@ -440,20 +443,20 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.calls += 1
             e.scan_list(ir, list_id(n.b))
         }
-        BLOCK | LOOP => e.pending.push(list_id(n.b))
-        SEQ => e.pending.push(list_id(n.a))
+        BLOCK | LOOP => e.pending.push((list_id(n.b), e.loop_depth + (if n.kind == LOOP && e.give_up == MAX_COST { 1 } else { 0 })))
+        SEQ => e.pending.push((list_id(n.a), e.loop_depth))
         CALL_INDIRECT => {
             e.scan(ir, node_id(n.b))
             e.scan_list(ir, list_id(n.c))
         }
         BR_TABLE => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
+            e.pending.push((list_id(n.b), e.loop_depth))
         }
         IF => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
-            e.pending.push(list_id(n.c))
+            e.pending.push((list_id(n.b), e.loop_depth))
+            e.pending.push((list_id(n.c), e.loop_depth))
         }
         _ => ()
     }
@@ -1418,12 +1421,19 @@ priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
 
+/// Prefer groups inside loops when a function has more than fit.
+priv fn Emit.priority(e: Emit, accesses: u32) -> u32 {
+    if accesses < 2 { return accesses }
+    std.num.min(GROUP_LENGTH, accesses + e.loop_depth)
+}
+
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
     let i = 0u32
     while i < ir.count(list) {
         let (stop, accesses) = e.lock_until(ir, list, i, if e.state_machines { 0 } else { GROUP_DEPTH })
         if accesses < 2 { i += 1; continue }
-        e.groups[accesses] += 1
+        let rank = e.priority(accesses)
+        e.groups[rank] += 1
         i = stop
     }
 }
@@ -1553,9 +1563,10 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     let room = if e.state_machines { 0u32 } else { std.num.min((MAX_COST - e.cost - GROUP_COST) / IF_COST, GROUP_DEPTH) }
     let (stop, accesses) = e.lock_until(ir, list, first, room)
     if accesses < 2 { return first }
-    let lock = e.groups[accesses] > 0
+    let rank = e.priority(accesses)
+    let lock = e.groups[rank] > 0
     if lock {
-        e.groups[accesses] -= 1
+        e.groups[rank] -= 1
         e.open_group(false)
         e.held = true
     }
@@ -1583,8 +1594,9 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
             .Stop => return false
         }
     }
-    if accesses == 0 || e.groups[accesses] == 0 { return false }
-    e.groups[accesses] -= 1
+    let rank = e.priority(accesses)
+    if accesses == 0 || e.groups[rank] == 0 { return false }
+    e.groups[rank] -= 1
     e.open_group(true)
     e.line()
     e.put("let left = ")
@@ -1895,6 +1907,7 @@ priv fn Emit.steps(mut e: Emit, ir: Arena, n: Node) -> Option<u32> {
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
     if is_loop {
+        if e.give_up == MAX_COST { e.loop_depth += 1 }
         e.steps = [Step {}; 4]
         e.round += 1
     }
@@ -1909,7 +1922,10 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
         }
     }
     e.close(WHILE_COST)
-    if is_loop { e.round += 1 }
+    if is_loop {
+        if e.give_up == MAX_COST { e.loop_depth -= 1 }
+        e.round += 1
+    }
     let index = e.regions.len() - 1
     let outermost = e.regions[index].outermost
     e.regions.truncate(index)
