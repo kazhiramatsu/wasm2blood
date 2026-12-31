@@ -300,6 +300,32 @@ test "different imports never share a host function" {
     }
 }
 
+test "a repeated import keeps the name it received after a collision" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_stub")?
+        let wasm = t.assemble("$dir/client", r#"(module
+            (import "a_b" "c" (func $first))
+            (import "a" "b_c" (func $second))
+            (import "a" "b_c" (func $again))
+            (import "a" "b_c" (func $with_arg (param i32)))
+            (import "a" "b_c" (func $also (param i32)))
+            (import "a" "b_c" (global $x i32))
+            (import "a" "b_c" (global $y i32))
+            (func (export "run")
+                (call $first) (call $second) (call $again)
+                (call $with_arg (global.get $x)) (call $also (global.get $y))))"#)?
+        let made = t.translate(wasm, [])?
+        assert made.ok
+        let source = made.file("lib.blood")
+        assert count(made.file("imports.blood"), "priv fn import_") == 4
+        assert count(source, "import_a_b_c(") == 1
+        assert count(source, "import_a_b_c_1(") == 2
+        assert count(source, "import_a_b_c_3(") == 2
+        assert count(source, "import_a_b_c_5(") == 2
+    }
+}
+
 test "the stub of an import says what the module calls it" {
     provide { Machine } {
         let t = tools()

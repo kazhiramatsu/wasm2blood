@@ -882,24 +882,32 @@ fn write_real_name(mut out: std.bytes.Bytes, wasm: [u8], import: Import, name: s
 fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
     // The first import of each name.
     let taken: Map<str, u32> = Map.new()
+    let renamed: Map<u64, u32> = Map.new()
     let names: Vec<str> = []
     let imported = m.imported()
     for i in 0..imported + m.hosts.len().to_u32() {
         let import = if i < imported { m.imports[i] } else { Import { from: m.hosts[i - imported].from, name: m.hosts[i - imported].name } }
         let name = "import_${plain(text_of(wasm, import.from))}_${plain(text_of(wasm, import.name))}"
         if name.len() >= LONGEST { name = name[..SHORTENED].clone() }
-        while true {
-            match taken.lookup(name) {
-                .Some(other) => {
-                    if same_import(m, wasm, i, other) { break }
-                    name.push("_$i")
-                }
-                .None => {
-                    taken.insert(name.clone(), i)
-                    break
-                }
+        if taken.lookup(name) is .Some(first) {
+            if same_import(m, wasm, i, first) {
+                names.push(name)
+                continue
             }
+            // Reuse the first suffix assigned to this exact import. A
+            // suffix based only on i would give every use a new stub.
+            let key = import_key(wasm, import.from, import.name)
+            while renamed.lookup(key) is .Some(other) && !same_import(m, wasm, i, other) {
+                key = key.wrapping_add(1)
+            }
+            if renamed.lookup(key) is .Some(other) {
+                names.push(names[other].clone())
+                continue
+            }
+            renamed.insert(key, i)
+            while taken.lookup(name).is_some() { name.push("_$i") }
         }
+        taken.insert(name.clone(), i)
         names.push(name)
     }
     names
