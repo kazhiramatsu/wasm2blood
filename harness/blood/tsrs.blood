@@ -18,11 +18,20 @@ priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { M
     remove("$archive.sha")?
 }
 
-priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs { Machine } fails { Failure } {
+priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, arena: bool) needs { Machine } fails { Failure } {
     make_dir(dir)?
     let package = "$dir/tsrs"
     remove(package)?
     let convert = program(converter, [wasm.clone(), "-o", package.clone()])
+    if arena {
+        // The release is stripped. These WASI libc functions were identified
+        // from their bodies and signatures. Do not try this list on any other file.
+        let digest = output(program("sha256sum", [wasm.clone()]))?
+        if !digest.starts_with("7fe978aa6c8af729e6cf65372693ae385daffd872d0351d13fd0c130f611149f  ") {
+            fail Failure { message: "no known allocator mapping for this tsrs.wasm" }
+        }
+        convert = convert.with(["--malloc-fns", "malloc=8671,free=8672,calloc=8673,realloc=8674,posix_memalign=8676"])
+    }
     if !watch(convert)? { fail Failure { message: "tsrs.wasm translation failed" } }
     let stubs = read_text("$package/imports.blood")?
     say(stubs)
@@ -36,6 +45,12 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
     }
     let parts = 0u64
     for name in names(package) {
+        if arena && name.starts_with("code_") {
+            let code = read_text("$package/$name")?
+            if code.contains("x8670(") || code.contains("x8675(") {
+                fail Failure { message: "old sbrk or internal chunk disposal still in use" }
+            }
+        }
         if name.starts_with("data_") {
             parts += 1
             if read_bytes("$package/$name")?.len() > 512 * 1024 {
@@ -44,32 +59,9 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
         }
     }
     say("tsrs data initializers: $parts")
-    tsrs_hot_functions(dir, package)?
     write_text("$package/lib.blood", lib.replace("struct G { priv pages:", "struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv pages:"))?
     write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
     let _ = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
-}
-
-// Inspect the frequently executed functions in the training profile before
-// changing code generation. The WASI binary has no function names.
-priv fn tsrs_hot_functions(dir: str, package: str) needs { std.sys.Fs } fails { Failure } {
-    let text = ""
-    let hot: Vec<u32> = [3070, 7874, 2500, 2857, 7116, 1429, 2832, 2389, 2722]
-    for file in names(package) {
-        if !file.starts_with("code_") || !file.ends_with(".blood") { continue }
-        let keep = false
-        for line in read_text("$package/$file")?.lines() {
-            if line.contains("priv fn ") {
-                keep = false
-                if cut(line, "priv fn x") is .Some((_, tail)) && cut(tail, "(") is .Some((n, _)) {
-                    let index = std.num.parse_u32(n) catch { _ => 0u32 }
-                    keep = index >= 8650 || hot.contains(index)
-                }
-            }
-            if keep { text.push("$line\n") }
-        }
-    }
-    write_text("$dir/hot.profile.txt", text)?
 }
 
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
@@ -166,6 +158,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let pgo = options.contains("--pgo")
     let thin = options.contains("--thin")
     let bolt = options.contains("--bolt")
+    let arena = options.contains("--arena")
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let dir = t.programs("tsrs-bench")
@@ -186,24 +179,28 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()
-    let compare = pgo || thin || bolt || diff
+    let compare = pgo || thin || bolt || diff || arena
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
-    let before = if !diff && bolt { TsrsBuild { pgo, thin, layout: .Reloc } } else { TsrsBuild { pgo: thin && pgo && !diff } }
+    let trial = if arena { t.programs("tsrs-arena") } else { dir.clone() }
     let after = TsrsBuild { pgo, thin, layout: if bolt { .Bolt } else { .Plain } }
+    let before = if diff { TsrsBuild {} } else if arena { after } else if bolt { TsrsBuild { pgo, thin, layout: .Reloc } } else { TsrsBuild { pgo: thin && pgo } }
     let blood = before.command(base, root)
-    let optimized = after.command(dir, root)
-    if diff && !exists(blood.path) {
-        t.tsrs_prepare(base, wasm, against)?
+    let optimized = after.command(trial, root)
+    if (!diff && !exists(blood.path)) || !exists(optimized.path) {
+        t.build_converter()?
+    }
+    if !exists(blood.path) {
+        t.tsrs_prepare(base, wasm, if diff { against } else { t.converter() }, false)?
         t.tsrs_binary(base, before)?
     }
-    if !exists(blood.path) || !exists(optimized.path) {
-        t.build_converter()?
-        t.tsrs_prepare(dir, wasm, t.converter())?
-        if !diff { t.tsrs_binary(dir, before)? }
-        t.tsrs_binary(dir, after)?
+    if !exists(optimized.path) {
+        if trial != base || !exists("$trial/app/main.blood") {
+            t.tsrs_prepare(trial, wasm, t.converter(), arena)?
+        }
+        t.tsrs_binary(trial, after)?
     }
     let control = if before.pgo || before.thin { before.label() } else { "wasm2blood" }
-    let label = if pgo || thin || bolt { after.exe() } else { "candidate" }
+    let label = if arena { "arena" } else if pgo || thin || bolt { after.exe() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }

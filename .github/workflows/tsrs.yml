@@ -39,23 +39,25 @@ jobs:
           lscpu
           free -h
           node --version
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: |
             target/harness/tsrs-bench/app/pgo
             target/harness/tsrs-bench/app/pgo-thin
             target/harness/tsrs-bench/train.profdata
             target/harness/tsrs-bench/train.profile.txt
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin2-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+      - uses: actions/cache@v6
+        with:
+          path: target/harness/tsrs-arena/app/pgo
+          key: tsrs-7.1.0-llvm18-ts593-pgo-arena1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
           clang --version
           llvm-profdata --version
           valgrind --version
-          ./harness.sh tsrs --pgo --thin --rounds 24
+          ./harness.sh tsrs --pgo --arena --rounds 24
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

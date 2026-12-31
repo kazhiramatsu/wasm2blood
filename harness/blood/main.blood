@@ -22,6 +22,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--bolt]                   compare one build before and after BOLT layout optimization
+       [--arena]                  compare with wasm2blood's reclaiming allocator
        [--against CONVERTER]      use a previous converter as the single-threaded control
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names
