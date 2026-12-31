@@ -45,6 +45,7 @@ priv fn wasm_features(bytes: [u8]) -> Vec<str> fails { Failure } {
                 flags.push(match name {
                     "nontrapping-fptoint" => "--enable-nontrapping-float-to-int"
                     "simd128" => "--enable-simd"
+                    "atomics" => "--enable-threads"
                     _ => "--enable-$name"
                 })
             }
@@ -55,9 +56,9 @@ priv fn wasm_features(bytes: [u8]) -> Vec<str> fails { Failure } {
 }
 
 test "tsrs Wasm build enables only features named by the compiler" {
-    let bytes = b"\x00asm\x01\x00\x00\x00\x00\x1e\x0ftarget_features\x02+\x07simd128-\x02gc"
+    let bytes = b"\x00asm\x01\x00\x00\x00\x00\x27\x0ftarget_features\x03+\x07simd128-\x02gc+\x07atomics"
     let flags = wasm_features(bytes)?
-    assert flags.len() == 1 && flags[0] == "--enable-simd"
+    assert flags.len() == 2 && flags[0] == "--enable-simd" && flags[1] == "--enable-threads"
 }
 
 priv fn upstream(p: Program) needs { Machine } fails { Failure } {
@@ -65,17 +66,26 @@ priv fn upstream(p: Program) needs { Machine } fails { Failure } {
     if !watch(p)? { fail Failure { message: "tsrs input build failed: ${p.path}" } }
 }
 
-fn Tools.tsrs_wasm(t: Tools) needs { Machine } fails { Failure } {
+fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failure } {
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "build tsrs on GitHub Actions" } }
     let .Some(temp) = std.sys.Env.var("RUNNER_TEMP") else { fail Failure { message: "RUNNER_TEMP is required" } }
     let root = "$temp/tsrs-$TSRS_VERSION"
-    let out = t.programs("tsrs-modules")
+    let threads = options.contains("--threads")
+    let simd = options.contains("--simd128")
+    let symbols = options.contains("--symbols")
+    if !options.is_empty() && (options.len() != 1 || !(simd || threads || symbols)) {
+        fail Failure { message: "expected at most one of --simd128, --threads, --symbols" }
+    }
+    let target_name = if threads { "wasm32-wasip1-threads" } else { "wasm32-wasip1" }
+    let trial = if threads { "threads" } else if simd { "simd128" } else if symbols { "symbols" } else { "modules" }
+    let out = t.programs("tsrs-$trial")
     make_dir(out)?
     run(program("git", ["init", "-q", root.clone()]))?
     upstream(program("git", ["fetch", "--no-tags", "--depth", "1", "https://github.com/oxc-project/tsrs.git", TSRS_REVISION]).in_dir(root))?
     run(program("git", ["checkout", "-q", "--detach", "FETCH_HEAD"]).in_dir(root))?
     if output(program("git", ["rev-parse", "HEAD"]).in_dir(root))?.trim() != TSRS_REVISION { fail Failure { message: "wrong tsrs source revision" } }
-    upstream(program("rustup", ["target", "add", "wasm32-wasip1"]).in_dir(root))?
+    upstream(program("rustup", ["target", "add", target_name.clone()]).in_dir(root))?
+    say(output(program("rustc", ["--print", "cfg", "--target", target_name.clone()]).in_dir(root))?)
     let compiler = output(program("rustc", ["--version"]).in_dir(root))?.trim().clone()
     let optimizer = output(program("wasm-opt", ["--version"]))?.trim().clone()
     if !compiler.starts_with("rustc 1.100.1 ") || !optimizer.contains("version 133") {
@@ -85,31 +95,58 @@ fn Tools.tsrs_wasm(t: Tools) needs { Machine } fails { Failure } {
     let home = std.sys.Env.var("HOME") ?? ""
     let cargo = std.sys.Env.var("CARGO_HOME") ?? "$home/.cargo"
     let remap = "--remap-path-prefix=$root=/tsrs --remap-path-prefix=$cargo/registry/src=/cargo --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc --remap-path-prefix=$home=/home"
-    let report = "# tsrs $TSRS_VERSION input modules\n\n$TSRS_REVISION, $compiler, $optimizer.\n\n| Module | Bytes | SHA-256 |\n|---|---:|---|\n"
+    let flag_key = if threads { "CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS" } else { "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS" }
+    let rustflags = "$remap -C llvm-args=-inlinehint-threshold=150"
+    if simd { rustflags.push(" -C target-feature=+simd128") }
+    // Each Rayon worker reserves 256 MiB in upstream tsrs. The target's
+    // default 1 GiB limit would leave no room for the heap with four workers.
+    if threads { rustflags.push(" -C link-arg=--max-memory=4294967296") }
+    let report = "# tsrs $TSRS_VERSION $trial\n\n$TSRS_REVISION, $compiler, $optimizer, $target_name.\n\n| Module | Bytes | SHA-256 |\n|---|---:|---|\n"
     for level in ["s", "3"] {
-        let target = "$temp/target-tsrs-$level"
-        let build = program("cargo", ["build", "--release", "-p", "tsrs_wasm", "--target", "wasm32-wasip1", "--locked"])
+        if (threads || symbols) && level == "3" || simd && level == "s" { continue }
+        let target = "$temp/target-tsrs-$trial-$level"
+        let build = program("cargo", ["build", "--release", "-p", "tsrs_wasm", "--target", target_name.clone(), "--locked"])
             .in_dir(root).set("TSRS_TS_VERSION", "7.1.2").set("CARGO_TARGET_DIR", target)
             .set("CARGO_PROFILE_RELEASE_OPT_LEVEL", level).set("CARGO_PROFILE_RELEASE_LTO", "fat")
             .set("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1").set("CARGO_PROFILE_RELEASE_PANIC", "abort")
             .set("CARGO_PROFILE_RELEASE_DEBUG", "false").set("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")
-            .set("CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS", "$remap -C llvm-args=-inlinehint-threshold=150")
+            .set(flag_key, rustflags)
         upstream(build)?
-        let raw = "$target/wasm32-wasip1/release/tsrs_wasm.wasm"
+        let raw = "$target/$target_name/release/tsrs_wasm.wasm"
         let flags = wasm_features(read_bytes(raw)?)?
+        if simd && !flags.contains("--enable-simd") { fail Failure { message: "missing simd128 feature" } }
+        if threads && !flags.contains("--enable-threads") { fail Failure { message: "missing atomics feature" } }
         for pass in ["s", "3", "raw"] {
             if level == "s" && pass != "s" { continue }
             let name = "rust-$level-binaryen-$pass"
             let wasm = "$out/$name.wasm"
             let opt = program("wasm-opt", flags)
             if pass != "raw" { opt = opt.with(["-O$pass"]) }
+            if symbols { opt = opt.with(["--symbolmap=$out/functions.txt"]) }
             upstream(opt.with(["--strip-debug", "--strip-producers", raw.clone(), "-o", wasm.clone()]))?
             let size = read_bytes(wasm)?.len()
             let hash = output(program("sha256sum", [wasm.clone()]))?.split(" ")[0]
             say("$name $size bytes $hash")
             report.push("| $name | $size | $hash |\n")
             write_text("$out/summary.md", report)?
+            if threads { t.thread_interface(out, wasm)? }
         }
     }
     say(report)
+}
+
+// Check the ABI before attempting to run the threads target.
+priv fn Tools.thread_interface(t: Tools, out: str, wasm: str) needs { Machine } fails { Failure } {
+    t.build_converter()?
+    let package = t.programs("tsrs-thread-probe/tsrs")
+    make_dir(t.programs("tsrs-thread-probe"))?
+    upstream(program(t.converter(), [wasm.clone(), "--shared", "-o", package.clone()]))?
+    let text = read_text("$package/imports.blood")?
+    for line in read_text("$package/lib.blood")?.lines() {
+        if line.starts_with("pub fn ") || line.starts_with("pub linear struct G ") || line.contains("most_pages <=") {
+            text.push("$line\n")
+        }
+    }
+    write_text("$out/interface.txt", text)?
+    say(text)
 }

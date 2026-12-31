@@ -21,6 +21,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
+       [--full]                   compare full LTO with ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
        [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
@@ -28,7 +29,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--against CONVERTER]      use a previous converter as the single-threaded control
   tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
        [--blood-next --noEmit ARGS...]  check independent projects concurrently, bounded by BLOOD_THREADS
-  tsrs-wasm                       build the pinned external tsrs inputs on GitHub Actions
+  tsrs-wasm [--simd128|--threads|--symbols]  build pinned external tsrs inputs on GitHub Actions
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
@@ -99,7 +100,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "converter" => t.build_converter()?
         "tsrs" => t.tsrs(line.number("--rounds", if rest.is_empty() { 16 } else { 24 })?, line.option("--against") ?? "", rest)?
         "tsrs-run" => return t.tsrs_run(rest)?
-        "tsrs-wasm" => t.tsrs_wasm()?
+        "tsrs-wasm" => t.tsrs_wasm(rest)?
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
