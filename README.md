@@ -237,6 +237,24 @@ A branch to a Wasm `block` exits it. The first unconditional accesses inside the
 A group can also start at an `if` when both arms begin with an access to the same shared memory. The converter checks the condition and both arms before taking the lock. With support for several memories, this reduced the count from 876,424 to 786,610 for the same two decompressions. In a separate comparison of 21 runs per version, the median on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52902605027/job/163780725299) fell from 23.52 to 20.46 ms and the instruction count from 163.48 to 153.52 million. The median on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52902605027/job/163780724824) fell from 14.74 to 12.96 ms.
 
 <details>
+<summary>Copies between shared memories and updates on the second memory</summary>
+
+A handle carries its address width and a stable number for ordering locks. A copy can compare the two numbers without locking either memory first. Each memory reserves room for one waiter and grows its queue on demand.
+
+The table compares this layout with keeping the numbers under the locks and allocating the queue on first use. Each version ran 21 times on the same runner. Both copied from a shared memory32 to a shared memory64. Time covers the copy loop, while instruction counts and peak memory cover the entire process. All values are medians.
+
+| CPU | Copies | Time before | Time after | Instructions before | Instructions after | Peak before | Peak after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52904125657/job/163785719705) | 200,000 × 4 B | 19.131 ms | 9.099 ms | 101.18 M | 55.38 M | 1.905 MB | 1.901 MB |
+| Neoverse N2 | 2,048 × 128 KiB | 4.549 ms | 4.441 ms | 27.31 M | 26.84 M | 2.167 MB | 2.167 MB |
+| [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52904125657/job/163785720008) | 200,000 × 4 B | 16.731 ms | 7.551 ms | 116.44 M | 64.04 M | 2.269 MB | 2.269 MB |
+| Xeon 6975P-C | 2,048 × 128 KiB | 5.549 ms | 5.495 ms | 31.46 M | 30.92 M | 2.531 MB | 2.531 MB |
+
+In a separate test with two shared memories, the workers ran the counter in memory 1. Grouping consecutive accesses to that memory reduced the median for 65,536 updates by two workers from 66.64 to 2.28 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768974297), with 117.94 and 4.67 million instructions. On an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768973979) the median fell from 20.36 to 1.16 ms. Each version ran 21 times on the same runner.
+
+</details>
+
+<details>
 <summary>Grouping conditional branches and borrowing the visible bytes</summary>
 
 The converter counts a conditional inside a group as part of the same lock. In a [counted run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52891393811/job/163743982405), this freed room for more groups in large functions and reduced lock acquisitions for the two decompressions from 1,325,491 to 966,155. The table gives medians over 21 runs of each version. On the N2, the instruction count fell from 204.64 to 166.19 million.
