@@ -1535,12 +1535,7 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     let (stop, accesses) = lock_until(ir, list, first, room)
     if accesses < 2 { return first }
     e.line()
-    if e.groups[accesses] > 0 {
-        e.groups[accesses] -= 1
-        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
-    } else {
-        e.put("{ g.shared.lend { mut ram, pages =>")
-    }
+    e.put("{ g.shared.lend { mut ram, pages =>")
     e.open(GROUP_COST)
     e.held = true
     for j in first..stop { e.stmt(ir, ir.item(list, j)) }
