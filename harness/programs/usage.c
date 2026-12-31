@@ -1,6 +1,5 @@
 // usage RESULT PROGRAM [ARGUMENT...]: runs a program and writes to the file RESULT how many nanoseconds it took, its peak memory
-// in bytes, how many instructions the processor completed for it in user mode (0 if unknown), minor and major
-// page faults, and microseconds of user and kernel CPU time.
+// in bytes, and how many instructions the processor completed for it in user mode, or 0 if that is unknown.
 //
 // This is not part of the harness because on Linux, a program starts with the peak memory of the one that launched it. So that
 // one has to be smaller than anything that is measured.
@@ -56,11 +55,7 @@ int main(int words, char **word) {
     if (counter >= 0 && read(counter, &instructions, sizeof instructions) != sizeof instructions) instructions = 0;
     FILE *result = fopen(word[1], "w");
     if (!result) return 1;
-    fprintf(result, "%lld %lld %llu %ld %ld %lld %lld\n", (long long)(end - start),
-            (long long)used.ru_maxrss * PEAK_UNIT, (unsigned long long)instructions,
-            (long)used.ru_minflt, (long)used.ru_majflt,
-            used.ru_utime.tv_sec * 1000000LL + used.ru_utime.tv_usec,
-            used.ru_stime.tv_sec * 1000000LL + used.ru_stime.tv_usec);
+    fprintf(result, "%lld %lld %llu\n", (long long)(end - start), (long long)used.ru_maxrss * PEAK_UNIT, (unsigned long long)instructions);
     if (fclose(result)) return 1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }

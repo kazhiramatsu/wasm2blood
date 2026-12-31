@@ -1,0 +1,73 @@
+namespace harness
+
+// Profile only after all normal timing runs. Some hosted x86 machines expose
+// no PMU. A software CPU clock can still locate time spent in generated code.
+fn tsrs_sample(dir: str, name: str, e: Engine, flags: Vec<str>) needs { Machine } fails { Failure } {
+    let perf = std.sys.Env.var("TSRS_PERF") ?? ""
+    if perf.is_empty() { return }
+    let stem = "$dir/$name.${e.name}"
+    let data = "$stem.perf.data"
+    let p = e.program
+    for event in ["cycles:u", "cpu-clock:u"] {
+        let record = program(perf, ["record", "--quiet", "--no-buildid-cache", "-e", event.clone(), "-F", "3999", "-o", data.clone(), "--", p.path.clone()])
+            .with(p.arguments).with(flags).in_dir(p.dir)
+        record.environment = p.environment.clone()
+        let sampled = finish(record)?
+        if !sampled.ok {
+            warn("$event: ${sampled.err}")
+            continue
+        }
+        let detail = finish(program(perf, ["report", "--stdio", "--no-children", "--percent-limit", "0.05", "-i", data.clone()]))?
+        if detail.ok && !detail.out.is_empty() {
+            write_text("$stem.cpu.profile.txt", detail.out)?
+            say("profiled $name ${e.name} with $event")
+            return
+        }
+        warn("perf report: ${detail.err}")
+    }
+}
+
+// Guest functions that ranked highest in Cachegrind for each of the three
+// projects. Use the Wasm indices strictly for inspection.
+fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
+    let hot: Vec<u32> = [
+        2599, 2979, 2577, 1429, 2363, 1963, 2644, 2338, 3255, 2955, 2389, 1990, 2457, 2866, 4135
+        1405, 2373, 2152, 7874, 2115, 2293, 1503, 3638, 3631, 3070, 2693, 2724, 4202, 3632, 3226
+        2278, 2990, 2718, 2723, 2292, 3024, 3056, 2704, 1962, 2500, 3677, 7109, 7834, 8677
+    ]
+    let package = "$dir/tsrs"
+    if exists(package) {
+        let text = ""
+        for file in names(package) {
+            if !file.starts_with("code_") { continue }
+            let keep = false
+            for line in read_text("$package/$file")?.lines() {
+                if line.contains("priv fn ") {
+                    keep = false
+                    if cut(line, "priv fn x") is .Some((_, tail)) && cut(tail, "(") is .Some((n, _)) {
+                        let index = std.num.parse_u32(n) catch { _ => 0u32 }
+                        keep = hot.contains(index)
+                    }
+                }
+                if keep { text.push("$line\n") }
+            }
+        }
+        write_text("$dir/hot.profile.txt", text)?
+    }
+    let symbols = output(program("llvm-nm", ["--defined-only", "--print-size", p.path.clone()]))?
+    let wanted: Vec<str> = []
+    for line in symbols.lines() {
+        if cut(line, "tsrs_tsrs.x") is .Some((_, suffix)) {
+            let n = suffix.split("_")[0].split("$")[0]
+            let index = std.num.parse_u32(n) catch { _ => 0u32 }
+            if !hot.contains(index) { continue }
+            let fields = line.split(" ")
+            wanted.push(fields[fields.len()-1].clone())
+        }
+    }
+    say("retained ${wanted.len()} hot symbols")
+    if !wanted.is_empty() {
+        let dump = output(program("llvm-objdump", ["-d", "--no-show-raw-insn", "--disassemble-symbols=${std.text.join(wanted, ",")}", p.path.clone()]))?
+        write_text("$dir/assembly.profile.txt", dump)?
+    }
+}

@@ -23,10 +23,9 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--parallel]               check independent projects with 1, 2 and 4 Blood workers
-       [--arena]                  compare with wasm2blood's reclaiming allocator
-       [--fast]                   compare both arenas and the original allocator, with phase times
-       [--fast --allocations]     trace guest allocations and frees without timing
        [--against CONVERTER]      use a previous converter as the single-threaded control
+  tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
+       [--blood-next --noEmit ARGS...]  check independent projects concurrently, bounded by BLOOD_THREADS
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names
   time PROGRAM [ARGUMENT...]     the time, peak memory and instructions of a program
@@ -96,6 +95,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
         "tsrs" => t.tsrs(line.number("--rounds", if rest.is_empty() { 16 } else { 24 })?, line.option("--against") ?? "", rest)?
+        "tsrs-run" => return t.tsrs_run(rest)?
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?

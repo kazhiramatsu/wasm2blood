@@ -16,26 +16,118 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
   tsrs:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      BLOOD_KEEP_SYMS: '1'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build isolated guest with allocation hooks and trace both presets
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Prepare Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
+          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
+            echo "TSRS_PERF=$(find /usr/lib/linux-tools -name perf -type f | head -1)" >> "$GITHUB_ENV"
+          fi
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          lscpu
+          free -h
+          node --version
+      - uses: actions/cache@v6
+        id: control
+        with:
+          path: target/harness/tsrs-control/app/app
+          key: tsrs-7.1.0-llvm18-release-bc90079-sym-${{ runner.arch }}-${{ hashFiles('harness/blood.txt', 'harness/tsrs/**') }}
+      - uses: actions/checkout@v7
+        if: steps.control.outputs.cache-hit != 'true'
+        with:
+          ref: bc90079f6ede39146bd50df783150c5d1f4c4575
+          path: control
+          persist-credentials: false
+      - if: steps.control.outputs.cache-hit != 'true'
+        working-directory: control
+        run: ./harness.sh converter
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+      - name: Compile, verify and time tsrs
+        run: |
           ulimit -s 262144
-          ./harness.sh tsrs --fast --allocations
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-stats/summary.md') != '' }}
-        run: cat target/harness/tsrs-stats/summary.md >> "$GITHUB_STEP_SUMMARY"
+          clang --version
+          llvm-profdata --version
+          valgrind --version
+          ./harness.sh tsrs --pgo --thin --profile --against "$PWD/control/target/converter/wasm2blood" --rounds 24
+      - name: Exercise the public batch command
+        env:
+          TSRS_FAST: '1'
+          BLOOD_THREADS: '2'
+          TSRS_BENCH_TRACE: '1'
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs-run "$PWD/target/harness/tsrs-bench/inputs" \
+            --noEmit --incremental false --pretty false --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ESNext,DOM,DOM.Iterable --skipLibCheck false type-fest/index.d.ts \
+            --blood-next --noEmit --incremental false --pretty false --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ESNext,DOM,DOM.Iterable --skipLibCheck false zod/src/v4/index.ts
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: tsrs-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
-            target/harness/tsrs-stats/*.allocations.tsv
-            target/harness/tsrs-stats/*.stats.txt
-            target/harness/tsrs-stats/summary.md
+            target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/workers.tsv
+            target/harness/tsrs-bench/phases.tsv
+            target/harness/tsrs-bench/*.phases.txt
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*.files.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
+            target/harness/tsrs-bench/*.profile.txt
+
+  kpi:
+    name: KPI (read only)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # The history is kept in commit order.
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - name: Allow reading the CPU's instruction counter
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+
+      - run: ./harness.sh measure --out "$RUNNER_TEMP/kpi"
+      - if: always()
+        run: cat "$RUNNER_TEMP/kpi/KPI.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tsrs-kpi
+          path: |
+            ${{ runner.temp }}/kpi/KPI.md
+            ${{ runner.temp }}/kpi/results.tsv

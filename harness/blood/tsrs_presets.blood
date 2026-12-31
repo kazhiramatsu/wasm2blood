@@ -50,7 +50,7 @@ fn Tools.tsrs_presets(t: Tools, dir: str, arch: str, rounds: u64, native: Progra
     let report = "## tsrs $TSRS_VERSION on $arch, $rounds runs per setting\n\n"
     report.push("The -fast suffix means TSRS_FAST=1. All other timed processes set TSRS_FAST=0. Both use the original Wasm allocator. Translated executable = $build.\n\n")
     report.push("Each round starts four fresh processes in rotated order. A set of 24 rounds uses all permutations. Times include startup. File lists, diagnostics, TS2322 and exit status are verified separately. See presets.tsv for the explicit --fast and --fast false controls.\n")
-    let log = TSRS_TIMES_HEADER.clone()
+    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let probes = "project\tengine\tTSRS_FAST\tcli\tfiles\tlines\tidentifiers\tsymbols\ttypes\tinstantiations\n"
     let phases = "project\tround\tposition\tengine\tparse_ms\tbind_ms\tparse_bind_ms\tcheck_ms\n"
     for pinned in [false, true] {

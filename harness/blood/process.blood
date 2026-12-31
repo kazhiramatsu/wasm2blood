@@ -9,10 +9,6 @@ pub struct Usage {
     /// Millions of instructions that the processor completed in user mode. Only Linux tells, and only with
     /// `sysctl kernel.perf_event_paranoid` at 2 or less.
     minstr: Option<f64>
-    minor_faults: u64
-    major_faults: u64
-    user_ms: f64
-    system_ms: f64
 }
 
 /// Builds the small program that `measure` starts others with. `programs/usage.c` says what it is good for.
@@ -36,7 +32,5 @@ fn Tools.measure(t: Tools, p: Program) -> Usage needs { Machine } fails { Failur
     Usage {
         out: done.out, ms: number(words[0])? / 1e6, peak_mb: number(words[1])? / 1e6
         minstr: if count > 0.0 { .Some(count / 1e6) } else { .None }
-        minor_faults: whole(words[3])?, major_faults: whole(words[4])?
-        user_ms: number(words[5])? / 1000.0, system_ms: number(words[6])? / 1000.0
     }
 }
