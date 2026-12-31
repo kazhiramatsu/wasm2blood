@@ -1,0 +1,31 @@
+name: Check private buffer reservations in a mixed module
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Build the same module for each choice of reserved size
+        run: |
+          back=4
+          for item in before exact floor large; do
+            git restore --source="HEAD~$back" -- converter
+            back=$((back-1))
+            ./harness.sh build-private "$item"
+          done
+      - name: Check 16 instances at a time and compare time, peak memory and instructions
+        run: ./harness.sh compare-private
