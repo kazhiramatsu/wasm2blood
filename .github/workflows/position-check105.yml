@@ -1,0 +1,30 @@
+name: Replay every eligible memory position with the same expected answers
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - run: git restore --source=HEAD~2 -- harness/blood/names.blood
+      - uses: ./.github/actions/tools
+      - name: Check types, lints and tests
+        run: ./harness.sh check
+      - name: Verify the fixed zstd binary and the concurrent counter
+        run: ./harness.sh sharing --rounds 7
+      - name: Compare shared modules including their memory hashes
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --count 288 --seed 111
+      - name: Compare the same memory hashes using x64 state machines
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          git restore --source=HEAD -- harness/blood/names.blood
+          ./harness.sh fuzz --again --mode shared
