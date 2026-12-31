@@ -88,6 +88,69 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-second" => {
+            t.build_converter()?
+    let dir = t.scratch("handshake_zstd_${rest[0]}")?
+    let _ = t.assemble("$dir/counter", r#"(module
+        (memory 1 1 shared) (memory $main 1 1 shared)
+        (func (export "update") (param $base i32) (param $left i32)
+            (loop $again
+                (i32.store $main (local.get $base) (i32.add (i32.load $main (local.get $base)) (i32.const 1)))
+                (i32.store $main offset=4 (local.get $base) (i32.add (i32.load $main (local.get $base)) (i32.const 7)))
+                (i32.store $main offset=8 (local.get $base) (i32.xor (i32.load $main offset=4 (local.get $base)) (i32.const 17)))
+                (drop (i32.atomic.rmw.add $main (i32.const 0) (i32.const 1)))
+                (br_if $again (local.tee $left (i32.sub (local.get $left) (i32.const 1))))))
+        (func (export "value") (param i32) (result i32) (i32.atomic.load $main (local.get 0))))"#)?
+    let lib = Library { module: "counter", options: ["--shared"] }
+    let body = r#"
+  let workers = if std.sys.Env.arg(0u64).is_some() { 2u64 } else { 1u64 }
+  let each = 65536i32 / workers.to_i32()
+  let first = counter.shared_memory(1, 1)
+  let memory = counter.shared_memory(1, 1)
+  let ready = std.sync.Barrier.new(workers)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(workers) { k =>
+      let i = counter.new_in(first, memory)
+      let _ = ready.wait()
+      counter.update(mut i, (k.to_i32() + 1) * 64, each)
+      counter.close_instance(move i)
+    }
+  }
+  let elapsed = std.perf.now_ns() - start
+  let i = counter.new_in(first, memory)
+  first.release()
+  memory.release()
+  assert counter.read_bytes(i, 0, 4) == [0u8, 0, 0, 0]
+  assert counter.value(mut i, 0) == 65536
+  for k in 0u64..workers {
+    let base = (k.to_i32() + 1) * 64
+    assert counter.value(mut i, base) == each
+    assert counter.value(mut i, base + 4) == each + 7
+    assert counter.value(mut i, base + 8) == ((each + 7) ^ 17i32)
+  }
+  counter.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} 65536\n")?
+"#
+            let _ = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        }
+        "compare-second" => {
+            t.build_usage()?
+            let expected = ""
+            let versions: Vec<str> = rest[1..rest.len()].to_vec()
+            for round in 0u64..21u64 {
+                for index in 0u64..versions.len() {
+                    let name = versions[(index + round) % versions.len()].clone()
+                    let app = t.bench("tests/handshake_zstd_$name/app/app")
+                    let u = t.measure(if rest[0] == "one" { app.clone() } else { app.with(["two"]) })?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, ${fixed(u.peak_mb,3)} MB, answer $expected")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
