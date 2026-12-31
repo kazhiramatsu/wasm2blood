@@ -1,0 +1,20 @@
+namespace app
+
+// One invocation per process, just as in the upstream tsrs-wasm CLI.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  let root = std.sys.Env.var("TSRS_BENCH_ROOT") ?? ""
+  let request = std.bytes.of_str(root)
+  request.push(0u8)
+  request.push_bytes("0")
+  for arg in std.os.args() {
+    request.push(0u8)
+    request.push_bytes(arg)
+  }
+  provide { tsrs.Wasi.Process } {
+    let i = tsrs.new()
+    tsrs.set_root(mut i, root)
+    let ptr = tsrs.tsrs_input(mut i, request.len().to_i32())
+    tsrs.write_bytes(mut i, ptr, request)
+    tsrs.tsrs_run(mut i).to_u8()
+  }
+}

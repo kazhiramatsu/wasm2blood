@@ -1,0 +1,77 @@
+namespace harness
+
+// These are the published modules and binaries, not local Rust builds.
+const TSRS_VERSION: str = "7.1.0"
+
+priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { Machine } fails { Failure } {
+    let base = if cut(name, "/") is .Some(parts) { parts.1.clone() } else { name.clone() }
+    let url = "https://registry.npmjs.org/$name/-/$base-$version.tgz"
+    make_dir(dir)?
+    let archive = "$dir.tgz"
+    say("fetching $name@$version")
+    run(program("curl", ["-fsSL", "--retry", "3", "-o", "$archive", "$url"]))?
+    run(program("openssl", ["dgst", "-sha512", "-binary", "-out", "$archive.sha", "$archive"]))?
+    let actual = output(program("openssl", ["base64", "-A", "-in", "$archive.sha"]))?
+    if actual.trim() != integrity { fail Failure { message: "wrong SHA-512 for $url" } }
+    run(program("tar", ["xzf", "$archive", "--strip-components=1", "-C", "$dir"]))?
+    remove(archive)?
+    remove("$archive.sha")?
+}
+
+priv fn Tools.tsrs_build(t: Tools, dir: str) needs { Machine } fails { Failure } {
+    t.build_converter()?
+    let wasm = "$dir/wasm/tsrs.wasm"
+    say(output(program("sha256sum", [wasm.clone()]))?)
+    let package = "$dir/tsrs"
+    remove(package)?
+    let convert = program(t.converter(), [wasm.clone(), "-o", package.clone()])
+    if !watch(convert)? { fail Failure { message: "tsrs.wasm translation failed" } }
+    let stubs = read_text("$package/imports.blood")?
+    say(stubs)
+    if !stubs.contains("import_tsrs_host_fs(") || !stubs.contains("import_tsrs_host_fs_take(") {
+        fail Failure { message: "unexpected tsrs ABI" }
+    }
+    // The host stages one reply per instance until fs_take. Grant only this
+    // package's read-only file bridge access to the benchmark directory.
+    let lib = read_text("$package/lib.blood")?
+    write_text("$package/lib.blood", lib.replace("struct G { priv pages:", "struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv pages:"))?
+    write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
+    let build = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
+    for name in ["app", "tsrs"] {
+        let manifest = "$dir/$name/package.blood"
+        write_text(manifest, read_text(manifest)?.replace("caps: []", "caps: [.Fs]"))?
+    }
+    if !watch(build.with(["--release"]))? { fail Failure { message: "building the translated tsrs failed" } }
+}
+
+fn Tools.tsrs(t: Tools) needs { Machine } fails { Failure } {
+    if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
+    let dir = t.programs("tsrs-bench")
+    let x64 = std.os.host_cpu() is .X86_64
+    npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, "TsjMhQiALv52CAhYJDhYANYaBU7Q2VdQGIeKfoYWYrGlEjKwpNheXVCSdSkDcQSJHMAMC4pQpLTLE+G/Au5CGA==")?
+    let arch = if x64 { "x64" } else { "arm64" }
+    npm_package("$dir/native", "@tsrs/linux-$arch-gnu", TSRS_VERSION, if x64 {
+        "V7kG7ZCcySzxBL5pGMbUhJjCkKvWqWLsnLijMHaaXMxTRl233RS2uezDWQEQPfn+fBtPSXDMCDmifLVh9G0Tvg=="
+    } else {
+        "/Ej76GLto1RIHJsQIKnkCqis0aIVi6BK0Y5WE+ZOAXCTlHiOOZFoQJP4BelIF5hM3wcO430xw/SkemjiuILPJw=="
+    })?
+    let root = "$dir/inputs"
+    make_dir(root)?
+    let native = program("$dir/native/tsrs", []).in_dir(root)
+    let node = program("node", ["$dir/wasm/bin/tsrs-wasm.js"]).in_dir(root)
+    let blood = program("$dir/app/app", []).in_dir(root).set("TSRS_BENCH_ROOT", root)
+    say(output(native.clone().with(["--version"]))?)
+    say(output(node.clone().with(["--version"]))?)
+    if !exists(blood.path) { t.tsrs_build(dir)? }
+    say(output(blood.clone().with(["--version"]))?)
+    write_text("$root/check.ts", "const value: string = 42;\n")?
+    let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
+    let expected = finish(native.clone().with(args))?
+    for p in [node.clone(), blood.clone()] {
+        let got = finish(p.clone().with(args))?
+        say("${p.path} exit ${got.code}: ${got.out}${got.err}")
+        if !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
+            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}" }
+        }
+    }
+}

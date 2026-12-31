@@ -87,6 +87,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "tsrs" => t.tsrs()?
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
