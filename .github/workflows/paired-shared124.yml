@@ -1,0 +1,36 @@
+name: Check alias groups in shared replay and verify all the generated names
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Exercise every shared layout and check all repeated imports are covered
+        run: |
+          set -o pipefail
+          ./harness.sh fuzz --mode shared --seed 1 --count 288 | tee shared.log
+          total=$(awk '/ modules with repeated memory and table imports/{print $1}' shared.log)
+          replay=$(awk '/ modules replayed with repeated imports of a shared memory/{print $1}' shared.log)
+          test "$total" -gt 0
+          test "$total" -eq "$replay"
+          grep -E '^shared: [1-9][0-9]* passed, 0 failed, 0 skipped' shared.log
+      - name: Check the converter, alias groups and clients
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Check the complete script suite with the new linker
+        if: runner.os == 'Linux' && runner.arch == 'ARM64' && !cancelled()
+        run: ./harness.sh spec --mode strict
+      - name: Check the same modules in a second mode
+        if: runner.arch != 'ARM64' || runner.os != 'Linux'
+        run: |
+          mode=x64
+          if test "$RUNNER_OS" == macOS; then mode=restructured; fi
+          ./harness.sh fuzz --again --mode "$mode"
