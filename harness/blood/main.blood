@@ -87,6 +87,55 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-shared-zstd" => {
+            t.build_converter()?
+            let dir = t.scratch("handshake_zstd_${rest[0]}")?
+            let wasm = t.lend("zstd", dir)?
+            let .Some(module) = share_memory(read_bytes(wasm)?, true)? else { fail Failure { message: "expected one memory in zstd" } }
+            write_bytes(wasm, module)?
+            let plain = rest[0] == "strict"
+            let parameters: Vec<str> = if plain { ["--strict", "--keep-malloc"] } else { ["--shared"] }
+            let lib = Library { module: "zstd", options: parameters }
+            let body = r#"
+  let src: Vec<u8> = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i = zstd.new()
+  let a = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b = zstd.malloc(mut i, 400000i32)
+  let start = std.perf.now_ns()
+  let n = 0i32
+  for _ in 0u64..2u64 {
+    n = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    assert n == 394954
+  }
+  let elapsed = std.perf.now_ns() - start
+  let h = fnv(zstd.read_bytes(i, b, n))
+  assert h == 12829312558434908914u64
+  zstd.free(mut i, b)
+  zstd.free(mut i, a)
+  let pages = zstd.memory_pages(i)
+  zstd.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed} ${h}_${pages}\n")?
+"#
+            if plain { body = body.replace("zstd.read_bytes(", "zstd.bytes(").replace("zstd.close_instance(move i)", "") }
+            let _ = t.build_app(dir, lib, "", body, "")?
+        }
+        "compare-waits" => {
+            t.build_usage()?
+            let expected = ""
+            let versions: Vec<str> = rest[1..rest.len()].to_vec()
+            for round in 0u64..15u64 {
+                for index in 0u64..versions.len() {
+                    let name = versions[(index + round) % versions.len()].clone()
+                    let u = t.measure(t.bench("tests/handshake_${rest[0]}_$name/app/app"))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, answer $expected")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
