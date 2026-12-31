@@ -1139,6 +1139,7 @@ test "a long run of stores still shares one lock after too many pairs to expand"
         wat.push("))")
         let wasm = t.assemble("$dir/buffer", wat)?
         let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "lock.visible_bytes()") > 128
         assert code.contains("st8_in(g.shared") && count(code, "st16_held(") == 3
         let body = r#"
   let a = buffer.new()
@@ -1218,6 +1219,25 @@ test "a scoped fork borrows a handle before creating its own instance" {
 "#
         let lib = Library { module: "worker", options: ["--shared"] }
         run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "a shared view cannot escape the lock that lent it" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_escape")?
+        let wasm = t.assemble("$dir/source", "(module (memory 1 2 shared))")?
+        run(program(t.converter(), [wasm, "-o", "$dir/source", "--shared"]))?
+        let build = t.prepare_workspace(dir, ["source"], r#"namespace app
+pub fn main() {
+  let h = source.shared_memory(1, 2)
+  let bytes = h.state.with_mutex { mut lock => lock.visible_bytes() }
+  assert bytes.len() == 65536
+  h.release()
+}
+"#)?
+        let done = finish(build)?
+        assert !done.ok && done.err.contains("view_escapes")
     }
 }
 
