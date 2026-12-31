@@ -36,7 +36,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--trace-indirect]          count targets at each indirect call in a separate instrumented build
        [--reference EXECUTABLE]   compare with a previous tsrs host accepting the same flags
        [--match-build]            apply the same PGO and link options to both converters
-  tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
+  tsrs-run [--input NAME] ROOT --noEmit ARGS   run tsrs from npm or a tsrs-wasm build on GitHub Actions
        [--blood-next --noEmit ARGS...]  check independent projects concurrently, bounded by BLOOD_THREADS
   tsrs-wasm [--simd128|--threads|--symbols]  build pinned external tsrs inputs on GitHub Actions
   tsrs-wasmtime                   prepare the Wasmtime reference host for the published module

@@ -155,7 +155,7 @@ fn Tools.tsrs_paths_test(t: Tools) needs { Machine } fails { Failure } {
         (func (export "tsrs_input") (param i32) (result i32) (i32.const 32))"#
     let checks = ""
     let at = 4096u64
-    let requests = [
+    let requests: Vec<(str, i32, i32)> = [
         ("$root/lib/src/file.ts", 1i32, 102i32)
         ("$root/lib/src/file.ts", 0i32, 65i32)
         ("$root/lib/src/../src/file.ts", 0i32, -1i32)
@@ -386,24 +386,48 @@ fn tsrs_request(exe: str, root: str, args: Vec<str>) -> Program {
     program(exe, prefix).with(args).in_dir(root).set("TSRS_BENCH_ROOT", root)
 }
 
+priv fn Tools.tsrs_input(t: Tools, variant: str) -> str fails { Failure } {
+    if variant == "npm" { return t.programs("tsrs-bench/wasm/tsrs.wasm") }
+    let levels = variant.split("-")
+    let directory = match variant {
+        "s-s" | "3-s" | "3-3" | "3-raw" => "tsrs-modules"
+        "3-s-simd128" | "3-3-simd128" | "3-raw-simd128" => "tsrs-simd128"
+        _ => fail Failure { message: "unknown tsrs input $variant" }
+    }
+    t.programs("$directory/rust-${levels[0]}-binaryen-${levels[1]}.wasm")
+}
+
+test "tsrs-run selects only a pinned Wasm input" {
+    let t = Tools { root: "/project", width: 1 }
+    assert t.tsrs_input("npm")?.ends_with("tsrs-bench/wasm/tsrs.wasm")
+    assert t.tsrs_input("3-s")?.ends_with("tsrs-modules/rust-3-binaryen-s.wasm")
+    assert t.tsrs_input("3-raw-simd128")?.ends_with("tsrs-simd128/rust-3-binaryen-raw.wasm")
+    assert (t.tsrs_input("../other") ?? "rejected") == "rejected"
+}
+
 // Use the same executable as --pgo --thin. Forward the options after ROOT
 // verbatim so --fast here, like TSRS_FAST, belongs to the tsrs compiler.
 fn Tools.tsrs_run(t: Tools, words: Vec<str>) -> u8 needs { Machine } fails { Failure } {
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
-    if words.len() < 2 || !words[0].starts_with("/") || words[0].len() < 2 || !is_dir(words[0]) || !words.contains("--noEmit") {
-        fail Failure { message: "expected tsrs-run /absolute/project/root --noEmit ARGS [--blood-next --noEmit ARGS ...]" }
+    let at = if words.len() >= 2 && words[0] == "--input" { 2u64 } else { 0u64 }
+    if words.len() < at + 2 || !words[at].starts_with("/") || words[at].len() < 2 || !is_dir(words[at]) || !words.contains("--noEmit") {
+        fail Failure { message: "expected tsrs-run [--input NAME] /absolute/project/root --noEmit ARGS [--blood-next --noEmit ARGS ...]" }
     }
-    let root = words[0]
-    let dir = t.programs("tsrs-bench")
+    let root = words[at]
+    let variant = if at == 0 { "npm" } else { words[1].clone() }
+    let input = t.tsrs_input(variant)?
+    let dir = t.programs(if variant == "npm" { "tsrs-bench" } else { "tsrs-$variant" })
     let build = TsrsBuild { pgo: true, link: .Thin }
     let exe = "$dir/app/${build.label()}"
     if !exists(exe) {
-        npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)?
+        if variant == "npm" { npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)? }
+        if !exists(input) { fail Failure { message: "build input $variant with tsrs-wasm first" } }
+        say(output(program("sha256sum", [input.clone()]))?)
         t.build_converter()?
-        t.tsrs_prepare(dir, "$dir/wasm/tsrs.wasm", t.converter())?
+        t.tsrs_prepare(dir, input, t.converter())?
         t.tsrs_binary(dir, build)?
     }
-    let p = tsrs_request(exe, root, words[1..words.len()].to_vec())
+    let p = tsrs_request(exe, root, words[at + 1..words.len()].to_vec())
     let c = p.command()
     c.stdout = .Inherit
     c.stderr = .Inherit
@@ -545,8 +569,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
             if !exists(t.programs("tsrs-wasmtime/runner")) { t.tsrs_wasmtime()? }
         } else { t.build_converter()? }
         for variant in ["s-s", "3-s", "3-3", "3-raw"] {
-            let levels = variant.split("-")
-            let input = "$files/rust-${levels[0]}-binaryen-${levels[1]}.wasm"
+            let input = t.tsrs_input(variant)?
             if aot {
                 let exe = t.programs("tsrs-wasmtime/runner-$variant")
                 run(program("cp", [t.programs("tsrs-wasmtime/runner"), exe.clone()]))?
