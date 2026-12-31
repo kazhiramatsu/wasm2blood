@@ -1,0 +1,20 @@
+name: Verify shared memory workers and comparison with Wasmtime
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check types, lints and tests
+        run: ./harness.sh check
+      - name: Compare shared modules including their memory hashes
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --count 480 --seed 103
