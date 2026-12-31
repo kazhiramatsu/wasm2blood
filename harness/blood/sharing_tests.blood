@@ -2029,6 +2029,64 @@ test "lock groups stop at a change of memory even inside a conditional or a loop
     }
 }
 
+test "two shared memory64 handles keep the high bits of copy addresses and lengths" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_wide_copies")?
+        let _ = t.assemble("$dir/pages", r#"(module
+            (memory $src i64 1 65537 shared)
+            (memory $dst i64 1 65537 shared)
+            (func (export "more") (result i64) (memory.grow $src (i64.const 65536)))
+            (func (export "write") (param i64)
+                (i32.store $src (local.get 0) (i32.const 7))
+                (i32.store $src offset=4 (local.get 0) (i32.const 42)))
+            (func (export "transfer") (param i64 i64 i64)
+                (memory.copy $dst $src (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "sum") (param i64) (result i32)
+                (i32.add (i32.load $dst (local.get 0)) (i32.load $dst offset=4 (local.get 0)))))"#)?
+        let body = r#"
+  let a = pages.new()
+  let src = pages.memory_handle(a)
+  let dst = pages.memory_handle_1(a)
+  let reverse = pages.new_in(dst, src)
+  let same = pages.new_in(src, src)
+  src.release()
+  dst.release()
+  let high = 4294967296i64
+  let last = high + 65528
+  assert pages.more(mut a) == 1 && pages.memory_pages_1(a) == 1
+  pages.write(mut a, last)
+  pages.transfer(mut a, 0, last, 8)
+  assert pages.sum(mut a, 0) == 49 && pages.sum(mut reverse, 65528) == 0
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "short" { pages.transfer(mut a, high, last, 8) }
+  assert pages.more(mut reverse) == 1
+  pages.transfer(mut a, last, last, 8)
+  assert pages.sum(mut a, last) == 49 && pages.sum(mut a, 65528) == 0
+  pages.transfer(mut reverse, high, 0, 8)
+  pages.transfer(mut same, high + 4, high, 8)
+  assert pages.sum(mut reverse, high + 4) == 49
+  pages.transfer(mut a, last + 8, last + 8, 0)
+  if mode == "length" { pages.transfer(mut reverse, high, high, high) }
+  if mode == "alias" { pages.transfer(mut same, high, high, high) }
+  if mode == "start" { pages.transfer(mut a, last + 9, 0, 0) }
+  if mode == "end" { pages.transfer(mut a, 0, last + 1, 8) }
+  pages.close_instance(move same)
+  pages.close_instance(move reverse)
+  pages.close_instance(move a)
+"#
+        let lib = Library { module: "pages", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        for mode in ["short", "length", "alias", "start", "end"] {
+            let failed = t.batch([program(app, [mode.clone()])], LIMIT)?
+            assert !failed[0].ok && !failed[0].late
+        }
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
