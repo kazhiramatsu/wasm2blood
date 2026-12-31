@@ -50,3 +50,10 @@
 /// The sums of four lanes of 8 bits.
 @inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
 @inline(always) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_u(a)) }
+
+@inline(always) priv fn add_popcount(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+  let lut = std.simd.u8x16.from_array([0u8, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
+  let low = i8x16_swizzle(lut, a & std.simd.u8x16.splat(15u8))
+  let high = i8x16_swizzle(lut, i8x16_shr_u(a, 4i32))
+  i8x16_add(i8x16_add(low, high), b)
+}

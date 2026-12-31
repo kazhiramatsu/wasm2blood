@@ -994,6 +994,15 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     }
     let op = n.kind & 255
     if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
+    if e.x64 && op == 110 {
+        let a = ir.get(node_id(n.a))
+        if a.kind == VECTOR + 98 {
+            e.put("add_popcount(")
+            e.infix(ir, node_id(a.a), ", ", node_id(n.b))
+            e.put(")")
+            return
+        }
+    }
     if s.count == 2 && e.compare_lanes(ir, n) { return }
     if op == V128_OR && e.turned(ir, n) { return }
     // Promotion is exact, and both saturating conversions map NaN to zero.
