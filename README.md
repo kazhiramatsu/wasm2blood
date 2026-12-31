@@ -21,16 +21,22 @@ Use Linux (x86-64 or ARM64) or macOS (Apple Silicon). You need Git, `curl`, `sha
 ```sh
 git clone https://github.com/kazhiramatsu/wasm2blood.git
 cd wasm2blood
-./harness.sh example
+./wasm2blood example
 ```
 
 The last line should read `394954 bytes`. The command translates [zstd.wasm](tests/fixtures/zstd.wasm), compiles the [example](examples/zstd.blood) and decompresses [words.zst](tests/fixtures/words.zst). Look in `target/harness/example/` to see the generated `zstd` package and the `app` that calls it.
 
-To translate your own module, run these commands from the repository root with `mylib.wasm` as the input.
+To use `wasm2blood` from any directory, add the checkout to your shell’s `PATH`. The launcher builds the converter for you.
 
 ```sh
-./harness.sh converter
-./target/converter/wasm2blood mylib.wasm --strict -o mylib
+export PATH="$PWD:$PATH"
+wasm2blood --help
+```
+
+From the directory that contains your own `mylib.wasm`, generate a Blood package in `./mylib/`.
+
+```sh
+wasm2blood mylib.wasm --strict -o mylib
 ```
 
 The [package guide](docs/usage.md) shows how to add a generated package to a Blood workspace and call its exports. Use `--strict` for bounds checks against the current size of linear memory. By default, some out-of-bounds accesses inside the reserved address range do not trap. See [known limits](docs/compatibility.md#known-limits).
@@ -55,8 +61,8 @@ The [Build tsrs workflow](https://github.com/kazhiramatsu/wasm2blood/actions/wor
 In a Linux GitHub Actions job, set `PROJECT` to the absolute path of a fixed, trusted source tree. The [read-only host](harness/tsrs/imports.blood) rejects parent traversal and symbolic links below that root.
 
 ```sh
-./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
-BLOOD_THREADS=4 TSRS_FAST=1 ./harness.sh tsrs-run "$PROJECT" \
+./wasm2blood tsrs-run "$PROJECT" --noEmit --strict src/main.ts
+BLOOD_THREADS=4 TSRS_FAST=1 ./wasm2blood tsrs-run "$PROJECT" \
     --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
 ```
 
@@ -212,6 +218,6 @@ See [how it works](docs/how-it-works.md) for the representation of linear memory
 
 ## Development & License
 
-Run `./harness.sh converter` to build the converter. The [development guide](docs/development.md) covers the harness, [CI](.github/workflows/ci.yml) and performance checks. Run test suites, benchmarks and large builds on GitHub Actions.
+Run `./wasm2blood converter` to build the [standalone converter](docs/usage.md#standalone-converter). The [development guide](docs/development.md) covers the harness, [CI](.github/workflows/ci.yml) and performance checks. Run test suites, benchmarks and large builds on GitHub Actions.
 
 This repository has no project-wide license file. The [third-party fixtures](tests/fixtures/README.md) list their sources and licenses. [tsrs archives](harness/TSRS.md) include the upstream `LICENSE` and `NOTICE` files.

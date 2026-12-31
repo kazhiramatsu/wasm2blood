@@ -4,15 +4,14 @@
 
 ## Translate a module
 
-For the shortest path, run `./harness.sh example` at the repository root. It builds and runs a zstd example in `target/harness/example/`. To set up your own workspace, the following example assumes `app/` and `vendor/` are new directories under the repository root. It uses the same Wasm module as the quick start.
+For the shortest path, run `./wasm2blood example` at the repository root. It builds and runs a zstd example in `target/harness/example/`. To set up your own workspace, the following example assumes `app/` and `vendor/` are new directories under the repository root. It uses the same Wasm module as the quick start.
 
 ```sh
-./harness.sh converter
 mkdir -p app vendor
-./target/converter/wasm2blood tests/fixtures/zstd.wasm -o vendor/zstd
+./wasm2blood tests/fixtures/zstd.wasm --strict -o vendor/zstd
 ```
 
-The remaining examples use `wasm2blood` as shorthand for the executable in `target/converter/`. Pass `--strict` for bounds checks against the current memory size. Read the [known limits](compatibility.md#known-limits) before choosing a mode.
+The remaining examples assume you added the checkout to your `PATH` as shown in the [quick start](../README.md#quick-start). Input and output paths are relative to your current directory. Pass `--strict` for bounds checks against the current memory size. Read the [known limits](compatibility.md#known-limits) before choosing a mode.
 
 List the generated package in `workspace.blood` at the workspace root.
 
@@ -49,7 +48,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 }
 ```
 
-Copy the [example program](../examples/zstd.blood) into `app`. Use the compiler installed by `./harness.sh converter` to build it, then run it from the repository root so it can find the input file.
+Copy the [example program](../examples/zstd.blood) into `app`. Use the compiler downloaded by `./wasm2blood` to build it, then run it from the repository root so it can find the input file.
 
 ```sh
 cp examples/zstd.blood app/main.blood
@@ -58,6 +57,18 @@ cp examples/zstd.blood app/main.blood
 ```
 
 The program prints `394954 bytes`. See the [quick start](../README.md#quick-start) to let the harness set up the workspace for you.
+
+## Standalone converter
+
+For a binary you can use without the checkout, build the converter once. From the repository root, run the following commands and put the resulting binary on your `PATH`.
+
+```sh
+./wasm2blood converter
+export PATH="$PWD/target/converter:$PATH"
+wasm2blood --version
+```
+
+You can copy `target/converter/wasm2blood` to a directory already on your `PATH`. The binary translates modules without a Blood installation. Building a generated package requires Blood. The `example`, `converter`, `tsrs-build` and `tsrs-run` commands use files in the checkout and are available through its `./wasm2blood` launcher.
 
 ## Instances and imports
 

@@ -4,34 +4,34 @@
 
 For both execution and translation, wasm2blood **must be faster and use less peak memory than both modes of wasm2go** on every workload. See the [KPI definitions](../harness/blood/kpi.blood). CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. GitHub's hosts differ in speed, so run times are compared with the latest commit measured on the same processor. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
 
-`harness.sh` downloads the pinned Blood compiler, builds the harness with it, and runs it. Use `./harness.sh converter` for a local build. Run test suites, fuzzing, benchmarks and large builds on GitHub Actions. The [CI workflow](../.github/workflows/ci.yml) sets up the additional tools for those jobs.
+The [checkout launcher](../wasm2blood) calls [harness.sh](../harness.sh) to download the pinned Blood compiler and run the Blood harness. The [CI workflow](../.github/workflows/ci.yml) also uses `./harness.sh` directly. Both entry points accept the development commands below.
 
 ```sh
-./harness.sh setup          # download the pinned tools and sample modules into .tools
-./harness.sh check          # types, lints, worker tests and the official thread scripts
-./harness.sh spec           # official WebAssembly tests (takes a few minutes)
-./harness.sh wasi           # official tests for WASI
-./harness.sh wasi --shared  # the same programs with shared memories
-./harness.sh fuzz           # random modules, compared with Wasmtime
-./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
-./harness.sh converter      # build the converter into target/converter
-./harness.sh example        # translate zstd and run the bundled Blood program
-./harness.sh tsrs-build     # package the tsrs executable and Wasm module on Linux in GitHub Actions
-./harness.sh sharing        # zstd and atomic updates with one or two workers
-./harness.sh speed          # time the converter with different numbers of threads
-./harness.sh measure        # measure and judge the KPIs, draw the charts
-./harness.sh extensions     # measure only what uses SIMD, exceptions, tail calls, 64-bit memory or objects
-./harness.sh definitions    # explain how each KPI is measured
-./harness.sh blood          # is there a newer release of Blood? --update pins it
+./wasm2blood setup          # download the pinned tools and sample modules into .tools
+./wasm2blood check          # types, lints, worker tests and the official thread scripts
+./wasm2blood spec           # official WebAssembly tests (takes a few minutes)
+./wasm2blood wasi           # official tests for WASI
+./wasm2blood wasi --shared  # the same programs with shared memories
+./wasm2blood fuzz           # random modules, compared with Wasmtime
+./wasm2blood modules        # check acceptance of valid and damaged modules
+./wasm2blood converter      # build the converter into target/converter
+./wasm2blood example        # translate zstd and run the bundled Blood program
+./wasm2blood tsrs-build     # package the tsrs executable and Wasm module on Linux in GitHub Actions
+./wasm2blood sharing        # zstd and atomic updates with one or two workers
+./wasm2blood speed          # time the converter with different numbers of threads
+./wasm2blood measure        # measure and judge the KPIs, draw the charts
+./wasm2blood extensions     # measure only what uses SIMD, exceptions, tail calls, 64-bit memory or objects
+./wasm2blood definitions    # explain how each KPI is measured
+./wasm2blood blood          # is there a newer release of Blood? --update pins it
 ```
 
-Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./harness.sh converter` to build the converter or `./harness.sh spec --mode strict NAME` to check a single script you just wrote.
+Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./wasm2blood converter` to build the converter or `./wasm2blood spec --mode strict NAME` to check a single script you just wrote.
 
 The `fuzz --count N` command collects N modules with at least one result, exception or trap to check. If Wasmtime exhausts its stack on the first call, the harness replaces that module. If this happens later, the harness keeps the answers to the earlier calls.
 
-Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each distinct memory with a declared maximum. All indices of the same imported memory switch to shared together. If several memories have a maximum, the harness also shares them all together. With three or more, it then leaves each one private in turn. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
+Use `./wasm2blood fuzz --mode shared` to replay each eligible random module once for each distinct memory with a declared maximum. All indices of the same imported memory switch to shared together. If several memories have a maximum, the harness also shares them all together. With three or more, it then leaves each one private in turn. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
-On GitHub Actions, run `./harness.sh sharing --rounds 21` to reproduce the [shared memory measurements](threads.md#concurrency-tests-and-performance). The harness rotates the order of nine workloads and reports medians.
+On GitHub Actions, run `./wasm2blood sharing --rounds 21` to reproduce the [shared memory measurements](threads.md#concurrency-tests-and-performance). The harness rotates the order of nine workloads and reports medians.
 
 | Workload | What the timer covers | What the harness checks |
 |---|---|---|
