@@ -1747,7 +1747,10 @@ test "replay checks all exported memories in order for each eligible shared memo
         write_text("$dir/replay.json", commands.replace("HASH", MEMORY_HASH).replace("WANT", "$want"))?
         let layouts = shared_cases(read_tests(dir, [])?, "$dir/layouts")?
         assert read_bytes(file)? == original
-        let expected: Vec<Vec<u64>> = [[0], [1], [2], [0, 1, 2], [1], [2], [1, 2]]
+        let expected: Vec<Vec<u64>> = [
+            [0], [1], [2], [0, 1, 2], [1, 2], [0, 2], [0, 1]
+            [1], [2], [1, 2]
+        ]
         assert layouts.len() == 1 && layouts[0].steps.len() == 2 * expected.len()
         for i in 0..expected.len() {
             let .Some(path) = layouts[0].binary(layouts[0].steps[2 * i]) else { fail Failure { message: "missing replay" } }
