@@ -1274,9 +1274,8 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
 fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory >= e.shift && e.shared_indices.contains(memory - e.shift) }
 
 /// g.shared is the first handle. Additional ones use the Wasm memory index.
-fn Emit.handle(mut e: Emit, memory: u32, field: str = "shared") {
-    e.put("g.")
-    e.put(field)
+fn Emit.handle(mut e: Emit, memory: u32) {
+    e.put("g.shared")
     let index = memory - e.shift
     if index != e.shared_indices[0] { e.number(index) }
 }
@@ -1760,13 +1759,6 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             if !short {
                 e.put(", ")
                 e.value(ir, node_id(n.c))
-            }
-            if to != from && e.shares(to) && e.shares(from) {
-                // Handles stay attached for the whole lifetime of an instance.
-                e.put(", ")
-                e.handle(to, "serial")
-                e.put(", ")
-                e.handle(from, "serial")
             }
             if e.strict && !e.shares(to) {
                 e.put(", ")

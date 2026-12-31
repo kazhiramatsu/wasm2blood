@@ -376,11 +376,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     let linear = if p.shared { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
-    for memory in p.shared_indices {
-        let id = p.handle_suffix(memory)
-        out.push_str(", priv shared$id: ${p.owner()}SharedMemory")
-        if p.shared_indices.len() > 1 { out.push_str(", priv serial$id: u64") }
-    }
+    for memory in p.shared_indices { out.push_str(", priv shared${p.handle_suffix(memory)}: ${p.owner()}SharedMemory") }
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
     let files = wasi && p.module.has_files
@@ -434,7 +430,6 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for memory in p.shared_indices {
         let id = p.handle_suffix(memory)
         out.push_str(", shared$id: owner$id.share()")
-        if p.shared_indices.len() > 1 { out.push_str(", serial$id: owner$id.serial()") }
     }
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
