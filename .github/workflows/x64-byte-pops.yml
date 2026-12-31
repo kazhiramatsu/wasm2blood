@@ -1,0 +1,54 @@
+name: Dispatch byte popcount at function entry on x64
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Check the generated instructions for each workload
+        run: |
+          git log --oneline -5
+          git restore --source=HEAD~2 -- converter runtime
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- converter runtime
+          ./harness.sh build-mask after
+          cd target/harness/tests
+          for item in popcnt; do
+            echo "$item"
+            for variant in before after; do
+              at="loop_${variant}_$item"
+              objdump -d -Mintel --no-show-raw-insn "$at/app/app" | sed '1,4d' > "$at/code.asm"
+              grep -hE 'i64x2_mul\(|i8x16_popcnt\(|f64x2_lt\(|f64x2_le\(' "$at"/*/code_*.blood | cut -c1-210 | head -6 || true
+            done
+            if cmp -s "loop_before_$item/code.asm" "loop_after_$item/code.asm"; then
+              echo "Identical disassembly for $item"
+            else
+              diff -u "loop_before_$item/code.asm" "loop_after_$item/code.asm" | head -20 || true
+            fi
+          done
+      - name: Alternate pairs and check each result, then count instructions
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-code-${{ matrix.trial }}
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_after_*/*/code_*.blood
+          retention-days: 2
+
