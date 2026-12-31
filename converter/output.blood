@@ -44,7 +44,7 @@ pub struct Plan {
     asks: Asks
     strict: bool
     shared: bool = false
-    shared_index: u32 = 0
+    shared_indices: Vec<u32> = []
     shared_with: Option<str> = .None
     x64: bool
     /// The module has instructions for vectors.
@@ -86,10 +86,10 @@ fn write_manifest(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str("    caps: []\n}\n")
 }
 
-fn Plan.shares(p: Plan, memory: u32) -> bool { p.shared && p.shared_index == memory }
+fn Plan.shares(p: Plan, memory: u32) -> bool { p.shared && p.module.memories[memory].shared }
 
 /// With a heap, even the first linear memory lives in G as a vector.
-priv fn Plan.shared_to_slice(p: Plan) -> bool { p.shared && p.shared_index != 0 && !p.module.heap }
+priv fn Plan.shared_to_slice(p: Plan) -> bool { p.shared && !p.shares(0) && !p.module.heap }
 
 priv fn Plan.owner(p: Plan) -> str { if p.shared_with is .Some(name) { "$name." } else { "" } }
 
@@ -127,22 +127,17 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { p.write_checked(mut out, STRICT_ATOMICS, wide) }
     if p.shared {
-        let shared_wide = p.module.memories[p.shared_index].wide
+        let shared_wide = p.module.memories[p.shared_indices[0]].wide
         if p.shared_with is .None {
             // A client can create a fresh memory with different limits. Check
             // each module's own limits when it actually attaches in new_in.
-            let limit = if shared_wide { TOO_MANY_PAGES } else { 65536u64 }
-            let grow = if shared_wide { MAX_PAGES } else { limit }
+            let (limit, grow) = (TOO_MANY_PAGES, MAX_PAGES)
             out.push_str("priv const SHARED_LIMIT: i32 = ${limit}i32\npriv const SHARED_GROW_LIMIT: i32 = ${grow}i32\npriv const SHARED_WIDE: bool = $shared_wide\n")
             write_copies(mut out, SHARING, shared_wide, ["address"])
         }
-        let attach = ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory")
-        if p.shared_index != 0 {
-            attach = attach.replace("fn read_bytes(", "fn read_bytes_${p.shared_index}(")
-                .replace("fn write_bytes(", "fn write_bytes_${p.shared_index}(")
-        }
-        write_copies(mut out, attach, shared_wide, ["at", "len"])
-        if p.module.memories.len() > 1 {
+        write_attachments(mut out, p)
+        if p.shared_indices.len() > 1 { write_copies(mut out, SHARED_COPY.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
+        if p.module.memories.len() > p.shared_indices.len() {
             write_copies(mut out, MIXED_MEMORIES.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"])
             if p.shared_to_slice() { write_copies(mut out, SHARED_SLICE.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
         }
@@ -160,6 +155,28 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         .Original => ()
     }
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+}
+
+priv fn Plan.handle_suffix(p: Plan, memory: u32) -> str { if memory == p.shared_indices[0] { "" } else { "$memory" } }
+
+/// Close every share separately. Two indices can refer to the same memory.
+priv fn write_attachments(mut out: std.bytes.Bytes, p: Plan) {
+    let ty = "${p.owner()}SharedMemory"
+    out.push_str(ATTACHMENT.replace("SharedMemory", ty))
+    out.push_str("\npriv fn release_instance(move i: Instance) {\n  let Instance { mem: _, g } = move i\n  let G { ")
+    for memory in p.shared_indices { out.push_str("shared${p.handle_suffix(memory)}, ") }
+    out.push_str(".. } = move g\n")
+    for memory in p.shared_indices { out.push_str("  shared${p.handle_suffix(memory)}.release()\n") }
+    out.push_str("}\n")
+    for memory in p.shared_indices {
+        let id = p.handle_suffix(memory)
+        let method = if id.is_empty() { "" } else { "_$id" }
+        let suffix = if memory == 0 { "" } else { "_$memory" }
+        let (index, narrow) = if p.module.memories[memory].wide { ("i64", "") } else { ("i32", ".to_u32()") }
+        out.push_str("\n/// Keep a handle to memory $memory even after closing this instance.\npub fn memory_handle$method(i: Instance) -> $ty { i.g.shared$id.share() }\n")
+        out.push_str("\n/// Copy bytes from memory $memory while holding its lock.\npub fn read_bytes$suffix(i: Instance, at: $index, len: $index) -> Vec<u8> {\n  shared_read(i.g.shared$id, at$narrow.to_u64(), len$narrow.to_u64())\n}\n")
+        out.push_str("\npub fn write_bytes$suffix(mut i: Instance, at: $index, bytes: [u8]) {\n  shared_write(i.g.shared$id, at$narrow.to_u64(), bytes)\n}\n")
+    }
 }
 
 /// Reuse the strict checks on an already borrowed slice. Private memories
@@ -287,21 +304,32 @@ priv fn allocator_fields(p: Plan) -> Vec<Field> {
 /// The one that the allocator and the host functions work with. Modules without any have an empty one.
 priv fn Module.first_memory(m: Module) -> Memory { if m.memories.is_empty() { Memory { pages: 0, max: 65536, host: false } } else { m.memories[0] } }
 
-/// new() supplies a fresh memory. new_in() borrows a handle from the host,
-/// checks the limits against the module and keeps its own share of the handle.
+/// new() supplies a fresh handle for each shared memory. new_in() checks
+/// all handles before writing the first byte of any active segment.
 priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files: bool) {
-    let mem = p.module.memories[p.shared_index]
-    let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(p.shared_index))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
-    out.push_str("  let (first, most): (i32, i32) = $limits\n  let h = ${p.owner()}shared_memory(first, most)\n")
-    let args = if files { ", directories" } else { "" }
-    out.push_str("  let i = new_in(h$args)\n  h.release()\n  i\n}\n\n")
-    out.push_str("/// Creates an instance on the given shared memory, including active segments and the start function.\n")
-    let params = if files { ", directories: Vec<Directory> = []" } else { "" }
-    out.push_str("pub fn new_in(owner: ${p.owner()}SharedMemory$params) -> Instance${asks.clause()} {\n")
-    let id = numbered(p.shared_index.to_u64())
-    out.push_str("  let (pages$id, most_pages$id, wide) = owner.limits()\n")
-    out.push_str("  assert wide == ${mem.wide} && pages$id >= ${mem.pages}i32 && most_pages$id <= ${mem.max}i32\n")
-    if mem.data_end > mem.pages << 16 { out.push_str("  assert pages$id.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
+    let (args, params) = ("", "")
+    for memory in p.shared_indices {
+        let id = p.handle_suffix(memory)
+        let mem = p.module.memories[memory]
+        let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(memory))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
+        out.push_str("  let (first$id, most$id): (i32, i32) = $limits\n  let h$id = ${p.owner()}shared_memory_for(first$id, most$id, ${mem.wide})\n")
+        if !args.is_empty() { args.push(", "); params.push(", ") }
+        args.push("h$id")
+        params.push("owner$id: ${p.owner()}SharedMemory")
+    }
+    if files { args.push(", directories"); params.push(", directories: Vec<Directory> = []") }
+    out.push_str("  let i = new_in($args)\n")
+    for memory in p.shared_indices { out.push_str("  h${p.handle_suffix(memory)}.release()\n") }
+    out.push_str("  i\n}\n\n")
+    out.push_str("/// Pass a handle for each shared memory in increasing memory-index order.\n")
+    out.push_str("pub fn new_in($params) -> Instance${asks.clause()} {\n")
+    for memory in p.shared_indices {
+        let mem = p.module.memories[memory]
+        let id = numbered(memory.to_u64())
+        out.push_str("  let (pages$id, most_pages$id, wide$id) = owner${p.handle_suffix(memory)}.limits()\n")
+        out.push_str("  assert wide$id == ${mem.wide} && pages$id >= ${mem.pages}i32 && most_pages$id <= ${mem.max}i32\n")
+        if mem.data_end > mem.pages << 16 { out.push_str("  assert pages$id.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
+    }
 }
 
 priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
@@ -348,7 +376,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     let linear = if p.shared { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
-    if p.shared { out.push_str(", priv shared: ${p.owner()}SharedMemory") }
+    for memory in p.shared_indices { out.push_str(", priv shared${p.handle_suffix(memory)}: ${p.owner()}SharedMemory") }
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
     let files = wasi && p.module.has_files
@@ -381,7 +409,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.module.globals[i].slot == 0 { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     }
     out.push_str(" }\n\n/// One instance of the module. ")
-    out.push_str(if p.shared { "Only memory ${p.shared_index} may be shared." } else { "Instances share nothing." })
+    out.push_str(if p.shared { "All memories declared shared use the supplied handles." } else { "Instances share nothing." })
     out.push_str("\npub ${linear}struct Instance { mem: Vec<u8>, g: G }\n\n")
 
     let initializer = initializer_of(p.module, wasm)
@@ -399,7 +427,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_sizes(mut out, p.module, p.imports, p.shared)
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host || p.shares(0) { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
-    if p.shared { out.push_str(", shared: owner.share()") }
+    for memory in p.shared_indices {
+        let id = p.handle_suffix(memory)
+        out.push_str(", shared$id: owner$id.share()")
+    }
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
     if files { out.push_str(", files: wasi_files(directories)") }
@@ -447,23 +478,24 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_lists(mut out, p.module, wasm)
     let many_offsets = write_offsets(mut out, p, wasm)
     if p.shared {
-        // Use one block even if the segments alternate between memories.
-        // Preserve the order of writes within each memory.
-        let opened = false
+        // Keep the original order across all indices. Several of them
+        // can name the same bytes, even when their limits differ.
+        let opened: Option<u32> = .None
         for i in 0..p.data_files.len() {
-            if !p.shared_data(p.data_files[i].into) { continue }
-            if !opened {
-                out.push_str("  owner.state.with_mutex { mut locked => locked.access { mut ram, extent =>\n")
-                opened = true
+            let .Some(memory) = p.shared_target(p.data_files[i].into) else { continue }
+            if opened != .Some(memory) {
+                if opened.is_some() { out.push_str("  }\n") }
+                out.push_str("  shared_data(owner${p.handle_suffix(memory)}) { mut ram =>\n")
+                opened = .Some(memory)
             }
             out.push_str("    data_$i(mut ram")
             if p.data_files[i].into is .Segment(s) { out.push_str(p.module.segment_slice(s, many_offsets)) }
             out.push_str(")\n")
         }
-        if opened { out.push_str("  } }\n") }
+        if opened.is_some() { out.push_str("  }\n") }
     }
     for i in 0..p.data_files.len() {
-        if p.shared && p.shared_data(p.data_files[i].into) { continue }
+        if p.shared_target(p.data_files[i].into).is_some() { continue }
         out.push_str("  data_$i(mut ")
         match p.data_files[i].into {
             .Memory(memory) => out.push_str("${p.module.memory_name(memory)})\n")
@@ -483,7 +515,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
     for i in 1..p.module.memories.len().to_u32() {
-        if p.shares(i) { out.push_str("pub fn memory_pages_$i(i: Instance) -> i32 { i.g.shared.pages() }\n\n") }
+        if p.shares(i) { out.push_str("pub fn memory_pages_$i(i: Instance) -> i32 { i.g.shared${p.handle_suffix(i)}.pages() }\n\n") }
         else { p.write_accessors(mut out, i, p.module.memories[i].wide) }
     }
     if p.module.heap { out.push_str(HOLDERS) }
@@ -504,8 +536,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if p.module.heap { write_object_types(mut out, p) }
 }
 
-priv fn Plan.shared_data(p: Plan, into: Into) -> bool {
-    match into { .Memory(i) => p.shares(i), .Segment(i) => p.shares(p.module.data[i].memory), .Passive => false }
+priv fn Plan.shared_target(p: Plan, into: Into) -> Option<u32> {
+    if !p.shared { return .None }
+    let memory = match into { .Memory(i) => i, .Segment(i) => p.module.data[i].memory, .Passive => return .None }
+    if p.shares(memory) { .Some(memory) } else { .None }
 }
 
 /// What `new` calls a memory.
@@ -722,7 +756,7 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
     if p.shared {
-        out.push_str("\n// Memory ${p.shared_index} is shared.")
+        for memory in p.shared_indices { out.push_str("\n// Memory $memory is shared through g.shared${p.handle_suffix(memory)}.") }
         if !p.shares(0) { out.push_str(" The argument m is the private memory 0.") }
         out.push_str("\n// Use g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }.\n")
         out.push_str("// Do not wait or call back into the module while holding the lock.\n")
@@ -921,10 +955,15 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         }
         reserve_after(mut names, p.held_accesses(), "fn ")
         reserve_after(mut names, ATTACHMENT, "fn ")
-        if p.module.memories.len() > 1 { reserve_after(mut names, MIXED_MEMORIES, "fn ") }
+        if p.module.memories.len() > p.shared_indices.len() { reserve_after(mut names, MIXED_MEMORIES, "fn ") }
+        if p.shared_indices.len() > 1 { reserve_after(mut names, SHARED_COPY, "fn ") }
+        for memory in p.shared_indices {
+            let suffix = if memory == p.shared_indices[0] { "" } else { "_$memory" }
+            let _ = names.insert(hash_of("memory_handle$suffix"))
+        }
         if p.shared_to_slice() { reserve_after(mut names, SHARED_SLICE, "fn ") }
         if wasi && p.shares(0) { reserve_after(mut names, WASI_SHARED, "priv fn ") }
-        for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
+        for name in ["new_in", "close_instance", "release_instance"] { let _ = names.insert(hash_of(name)) }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
     if p.module.wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }

@@ -29,9 +29,10 @@ pub struct Outline {
 @derive(Copy)
 pub struct MemoryLayout { at: u64, wide: bool, shared: bool }
 
-fn Outline.shared_memory(o: Outline) -> Option<u64> {
-    for i in 0..o.memories.len() { if o.memories[i].shared { return .Some(i) } }
-    .None
+fn Outline.shared_indices(o: Outline) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..o.memories.len() { if o.memories[i].shared { indices.push(i) } }
+    indices
 }
 
 priv fn Bytes.memory_layout(mut b: Bytes) -> MemoryLayout fails { Failure } {
