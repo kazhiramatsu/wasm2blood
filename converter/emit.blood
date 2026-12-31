@@ -1481,8 +1481,8 @@ priv fn group_access(ir: Arena, v: Node) -> bool {
 @derive(Copy)
 priv enum GroupItem { Access, Local, Stop }
 
-/// Lower spills operands of shared accesses. Allow only accesses and local
-/// assignments here. LockRange.include checks conditional statements separately.
+/// Lower.push already saves reads and possible traps. Scalar operands may
+/// still contain local computations. LockRange.include handles conditions.
 priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
     let n = ir.get(id)
     if n.kind == SET_SLOT || n.kind == SET_LOCAL {

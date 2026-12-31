@@ -200,6 +200,8 @@ Allowing short conditional branches under the lock reduced the number of lock ac
 | [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52881130039/job/163709847941) | 103.80 ms | 50.92 ms | 512.21 M | 273.75 M |
 | [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52881130039/job/163709848324) | 74.92 ms | 35.89 ms | 579.31 M | 301.10 M |
 
+Keeping local expressions in the scalar loads and stores saved another 4% of the instructions in a separate comparison. Over 21 runs the median fell from 48.73 to 46.41 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723883989) and from 35.28 to 33.61 ms on a [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52885320569/job/163723884358). Peak memory changed from 3.85 to 3.83 MB and from 4.59 to 4.61 MB respectively.
+
 <details>
 <summary>Grouping short loop iterations</summary>
 
