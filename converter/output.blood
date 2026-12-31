@@ -520,8 +520,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
-        if s.mode != .Active || s.items.len == 0 || !p.module.kept[s.table] { continue }
+        if s.mode != .Active || !p.module.kept[s.table] || s.items.len == 0 && s.base.is_none() { continue }
         let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out) } else { "${s.at.to_i32()}i32" }
+        if s.items.len == 0 {
+            out.push_str("  assert $at.to_u32().to_u64() <= g.t${s.table}.len()\n")
+            continue
+        }
         out.push_str("  table_init(mut g.t${s.table}, ${if s.computed { "l" } else { "ITEMS_" }}$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }

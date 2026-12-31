@@ -65,3 +65,17 @@
   (data (i32.const 65535) "x")
   (func (export "last") (result i32) (i32.load8_u (i32.const 65535))))
 (assert_return (invoke "last") (i32.const 120))
+
+;; An empty segment can start at the end of a table, but no farther.
+(module
+  (import "spectest" "global_i32" (global $base i32))
+  (table 666 funcref)
+  (elem (global.get $base) func)
+  (func (export "size") (result i32) (table.size)))
+(assert_return (invoke "size") (i32.const 666))
+(assert_trap
+  (module
+    (import "spectest" "global_i32" (global $base i32))
+    (table 665 funcref)
+    (elem (global.get $base) func))
+  "out of bounds table access")
