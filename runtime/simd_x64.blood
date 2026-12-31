@@ -55,5 +55,5 @@
   let lut = std.simd.u8x16.from_array([0u8, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
   let low = i8x16_swizzle(lut, a & std.simd.u8x16.splat(15u8))
   let high = i8x16_swizzle(lut, i8x16_shr_u(a, 4i32))
-  i8x16_add(i8x16_add(low, high), b)
+  i8x16_add(i8x16_add(low, b), high)
 }
