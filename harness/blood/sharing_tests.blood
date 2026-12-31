@@ -1294,13 +1294,13 @@ test "hundreds of computed segment offsets fit in new_in and the lock is release
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_initializers")?
-        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared)
+        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared) (memory 1 1 shared)
             (data (i32.const 0) "Z")
             (data "P")
 "#
         for n in 0u64..560u64 {
             let byte = if n % 2 == 0 { "A" } else { "a" }
-            wat.push("(data (i32.add (global.get 0) (i32.const $n)) \"$byte\")\n")
+            wat.push("(data (memory ${n % 2}) (i32.add (global.get 0) (i32.const $n)) \"$byte\")\n")
         }
         wat.push(r#" (data (i32.const 560) "B")
           (func $start
@@ -1311,7 +1311,13 @@ test "hundreds of computed segment offsets fit in new_in and the lock is release
         make_dir("$dir/setup")?
         write_text("$dir/setup/imports.blood", "namespace setup\npriv fn import_host_offset() -> i32 { 1i32 }\n")?
         let body = r#"
-  let i = setup.new()
+  let separate = setup.new()
+  assert setup.read_bytes(separate, 1, 4) == [65u8, 0, 65, 0]
+  assert setup.read_bytes_1(separate, 1, 4) == [0u8, 97, 0, 97]
+  setup.close_instance(move separate)
+  let h = setup.shared_memory(1, 1)
+  let i = setup.new_in(h, h)
+  h.release()
   assert setup.read_bytes(i, 0, 1) == b"Z"
   let data = setup.read_bytes(i, 1, 559)
   for n in 0u64..559u64 { assert data[n] == b"Aa"[n % 2] }
