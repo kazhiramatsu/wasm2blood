@@ -143,9 +143,9 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(WASI)
     if p.module.has_files {
         out.push_str(WASI_FILES)
-        out.push_str(if p.shared { FILE_SHARING } else { FILE_MEMORY })
+        out.push_str(if p.shares(0) { FILE_SHARING } else { FILE_MEMORY })
     }
-    if p.shared { out.push_str(WASI_SHARED) }
+    if p.shares(0) { out.push_str(WASI_SHARED) }
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
         if !p.live.funcs[i] { continue }
@@ -153,12 +153,12 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             if !seen.insert(p.imports[i].clone()) { continue }
             let t = p.module.func_type(i)
             out.push_str("\n@inline(always) ")
-            write_signature(mut out, p.module, p.imports[i], .None, if p.shared { "" } else { "mut m" }, "", "", t, p.asks.func(i))
+            write_signature(mut out, p.module, p.imports[i], .None, if p.shares(0) { "" } else { "mut m" }, "", "", t, p.asks.func(i))
             match call {
                 .Known { name, of_files } => {
                     // Pure calls never go to the host. Other calls take the lock
                     // only to read arguments or install results, never for I/O.
-                    if p.shared && of_files {
+                    if p.shares(0) && of_files {
                         // Retain a lower bound on the size through a blocking file operation.
                         // The file helpers lock the memory around each access.
                         out.push_str("\n  g.pages = g.shared.pages()\n  let m: Vec<u8> = []\n  files_$name(mut m, mut g")
@@ -166,7 +166,7 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
                         out.push_str(")\n}\n")
                         continue
                     }
-                    if p.shared {
+                    if p.shares(0) {
                         if is_pure(name) {
                             out.push_str(" g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => wasi_$name(mut ram, pages")
                         } else {
