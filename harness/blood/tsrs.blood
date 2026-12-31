@@ -70,7 +70,6 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, heap: 
 
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
     let build = t.blood(["build", "app.main", "--release", "-o", exe.clone()]).with(flags).in_dir("$dir/app")
-    if exe.ends_with(".reloc") { build = build.set("BLOOD_EMIT_RELOCS", "1") }
     say(build.shown())
     if !watch(build)? { fail Failure { message: "building tsrs $exe failed" } }
 }
@@ -101,51 +100,20 @@ priv fn Tools.tsrs_profile(t: Tools, dir: str, prefix: str, options: Vec<str>) n
     write_text("$prefix.profile.txt", summary)?
 }
 
-// Instrument a separate copy. Rewrite the original linked image from the
-// training trace, and leave the original intact for comparison.
-priv fn tsrs_bolt(dir: str, source: str, dest: str) needs { Machine } fails { Failure } {
-    let input = "$dir/app/$source"
-    let data = "$dir/train.fdata"
-    remove(data)?
-    let instrument = program("llvm-bolt", [input.clone(), "-instrument", "--instrumentation-file=$data", "-o", "$dir/app/trace"])
-    if !watch(instrument)? { fail Failure { message: "BOLT instrumentation failed" } }
-    if !output(tsrs_training(dir, "trace")?)?.is_empty() || !exists(data) {
-        fail Failure { message: "failed to record the tsrs BOLT profile" }
-    }
-    let rewrite = program("llvm-bolt", [
-        input.clone(), "-data=$data", "-o", "$dir/app/$dest", "-reorder-blocks=ext-tsp", "-reorder-functions=cdsort",
-        "-split-functions", "-split-all-cold", "-split-eh", "-icf=1", "-use-gnu-stack", "-lite", "-dyno-stats"
-    ])
-    if !watch(rewrite)? { fail Failure { message: "BOLT optimization failed" } }
-}
-
 @derive(Copy)
-priv enum Layout { Plain, Reloc, Bolt }
-
-@derive(Copy)
-priv struct TsrsBuild { pgo: bool = false, thin: bool = false, layout: Layout = .Plain }
+priv struct TsrsBuild { pgo: bool = false, thin: bool = false }
 
 priv fn TsrsBuild.label(b: TsrsBuild) -> str {
     if b.thin { return if b.pgo { "pgo-thin" } else { "thin" } }
     if b.pgo { "pgo" } else { "app" }
 }
 
-priv fn TsrsBuild.exe(b: TsrsBuild) -> str {
-    match b.layout { .Plain => b.label(), .Reloc => "${b.label()}.reloc", .Bolt => "${b.label()}.bolt" }
-}
-
 priv fn TsrsBuild.command(b: TsrsBuild, dir: str, root: str) -> Program {
-    program("$dir/app/${b.exe()}", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
+    program("$dir/app/${b.label()}", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
 }
 
 priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fails { Failure } {
-    if exists("$dir/app/${b.exe()}") { return }
-    if b.layout is .Bolt {
-        let source = TsrsBuild { pgo: b.pgo, thin: b.thin, layout: .Reloc }
-        t.tsrs_binary(dir, source)?
-        tsrs_bolt(dir, source.exe(), b.exe())?
-        return
-    }
+    if exists("$dir/app/${b.label()}") { return }
     let flags: Vec<str> = if b.thin { ["--lto", "thin"] } else { [] }
     if b.pgo {
         // Changing the LTO mode changes LLVM's control-flow hashes. Repeat
@@ -155,13 +123,61 @@ priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fa
         flags.push("--pgo")
         flags.push("use=$prefix.profdata")
     }
-    t.tsrs_compile(dir, b.exe(), flags)?
+    t.tsrs_compile(dir, b.label(), flags)?
+}
+
+fn tsrs_projects() -> Vec<(str, str, u64)> {
+    [
+        ("startup", "", 0u64)
+        ("type-fest", "type-fest/index.d.ts", 100u64)
+        ("zod", "zod/src/v4/index.ts", 40u64)
+        ("effect", "effect/src/index.ts", 200u64)
+    ]
+}
+
+fn tsrs_flags(name: str, entry: str) -> Vec<str> {
+    let flags: Vec<str> = ["--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022"]
+    if name == "startup" {
+        return ["--version"]
+    } else if name == "effect" {
+        // The environment from effect@3.19.4's tsconfig.base.json and
+        // packages/effect/tsconfig.src.json, with incremental output off.
+        for flag in [
+            "--module", "NodeNext", "--moduleResolution", "NodeNext", "--lib", "ES2022,DOM,DOM.Iterable",
+            "--types", "node", "--typeRoots", "effect/node_modules/@types", "--exactOptionalPropertyTypes",
+            "--skipLibCheck", "true", "--moduleDetection", "force"
+        ] { flags.push(flag.clone()) }
+    } else {
+        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", "--skipLibCheck", "false"] {
+            flags.push(flag.clone())
+        }
+    }
+    flags.push(entry.clone())
+    flags
+}
+
+fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    for e in engines {
+        let p = e.program
+        let actual = output(p.clone().with(["--version"]))?
+        if actual != version { fail Failure { message: "version mismatch: $actual" } }
+    }
+    write_text("$root/check.ts", "const value: string = 42;\n")?
+    let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
+    let expected = finish(native.clone().with(args))?
+    for e in engines {
+        let p = e.program
+        let got = finish(p.clone().with(args))?
+        if expected.code != .Some(2u8) || !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
+            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}, got ${got.code}: ${got.out}${got.err}" }
+        }
+        say("${p.path}: matching version and TS2322 diagnostic, exit 2")
+    }
 }
 
 fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Machine } fails { Failure } {
     let pgo = options.contains("--pgo")
     let thin = options.contains("--thin")
-    let bolt = options.contains("--bolt")
     let bump = options.contains("--fast")
     let arena = options.contains("--arena") || bump
     if bump && !against.is_empty() { fail Failure { message: "--fast compares all allocators with one converter" } }
@@ -185,11 +201,25 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()
-    let compare = pgo || thin || bolt || diff || arena
+    if options.contains("--tsrs-fast") {
+        if arena || diff || thin { fail Failure { message: "--tsrs-fast keeps the translation and allocator fixed" } }
+        let build = TsrsBuild { pgo }
+        let translated = build.command(dir, root)
+        if !exists(translated.path) {
+            t.build_converter()?
+            t.tsrs_prepare(dir, wasm, t.converter(), .Original)?
+            t.tsrs_binary(dir, build)?
+        }
+        t.build_usage()?
+        tsrs_inputs(root)?
+        t.tsrs_presets(dir, arch, rounds, native, node, translated, version, pgo)?
+        return
+    }
+    let compare = pgo || thin || diff || arena
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
     let trial = if bump { t.programs("tsrs-bump") } else if arena { t.programs("tsrs-arena") } else { dir.clone() }
-    let after = TsrsBuild { pgo, thin, layout: if bolt { .Bolt } else { .Plain } }
-    let before = if diff { TsrsBuild {} } else if arena { after } else if bolt { TsrsBuild { pgo, thin, layout: .Reloc } } else { TsrsBuild { pgo: thin && pgo } }
+    let after = TsrsBuild { pgo, thin }
+    let before = if diff { TsrsBuild {} } else if arena { after } else { TsrsBuild { pgo: thin && pgo } }
     let blood = before.command(base, root)
     let optimized = after.command(trial, root)
     if (!diff && !exists(blood.path)) || !exists(optimized.path) {
@@ -206,7 +236,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         t.tsrs_binary(trial, after)?
     }
     let control = if before.pgo || before.thin { before.label() } else { "wasm2blood" }
-    let label = if bump { "bump" } else if arena { "arena" } else if pgo || thin || bolt { after.exe() } else { "candidate" }
+    let label = if bump { "bump" } else if arena { "arena" } else if pgo || thin { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
@@ -227,23 +257,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     } else {
         engines.push(Engine { name: "node-wasm", program: node })
     }
-    for e in engines {
-        let p = e.program
-        let actual = output(p.clone().with(["--version"]))?
-        if actual != version { fail Failure { message: "version mismatch: $actual" } }
-    }
-    write_text("$root/check.ts", "const value: string = 42;\n")?
-    let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
-    let expected = finish(native.clone().with(args))?
-    for e in engines {
-        let p = e.program
-        let got = finish(p.clone().with(args))?
-        if expected.code != .Some(2u8) || !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
-            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}, got ${got.code}: ${got.out}${got.err}" }
-        }
-        say("${p.path}: matching version and TS2322 diagnostic, exit 2")
-    }
-
+    tsrs_smoke(root, version, native, engines)?
     t.build_usage()?
     tsrs_inputs(root)?
     let pin = if compare { tsrs_pin()? } else { "" }
@@ -259,7 +273,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"
-    if pgo || bolt { ratios.push("Training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
+    if pgo { ratios.push("Training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
     if compare {
         ratios.push("| Project | $label / $control | $control / tsrs-1 | $label / tsrs-1 |\n")
     } else {
@@ -280,51 +294,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     let sums: Vec<f64> = [0.0, 0.0, 0.0]
     let completed = 0u64
-    for (name, entry, minimum) in [
-        ("startup", "", 0u64)
-        ("type-fest", "type-fest/index.d.ts", 100u64)
-        ("zod", "zod/src/v4/index.ts", 40u64)
-        ("effect", "effect/src/index.ts", 200u64)
-    ] {
+    for (name, entry, minimum) in tsrs_projects() {
         let startup = name == "startup"
         if startup && !compare { continue }
-        let flags: Vec<str> = ["--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022"]
-        if startup {
-            flags = ["--version"]
-        } else if name == "effect" {
-            // The environment from effect@3.19.4's tsconfig.base.json and
-            // packages/effect/tsconfig.src.json, with incremental output off.
-            for flag in [
-                "--module", "NodeNext", "--moduleResolution", "NodeNext", "--lib", "ES2022,DOM,DOM.Iterable",
-                "--types", "node", "--typeRoots", "effect/node_modules/@types", "--exactOptionalPropertyTypes",
-                "--skipLibCheck", "true", "--moduleDetection", "force"
-            ] { flags.push(flag.clone()) }
-        } else {
-            for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", "--skipLibCheck", "false"] {
-                flags.push(flag.clone())
-            }
-        }
-        if !startup {
-            flags.push(entry.clone())
-            tsrs_verify(dir, name, entry, minimum, flags, engines)?
-        }
+        let flags = tsrs_flags(name, entry)
+        if !startup { tsrs_verify(dir, name, entry, minimum, flags, engines)? }
         let wanted = if startup { version } else { "" }
-        let times: Vec<Vec<Usage>> = []
-        for _ in engines { times.push([]) }
-        for r in 0..rounds {
-            for pos in 0..engines.len() {
-                let n = tsrs_order(r, pos, engines.len(), compare)
-                let engine = engines[n]
-                let p = engine.program.clone().with(flags)
-                let u = t.measure(p)?
-                if u.out != wanted { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
-                let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "" }
-                let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count"
-                say(row)
-                log.push("$row\n")
-                times[n].push(move u)
-            }
-        }
+        let times = t.tsrs_times(name, engines, flags, rounds, compare, wanted, mut log)?
         let medians: Vec<f64> = []
         for n in 0..engines.len() {
             let (line, median) = tsrs_row(name, engines[n].name, times[n])
@@ -370,6 +346,26 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     report.push("\n$paired$counts$reuse_report$phases")
     write_text("$dir/summary.md", report)?
     say(report)
+}
+
+fn Tools.tsrs_times(t: Tools, name: str, engines: Vec<Engine>, flags: Vec<str>, rounds: u64, compare: bool, wanted: str, mut log: str) -> Vec<Vec<Usage>> needs { Machine } fails { Failure } {
+    let times: Vec<Vec<Usage>> = []
+    for _ in engines { times.push([]) }
+    for r in 0..rounds {
+        for pos in 0..engines.len() {
+            let n = tsrs_order(r, pos, engines.len(), compare)
+            let engine = engines[n]
+            let p = engine.program.clone().with(flags)
+            let u = t.measure(p)?
+            if u.out != wanted { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
+            let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "" }
+            let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count"
+            say(row)
+            log.push("$row\n")
+            times[n].push(move u)
+        }
+    }
+    times
 }
 
 priv fn tsrs_order(round: u64, pos: u64, count: u64, compare: bool) -> u64 {
@@ -426,7 +422,7 @@ priv struct PhaseTimes {
 
 // Turn on the compiler's internal timers in a separate pass. Keep the
 // full type check so all bind work and its retained data are represented.
-priv fn tsrs_phases(dir: str, name: str, engines: Vec<Engine>, flags: Vec<str>, rounds: u64, mut log: str) -> str needs { Machine } fails { Failure } {
+fn tsrs_phases(dir: str, name: str, engines: Vec<Engine>, flags: Vec<str>, rounds: u64, mut log: str) -> str needs { Machine } fails { Failure } {
     let times: Vec<PhaseTimes> = []
     for _ in engines { times.push(PhaseTimes {}) }
     for r in 0..rounds {
@@ -459,7 +455,7 @@ priv fn tsrs_phases(dir: str, name: str, engines: Vec<Engine>, flags: Vec<str>, 
     report
 }
 
-priv fn tsrs_pairs(name: str, old: Vec<Usage>, new: Vec<Usage>) -> str {
+fn tsrs_pairs(name: str, old: Vec<Usage>, new: Vec<Usage>) -> str {
     let ratios: Vec<f64> = []
     let first: Vec<f64> = []
     let second: Vec<f64> = []
@@ -477,7 +473,7 @@ priv fn tsrs_pairs(name: str, old: Vec<Usage>, new: Vec<Usage>) -> str {
 // Bind only after building the programs. The launcher, the type checkers
 // and any threads they create inherit the same single CPU, with no command
 // wrapper in the timed region.
-priv fn tsrs_pin() -> str needs { Machine } fails { Failure } {
+fn tsrs_pin() -> str needs { Machine } fails { Failure } {
     let pid = std.sys.Process.pid()
     let mask = "Cpus_allowed_list:"
     for line in read_text("/proc/$pid/status")?.lines() {
@@ -494,7 +490,7 @@ priv fn tsrs_pin() -> str needs { Machine } fails { Failure } {
 
 // Linux x64 hosted runners may have no virtual PMU. Count the instructions
 // separately and keep the per-function annotation for the next experiment.
-priv fn tsrs_instructions(dir: str, name: str, e: Engine, flags: Vec<str>, wanted: str, runs: Vec<Usage>, x64: bool) -> f64 needs { Machine } fails { Failure } {
+fn tsrs_instructions(dir: str, name: str, e: Engine, flags: Vec<str>, wanted: str, runs: Vec<Usage>, x64: bool) -> f64 needs { Machine } fails { Failure } {
     if !x64 {
         let counts: Vec<f64> = []
         for u in runs {
@@ -555,7 +551,7 @@ test "tsrs keeps project files and distinguishes different standard libraries" {
 
 // Before timing, compare diagnostics as bytes and the entire list of files.
 // Keep an entry-point and a minimum file count as a guard against doing no work.
-priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) needs { Machine } fails { Failure } {
     let root = "$dir/inputs"
     say("$name: ${std.text.join(flags, " ")}")
     let files: Vec<str> = []
@@ -593,12 +589,12 @@ priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<st
     write_text("$dir/$name.files.txt", std.text.join(files, "\n"))?
 }
 
-priv fn tsrs_median(mut xs: Vec<f64>) -> f64 {
+fn tsrs_median(mut xs: Vec<f64>) -> f64 {
     xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     (xs[(xs.len() - 1) / 2] + xs[xs.len() / 2]) * 0.5
 }
 
-priv fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> (str, f64) {
+fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> (str, f64) {
     let ms: Vec<f64> = []
     let peaks: Vec<f64> = []
     let counts: Vec<f64> = []

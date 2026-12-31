@@ -1,0 +1,119 @@
+namespace harness
+
+// TSRS_FAST selects tsrs compiler options. It never changes the translator
+// arguments or the allocator. Keep the same executable for each pair.
+priv fn preset_pair(mut engines: Vec<Engine>, name: str, p: Program) {
+    engines.push(Engine { name: name.clone(), program: p.clone().set("TSRS_FAST", "0") })
+    engines.push(Engine { name: "$name-fast", program: p.clone().set("TSRS_FAST", "1") })
+}
+
+priv fn preset_counters(text: str) -> str fails { Failure } {
+    let counters: Vec<str> = []
+    for line in text.lines() {
+        if cut(line, ":") is .Some((label, value)) {
+            match label.trim() {
+                "Files" | "Lines" | "Identifiers" | "Symbols" | "Types" | "Instantiations" => counters.push(value.trim().clone())
+                _ => {}
+            }
+        }
+    }
+    if counters.len() != 6 { fail Failure { message: "missing tsrs statistics: $text" } }
+    std.text.join(counters, "\t")
+}
+
+test "tsrs preset comparison ignores changing times and memory" {
+    let stats = "Files: 3\nLines: 4\nIdentifiers: 5\nSymbols: 6\nTypes: 7\nInstantiations: 8\nMemory used: 256K\nCheck time: 0.111s\n"
+    assert preset_counters(stats)? == "3\t4\t5\t6\t7\t8"
+}
+
+// Cross-check against explicit CLI overrides in untimed processes. A preset
+// can legitimately have no effect on the counts for a particular program.
+priv fn preset_probe(name: str, engines: Vec<Engine>, flags: Vec<str>, mut log: str) needs { Machine } fails { Failure } {
+    for i in 0..engines.len() {
+        let env = i % 2
+        let cli: Vec<str> = if env == 0 { ["--fast", "false"] } else { ["--fast"] }
+        let from_env = engines[i].program.clone().with(flags).with(["--diagnostics"])
+        let override = engines[i ^ 1].program.clone().with(flags).with(cli).with(["--diagnostics"])
+        let a = preset_counters(output(from_env)?)?
+        let b = preset_counters(output(override)?)?
+        let base = engines[i - env].name
+        log.push("$name\t$base\t$env\tdefault\t$a\n$name\t$base\t${1u64 - env}\t${std.text.join(cli, " ")}\t$b\n")
+        say("$name $base TSRS_FAST=$env counters $a, with opposite env and ${std.text.join(cli, " ")}: $b")
+        // With multiple native checkers the counts can vary with scheduling.
+        if base != "tsrs" && a != b {
+            warn("$name $base: TSRS_FAST=$env and explicit flags gave different counters")
+        }
+    }
+}
+
+fn Tools.tsrs_presets(t: Tools, dir: str, arch: str, rounds: u64, native: Program, node: Program, translated: Program, version: str, pgo: bool) needs { Machine } fails { Failure } {
+    let report = "## tsrs $TSRS_VERSION on $arch, $rounds runs per setting\n\n"
+    report.push("The -fast suffix means TSRS_FAST=1. All other timed processes set TSRS_FAST=0. Both use the original Wasm allocator. Translated PGO enabled = $pgo.\n\n")
+    report.push("Each round starts four fresh processes in rotated order. A set of 24 rounds uses all permutations. Times include startup. File lists, diagnostics, TS2322 and exit status are verified separately. See presets.tsv for the explicit --fast and --fast false controls.\n")
+    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    let probes = "project\tengine\tTSRS_FAST\tcli\tfiles\tlines\tidentifiers\tsymbols\ttypes\tinstantiations\n"
+    let phases = "project\tround\tposition\tengine\tparse_ms\tbind_ms\tparse_bind_ms\tcheck_ms\n"
+    for pinned in [false, true] {
+        let engines: Vec<Engine> = []
+        if pinned {
+            let cpu = tsrs_pin()?
+            report.push("\n### One logical CPU ($cpu), native --singleThreaded and RAYON_NUM_THREADS=1\n\n")
+            preset_pair(mut engines, "tsrs-1", native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1"))
+            preset_pair(mut engines, "wasm2blood", translated)
+        } else {
+            report.push("\n### Default native parallelism and official Node Wasm CLI, no CPU pinning\n\n")
+            preset_pair(mut engines, "tsrs", native)
+            preset_pair(mut engines, "node-wasm", node)
+        }
+        tsrs_smoke("$dir/inputs", version, native, engines)?
+        report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+        let a = engines[0].name
+        let b = engines[2].name
+        let ratios = "\nElapsed time ratios. Lower is faster for the numerator.\n\n| Project | $a fast / normal | $b fast / normal | $b / $a normal | $b / $a fast |\n|---|---:|---:|---:|---:|\n"
+        let counts = ""
+        let details = ""
+        if pinned {
+            let method = if arch == "x64" { "Cachegrind in separate processes" } else { "hardware counters" }
+            counts.push("\nTranslated instructions in millions ($method).\n\n| Project | Normal | Fast | Fast / normal |\n|---|---:|---:|---:|\n")
+            details.push("\nSeparate --diagnostics runs. Median milliseconds.\n\n| Project | Engine | Parse | Bind | Parse + bind | Check |\n|---|---|---:|---:|---:|---:|\n")
+        }
+        let sums: Vec<f64> = [0.0, 0.0, 0.0, 0.0]
+        let projects = 0u64
+        for (name, entry, minimum) in tsrs_projects() {
+            if entry.is_empty() { continue }
+            let flags = tsrs_flags(name, entry)
+            tsrs_verify(dir, name, entry, minimum, flags, engines)?
+            preset_probe(name, engines, flags, mut probes)?
+            write_text("$dir/presets.tsv", probes)?
+            let times = t.tsrs_times(name, engines, flags, rounds, true, "", mut log)?
+            let ms: Vec<f64> = []
+            for j in 0..engines.len() {
+                let (line, median) = tsrs_row(name, engines[j].name, times[j])
+                report.push(line)
+                ms.push(median)
+            }
+            let relative = [ms[1] / ms[0], ms[3] / ms[2], ms[2] / ms[0], ms[3] / ms[1]]
+            ratios.push("| $name |")
+            for j in 0..relative.len() {
+                sums[j] += std.f64.ln(relative[j])
+                ratios.push(" ${fixed(relative[j], 3)}× |")
+            }
+            ratios.push("\n")
+            projects += 1
+            write_text("$dir/times.tsv", log)?
+            write_text("$dir/summary.md", "$report$ratios$counts$details")?
+            if pinned {
+                let normal = tsrs_instructions(dir, name, engines[2], flags, "", times[2], arch == "x64")?
+                let fast = tsrs_instructions(dir, name, engines[3], flags, "", times[3], arch == "x64")?
+                counts.push("| $name | ${fixed(normal, 2)} | ${fixed(fast, 2)} | ${fixed(fast / normal, 3)}× |\n")
+                details.push(tsrs_phases(dir, name, engines, flags, rounds, mut phases)?)
+                write_text("$dir/phases.tsv", phases)?
+            }
+        }
+        report.push("${ratios}| Geometric mean |")
+        for sum in sums { report.push(" ${fixed(std.f64.exp(sum / projects.to_f64()), 3)}× |") }
+        report.push("\n$counts$details")
+        write_text("$dir/summary.md", report)?
+    }
+    say(report)
+}

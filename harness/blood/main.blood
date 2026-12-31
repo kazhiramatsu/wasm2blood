@@ -21,7 +21,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
-       [--bolt]                   compare one build before and after BOLT layout optimization
+       [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--arena]                  compare with wasm2blood's reclaiming allocator
        [--fast]                   compare both arenas and the original allocator, with phase times
        [--against CONVERTER]      use a previous converter as the single-threaded control
