@@ -98,6 +98,7 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
+    report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n| Project | wasm2blood / tsrs | wasm2blood / tsrs-1 | Node / wasm2blood |\n|---|---:|---:|---:|\n"
     let sums: Vec<f64> = [0.0, 0.0, 0.0]
@@ -107,12 +108,22 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
         ("zod", "zod/src/v4/index.ts", 40u64)
         ("effect", "effect/src/index.ts", 200u64)
     ] {
-        let flags: Vec<str> = [
-            "--noEmit", "--incremental", "false", "--pretty", "false", "--strict",
-            "--skipLibCheck", "false", "--target", "ES2022", "--module", "ESNext",
-            "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", entry.clone()
-        ]
-        let checked = tsrs_verify(dir, name, entry, minimum, flags, engines)?
+        let flags: Vec<str> = ["--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022"]
+        if name == "effect" {
+            // The environment from effect@3.19.4's tsconfig.base.json and
+            // packages/effect/tsconfig.src.json, with incremental output off.
+            for flag in [
+                "--module", "NodeNext", "--moduleResolution", "NodeNext", "--lib", "ES2022,DOM,DOM.Iterable",
+                "--types", "node", "--typeRoots", "effect/node_modules/@types", "--exactOptionalPropertyTypes",
+                "--skipLibCheck", "true", "--moduleDetection", "force"
+            ] { flags.push(flag.clone()) }
+        } else {
+            for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", "--skipLibCheck", "false"] {
+                flags.push(flag.clone())
+            }
+        }
+        flags.push(entry.clone())
+        tsrs_verify(dir, name, entry, minimum, flags, engines)?
         let times: Vec<Vec<Usage>> = []
         for _ in engines { times.push([]) }
         for r in 0..rounds {
@@ -120,8 +131,8 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
                 let n = (r + pos) % engines.len()
                 let engine = engines[n]
                 let p = engine.program.clone().with(flags)
-                let u = t.measure_status(p, checked.code)?
-                if u.out != checked.out { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
+                let u = t.measure(p)?
+                if !u.out.is_empty() { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
                 let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "" }
                 let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count"
                 say(row)
@@ -157,6 +168,8 @@ priv fn tsrs_inputs(root: str) needs { Machine } fails { Failure } {
     npm_package("$root/zod", "zod", "4.1.12", "JInaHOamG8pt5+Ey8kGmdcAcg3OL9reK8ltczgHTAwNhMys/6ThXHityHxVV2p3fkw/c+MAvBHFVYHFZDmjMCQ==")?
     npm_package("$root/effect", "effect", "3.19.4", "gApFffMwpDVgmw/FzCaYWt6zw4m0xAnQf5+cPS0+Sl85AxfeovJeEIsiEQVlk+ZvtBYcoPXxi65GIyruzanQ5g==")?
     let deps = "$root/effect/node_modules"
+    npm_package("$deps/@types/node", "@types/node", "22.15.18", "v1DKRfUdyW+jJhZNEI1PYy29S2YRxMV5AOO/x/SjKmW0acCIOqmbj6Haf9eHAhsPmrhlHSxEhv/1WszcLWV4cg==")?
+    npm_package("$deps/undici-types", "undici-types", "6.21.0", "iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==")?
     npm_package("$deps/fast-check", "fast-check", "3.23.2", "h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A==")?
     npm_package("$deps/pure-rand", "pure-rand", "6.1.0", "bVWawvoZoBYpp6yIoQtQXHZjmz35RSVHnUOTefl8Vcjr8snTPY1wnpSPMWekcFwbxI6gtmT7rSYPFvz71ldiOA==")?
     npm_package("$deps/@standard-schema/spec", "@standard-schema/spec", "1.0.0", "m2bOd0f2RT9k8QJx1JN85cZYyH1RqFBdlwtkSlf4tBDYLCiiZnv1fIIwacK6cqwXavOydf0NPToMQgpKq+dVlA==")?
@@ -182,28 +195,24 @@ test "tsrs keeps project files and distinguishes different standard libraries" {
 
 // Before timing, compare diagnostics as bytes and the entire list of files.
 // Keep an entry-point and a minimum file count as a guard against doing no work.
-priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) -> Finished needs { Machine } fails { Failure } {
+priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) needs { Machine } fails { Failure } {
     let root = "$dir/inputs"
     say("$name: ${std.text.join(flags, " ")}")
-    let expected = finish(engines[0].program.clone().with(flags))?
-    if !(expected.code == .Some(0u8) || ((expected.code == .Some(1u8) || expected.code == .Some(2u8)) && expected.out.contains("error TS"))) || !expected.err.is_empty()
-       || expected.out.contains("TS2307:") || expected.out.contains("TS6053:") || expected.out.contains("TS2688:") {
-        fail Failure { message: "$name: failed to load project: ${expected.code}\n${expected.out}${expected.err}" }
-    }
     let files: Vec<str> = []
     for e in engines {
         let p = e.program.clone().with(flags)
         let got = finish(p.clone())?
-        if got.code != expected.code || got.out != expected.out || got.err != expected.err {
-            fail Failure { message: "$name ${e.name}: expected ${expected.code} ${expected.out}, got ${got.code} ${got.out}${got.err}" }
+        if !got.ok || !got.out.is_empty() || !got.err.is_empty() {
+            write_text("$dir/$name.diagnostics.txt", "${got.out}${got.err}")?
+            fail Failure { message: "$name ${e.name}: expected no diagnostics, got ${got.code} ${got.out}${got.err}" }
         }
         let listed = finish(p.with(["--listFiles"]))?
-        if listed.code != expected.code || !listed.err.is_empty() || !listed.out.starts_with(expected.out) {
+        if !listed.ok || !listed.err.is_empty() {
             fail Failure { message: "$name ${e.name}: --listFiles failed: ${listed.code} ${listed.err}" }
         }
         let paths: Vec<str> = []
         let sources = 0u64
-        for line in listed.out[expected.out.len()..listed.out.len()].lines() {
+        for line in listed.out.lines() {
             if line.trim().is_empty() { continue }
             if line.starts_with("$root/$name/") && !line.contains("/node_modules/") { sources += 1 }
             paths.push(tsrs_filename(dir, line))
@@ -222,8 +231,6 @@ priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<st
         say("verified $name ${e.name}: $sources project files, ${files.len()} with libraries, exit ${got.code}, ${got.out.len()} bytes of diagnostics")
     }
     write_text("$dir/$name.files.txt", std.text.join(files, "\n"))?
-    if !expected.out.is_empty() { write_text("$dir/$name.diagnostics.txt", expected.out)? }
-    expected
 }
 
 priv fn tsrs_median(mut xs: Vec<f64>) -> f64 {
