@@ -24,8 +24,9 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
+  let order = std.sync.next_unique_id()
   let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: [] })
-  SharedMemory { state, wide, order: std.sync.next_unique_id() }
+  SharedMemory { state, wide, order }
 }
 
 /// Another handle to the same bytes and page count.
