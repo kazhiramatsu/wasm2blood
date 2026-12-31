@@ -376,7 +376,7 @@ test "SIMD loads and stores on shared memory produce the same results and traps"
                 if step.kind == "assert_invalid" || step.kind == "assert_malformed" { continue }
                 if step.kind == "module" {
                     let .Some(path) = scripts[i].binary(step) else { fail Failure { message: "expected a binary module" } }
-                    let .Some(wasm) = share_memory(read_bytes(path)?, true)? else { fail Failure { message: "$path: expected one local memory" } }
+                    let .Some((wasm, _)) = share_memory(read_bytes(path)?, true)? else { fail Failure { message: "$path: expected one local memory" } }
                     write_bytes(path, wasm)?
                     modules += 1
                 }
@@ -1206,18 +1206,250 @@ test "only the selected memory and file helpers take names away from exports" {
     }
 }
 
+test "copies and growth keep a shared memory32 separate from two private memories" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_mixed")?
+        let _ = t.assemble("$dir/mixed", r#"(module
+            (memory $bus 1 3 shared)
+            (memory $work i64 1 2)
+            (memory $aux 1 1)
+            (data (memory $bus) (i32.const 64) "one")
+            (data (memory $work) (i64.const 64) "two")
+            (data (memory $bus) (i32.const 65) "\00")
+            (data (memory $aux) (i32.const 64) "aux")
+            (data $part "part")
+            (func (export "publish") (param $v i32) (result i32) (local $old i32)
+                (i32.store $work (i64.const 0) (local.get $v))
+                (local.set $old (i32.atomic.rmw.add $work (i64.const 0) (i32.const 5)))
+                (memory.init $work $part (i64.const 4) (i32.const 0) (i32.const 4))
+                (memory.fill $work (i64.const 8) (i32.const 33) (i64.const 8))
+                (v128.store $work (i64.const 16) (v128.load $work (i64.const 0)))
+                (memory.copy $work $work (i64.const 20) (i64.const 16) (i64.const 16))
+                (memory.copy $aux $work (i32.const 0) (i64.const 20) (i32.const 16))
+                (memory.copy $bus $aux (i32.const 0) (i32.const 0) (i32.const 16))
+                (local.get $old))
+            (func (export "send") (param i32 i64 i32)
+                (memory.copy $bus $work (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "receive") (param i64 i32 i32)
+                (memory.copy $work $bus (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "grow_local") (result i64) (memory.grow $work (i64.const 1)))
+            (func (export "grow_bus") (result i32) (memory.grow $bus (i32.const 1)))
+            (func (export "local_pages") (result i64) (memory.size $work))
+            (func (export "bus_pages") (result i32) (memory.size $bus))
+            (func (export "check_value") (param i32) (result i32)
+                (memory.atomic.wait32 $bus (i32.const 0) (local.get 0) (i64.const 0)))
+            (func (export "private_wait") (result i32)
+                (memory.atomic.wait32 $work (i64.const 0) (i32.const 0) (i64.const 0)))
+            (func (export "private_notify") (param i64) (result i32)
+                (memory.atomic.notify $work (local.get 0) (i32.const -1))))"#)?
+        let body = r#"
+  let a = mixed.new()
+  let h = mixed.memory_handle(a)
+  let b = mixed.new_in(h)
+  h.release()
+  if std.sys.Env.arg(0u64) is .Some(mode) {
+    if mode == "send_source" { mixed.send(mut a, 0, 65533, 4) }
+    if mode == "send_dest" { mixed.send(mut a, 65533, 0, 4) }
+    if mode == "receive_source" { mixed.receive(mut a, 0, 65533, 4) }
+    if mode == "receive_dest" { mixed.receive(mut a, 65533, 0, 4) }
+    if mode == "notify" { let _ = mixed.private_notify(mut a, 65536) }
+    if mode == "wait" { let _ = mixed.private_wait(mut a) }
+    if mode == "host_read" { let _ = mixed.read_bytes_1(a, 65536, 1) }
+    if mode == "host_write" { mixed.write_bytes_1(mut a, 65536, [1u8]) }
+    if mode == "empty" { mixed.receive(mut a, 65537, 65536, 0) }
+    if mode == "high" { mixed.send(mut a, 0, 4294967296, 4) }
+  } else {
+    assert mixed.read_bytes(a, 64, 3) == [111u8, 0, 101]
+    assert mixed.bytes_1(a, 64, 3) == b"two" && mixed.bytes_2(b, 64, 3) == b"aux"
+    assert mixed.publish(mut a, 37) == 37
+    assert mixed.check_value(mut b, 42) == 2 && mixed.check_value(mut b, 37) == 1
+    assert mixed.read_bytes(b, 4, 12) == b"part!!!!!!!!"
+    assert mixed.bytes_1(b, 0, 1)[0] == 0 && mixed.bytes_2(b, 0, 1)[0] == 0
+    assert mixed.publish(mut b, 55) == 55 && mixed.check_value(mut a, 60) == 2
+    assert mixed.bytes_1(a, 0, 1)[0] == 42 && mixed.bytes_2(a, 0, 1)[0] == 42
+    assert mixed.private_notify(mut b, 0) == 0
+    assert mixed.bytes_1(a, 65536, 0).is_empty()
+    mixed.write_bytes_1(mut a, 65536, [])
+    mixed.receive(mut a, 65536, 65536, 0)
+    assert mixed.grow_local(mut a) == 1 && mixed.grow_local(mut a) == -1
+    assert mixed.local_pages(mut a) == 2 && mixed.local_pages(mut b) == 1
+    assert mixed.bus_pages(mut a) == 1 && mixed.grow_bus(mut b) == 1 && mixed.bus_pages(mut a) == 2
+    mixed.receive(mut a, 65536, 0, 16)
+    mixed.send(mut a, 131056, 65536, 16)
+    assert mixed.read_bytes(b, 131056, 16) == mixed.read_bytes_1(b, 0, 16)
+    mixed.receive(mut a, 0, 0, 131072)
+    assert mixed.read_bytes_1(a, 0, 131072) == mixed.read_bytes(b, 0, 131072)
+  }
+  mixed.close_instance(move a)
+  mixed.close_instance(move b)
+"#
+        let lib = Library { module: "mixed", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        for mode in ["send_source", "send_dest", "receive_source", "receive_dest", "notify", "wait", "host_read", "host_write", "empty", "high"] {
+            assert !finish(program(app, [mode.clone()]))?.ok
+        }
+    }
+}
+
+test "a linked client keeps its imported private memory and object heap separate from memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_private_import")?
+        let owner = t.assemble("$dir/bus", "(module (memory (export \"channel\") i64 65537 65537 shared))")?
+        let user = t.assemble("$dir/client", r#"(module
+            (type $cell (struct (field i32)))
+            (import "bus" "channel" (memory $wire i64 65537 65537 shared))
+            (import "host" "buffer" (memory $buf 1 3))
+            (import "host" "start" (global $at i32))
+            (data (memory $buf) (global.get $at) "local")
+            (data (memory $wire) (i64.const 4294967304) "wire")
+            (func (export "publish") (param $v i32) (result i32)
+                (local $keep (ref $cell))
+                (local.set $keep (struct.new $cell (i32.load $buf (global.get $at))))
+                (i32.store $buf (global.get $at) (local.get $v))
+                (memory.copy $wire $buf (i64.const 4294967296) (global.get $at) (i32.const 4))
+                (drop (struct.new $cell (i32.const 17)))
+                (struct.get $cell 0 (local.get $keep)))
+            (func (export "receive") (result i32)
+                (memory.copy $buf $wire (i32.const 8) (i64.const 4294967296) (i32.const 4))
+                (i32.atomic.load $buf (i32.const 8)))
+            (func (export "probe") (param i64) (result i32)
+                (memory.atomic.wait64 $wire offset=4294967296 (i64.const 0) (local.get 0) (i64.const 0)))
+            (func (export "more") (result i32) (memory.grow $buf (i32.const 1)))
+            (func (export "size") (result i64) (memory.size $wire)))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/bus"]))?
+        make_dir("$dir/client")?
+        write_text("$dir/client/imports.blood", r#"namespace client
+priv fn import_bus_channel() -> (i32, i32) { (65537, 65537) }
+priv fn import_host_buffer() -> (i32, i32) { (2, 3) }
+priv fn import_host_start() -> i32 { 65536 }
+"#)?
+        run(program(t.converter(), [user, "--shared-with", "bus", "--collect-often", "--restructure", "--state-machines", "-o", "$dir/client"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let root = bus.new()
+  let h = bus.memory_handle(root)
+  let a = client.new_in(h)
+  let b = client.new_in(h)
+  h.release()
+  assert client.size(mut a) == 65537 && client.memory_pages_1(a) == 2
+  assert client.bytes_1(a, 65536, 5) == b"local" && client.bytes_1(b, 65536, 5) == b"local"
+  assert bus.read_bytes(root, 4294967304, 4) == b"wire"
+  assert client.publish(mut a, 42) == 0x61636f6c
+  assert client.probe(mut b, 42) == 2 && client.receive(mut b) == 42
+  assert bus.read_bytes(root, 0, 1) == [0u8] && bus.read_bytes(root, 4294967296, 1) == [42u8]
+  assert client.bytes_1(a, 8, 1)[0] == 0 && client.bytes_1(b, 65536, 5) == b"local"
+  assert client.more(mut b) == 2 && client.more(mut b) == -1
+  assert client.memory_pages_1(a) == 2 && client.memory_pages_1(b) == 3
+  assert client.publish(mut b, 51) == 0x61636f6c && client.receive(mut a) == 51
+  client.close_instance(move b)
+  client.close_instance(move a)
+  bus.close_instance(move root)
+}
+"#
+        run(program(t.build_workspace(dir, ["bus", "client"], body)?, []))?
+    }
+}
+
+test "two workers exchange their own buffers through a shared page" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_buffers")?
+        let _ = t.assemble("$dir/exchange", r#"(module
+            (memory $bus 1 1 shared)
+            (memory $local 1 1)
+            (func (export "round") (param $worker i32) (param $seq i32) (result i32)
+                (local $seen i32)
+                (i32.store $local (i32.const 0) (i32.add (local.get $seq) (local.get $worker)))
+                (loop $turn
+                    (local.set $seen (i32.atomic.load $bus (i32.const 0)))
+                    (if (i32.ne (local.get $seen) (local.get $worker))
+                        (then
+                            (if (i32.eq (memory.atomic.wait32 $bus (i32.const 0) (local.get $seen)
+                                (i64.const 5000000000)) (i32.const 2)) (then unreachable))
+                            (br $turn))))
+                (memory.copy $local $bus (i32.const 4) (i32.const 8) (i32.const 4))
+                (memory.copy $bus $local (i32.const 8) (i32.const 0) (i32.const 4))
+                (i32.atomic.store $bus (i32.const 0) (i32.xor (local.get $worker) (i32.const 1)))
+                (drop (memory.atomic.notify $bus (i32.const 0) (i32.const 1)))
+                (i32.load $local (i32.const 4))))"#)?
+        let body = r#"
+  let h = exchange.shared_memory(1, 1)
+  provide { std.tasks.PoolTasks } {
+    let words = std.tasks.run_workers(2) { worker =>
+      let i = exchange.new_in(h)
+      let id = worker.to_i32()
+      for seq in 1i32..257i32 {
+        let value = exchange.round(mut i, id, 2 * seq)
+        assert value == if seq == 1 && id == 0 { 0 } else { 2 * seq + id - 1 }
+      }
+      let word = std.bytes.load_u32_le(exchange.bytes_1(i, 0, 4), 0)
+      exchange.close_instance(move i)
+      word
+    }
+    assert words[0] == 512 && words[1] == 513
+  }
+  let last = exchange.new_in(h)
+  h.release()
+  assert exchange.bytes_1(last, 0, 4) == [0u8, 0, 0, 0]
+  assert exchange.read_bytes(last, 8, 4) == [1u8, 2, 0, 0]
+  exchange.close_instance(move last)
+"#
+        let lib = Library { module: "exchange", options: ["--shared", "--restructure", "--x64"] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+    }
+}
+
+test "replay checks the exported bytes of each private memory in export order" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_hashes")?
+        let file = t.assemble("$dir/original", r#"(module
+            (memory $a 1 2) (memory $b i64 1 1) (memory $c 1 1)
+            (export "c" (memory $c)) (export "a" (memory $a)) (export "b" (memory $b))
+            (data (memory $a) (i32.const 0) "A")
+            (data (memory $b) (i64.const 0) "B")
+            (data (memory $c) (i32.const 0) "C"))"#)?
+        let .Some((copy, count)) = share_memory(read_bytes(file)?)? else { fail Failure { message: "missing shared copy" } }
+        assert count == 3 && share_memory(read_bytes(file)?, true)? is .None
+        write_bytes("$dir/replay.wasm", copy)?
+        let want = 14695981039346656037u64
+        for first in [67u64, 65, 66] {
+            want = std.u64.wrapping_mul(want ^ first, 1099511628211u64)
+            for _ in 1u64..65536u64 { want = std.u64.wrapping_mul(want, 1099511628211u64) }
+        }
+        let commands = r#"{"commands":[
+            {"type":"module","line":1,"filename":"replay.wasm"},
+            {"type":"assert_return","line":2,"action":{"type":"invoke","field":"HASH 2 0 1w"},
+             "expected":[{"type":"i64","value":"WANT"}]}
+        ]}"#
+        write_text("$dir/replay.json", commands.replace("HASH", MEMORY_HASH).replace("WANT", "$want"))?
+        let results = t.run_tests(Mode { name: "shared_hashes", arguments: ["--shared"] }, read_tests(dir, [])?)?
+        assert results.len() == 1 && results[0].passed > 0
+        assert results[0].failures.is_empty() && results[0].skipped.is_empty()
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_options")?
         for (name, wat) in [
             ("private", "(module (memory 1 2))")
-            ("several", "(module (memory 1 2 shared) (memory 1))")
+            ("later", "(module (memory 1) (memory 1 2 shared))")
             ("none", "(module)")
         ] {
             let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
-            assert !made.ok && made.err.contains("--shared needs exactly one memory")
+            assert !made.ok && made.err.contains("--shared needs memory 0")
         }
+        let several = t.assemble("$dir/several", "(module (memory 1 2 shared) (memory 1 2 shared))")?
+        let rejected = t.translate(several, ["--shared"])?
+        assert !rejected.ok && rejected.err.contains("only one shared memory")
         let memory = t.assemble("$dir/fast", "(module (memory 1 2 shared))")?
         for owner in ["../outside", "std", "duplicate"] {
             let made = t.translate(memory, ["--name", "duplicate", "--shared-with", owner.clone()])?

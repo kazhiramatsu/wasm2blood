@@ -169,7 +169,7 @@ priv fn Emit.half(mut e: Emit, ir: Arena, id: NodeId, high: u32) {
         V128_CONST => e.long(quarters(ir, list_id(n.a), 2 * high))
         V128_LOAD => {
             e.put("ld64")
-            e.start_load()
+            e.start_load(ir.memory_of(node_id(n.b)))
             e.address(ir, node_id(n.b), n.a + 8 * high)
             e.end_access(ir, node_id(n.b))
         }

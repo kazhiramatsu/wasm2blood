@@ -57,14 +57,22 @@ pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) ->
   use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
+// The handle keeps its own address width, even if a client uses wider
+// addresses internally for another memory.
+priv fn wait_address(pages: i32, address: i32, offset: u64, width: u64) -> u64 {
+  let end = pages.to_u32().to_u64() << 16u64
+  let start = address.to_u32().to_u64()
+  assert start <= end && offset <= end - start && width <= end - start - offset
+  let key = start + offset
+  assert key & (width - 1) == 0
+  key
+}
+
 // A notification may wake either width of wait at this byte address. Leave
 // removal to the waiter, and never count an already signalled latch twice.
 pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
-    assert offset <= ram.bytes.len()
-    let at = within(address, offset, 4u64, ram.pages)
-    let key = at.to_u32().to_u64()
-    assert key & 3u64 == 0
+    let key = wait_address(ram.pages, address, offset, 4u64)
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
@@ -91,11 +99,8 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
   let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
-    assert offset <= ram.bytes.len()
     let width = if wide { 8u64 } else { 4u64 }
-    let at = within(address, offset, width, ram.pages)
-    let key = at.to_u32().to_u64()
-    assert key & (width - 1) == 0
+    let key = wait_address(ram.pages, address, offset, width)
     // A client's address may exceed this package's own RESERVED.
     let found = if wide { std.bytes.load_u64_le(ram.bytes, key).to_i64() } else { std.bytes.load_u32_le(ram.bytes, key).to_i32().to_i64() }
     if found != expected { .Err(1i32) }

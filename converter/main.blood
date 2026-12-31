@@ -27,7 +27,7 @@ pub struct Arguments {
     collect_often: bool
     @cli.Command(help: "Trap on every access beyond the current size of the memory, as WebAssembly demands; slower")
     strict: bool
-    @cli.Command(help: "Let instances on different threads use one shared memory. Implies --strict and keeps the module's malloc")
+    @cli.Command(help: "Share memory 0 across instances and keep the others private. Implies --strict and keeps the module's malloc")
     shared: bool
     @cli.Command(value_name: "PACKAGE", help: "Use the shared memory type of another --shared package in this Blood workspace. Implies --shared")
     shared_with: Option<str>

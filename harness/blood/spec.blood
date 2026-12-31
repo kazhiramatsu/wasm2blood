@@ -426,7 +426,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 let number = place.replace("w", "")
                 let which = if number == "0" { "" } else { "_$number" }
                 let (zero, size) = if wide { ("0i64", ".to_i64() << 16i64") } else { ("0i32", " << 16i32") }
-                let bytes = if s.shared { "read_bytes" } else { "bytes$which" }
+                let bytes = if s.shared && number == "0" { "read_bytes" } else { "bytes$which" }
                 hash = "fnv($hash, PACKAGE.$bytes(i, $zero, PACKAGE.memory_pages$which(i)$size))"
             }
             if wanted([I64], step.expected) is .Some(expect) {

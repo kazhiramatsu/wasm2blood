@@ -260,7 +260,7 @@ fn Tools.shared_cases(t: Tools, all: Vec<Test>) -> Vec<Test> needs { std.sys.Fs,
     remove(dir)?
     make_dir(dir)?
     let tests: Vec<Test> = []
-    let count = 0u64
+    let (count, mixed) = (0u64, 0u64)
     for one in all {
         let steps: Vec<Step> = []
         let keep = false
@@ -268,16 +268,17 @@ fn Tools.shared_cases(t: Tools, all: Vec<Test>) -> Vec<Test> needs { std.sys.Fs,
             if step.kind == "module" {
                 keep = false
                 let .Some(path) = one.binary(step) else { continue }
-                let .Some(module) = share_memory(read_bytes(path)?)? else { continue }
+                let .Some((module, memories)) = share_memory(read_bytes(path)?)? else { continue }
                 write_bytes("$dir/${file_name(path)}", module)?
                 count += 1
+                if memories > 1 { mixed += 1 }
                 keep = true
             }
             if keep { steps.push(step.clone()) }
         }
         if !steps.is_empty() { tests.push(Test { name: one.name.clone(), dir: dir.clone(), steps, vectors: one.vectors }) }
     }
-    say("$count modules with one shared memory")
+    say("$count modules with one shared memory, including $mixed with private memories")
     tests
 }
 
