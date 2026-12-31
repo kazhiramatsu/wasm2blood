@@ -6,31 +6,93 @@ permissions:
   contents: read
 
 jobs:
-  smoke:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 85
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 6dc6c92a3508db7e9c2e2e1b048aa1ed882bc093
+          ref: 952079d2843c97731f77add5e3274889d7c436e9
           persist-credentials: false
+      - name: Prepare the linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld
+      - name: Verify source reproduction
+        run: |
+          ./harness.sh tsrs-build --wasm-only --from-source
+          ./harness.sh tsrs-build --wasm-only
+          cmp target/harness/tsrs-input-{source,npm}/tsrs.wasm
+
+  wasm:
+    env:
+      BUILD_FLAG: ${{ matrix.module == 'simd128' && '--simd128' || matrix.module == 'source' && '--from-source' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [npm, simd128]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 952079d2843c97731f77add5e3274889d7c436e9
+          persist-credentials: false
+      - name: Prepare the linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld
+      - name: Get and verify the Wasm input
+        run: ./harness.sh tsrs-build --wasm-only ${BUILD_FLAG:+"$BUILD_FLAG"}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-input-${{ matrix.module }}
+          path: target/harness/tsrs-input-${{ matrix.module }}/tsrs.wasm
+          if-no-files-found: error
+
+  build:
+    needs: wasm
+    env:
+      BUILD_FLAG: ${{ matrix.module == 'simd128' && '--simd128' || matrix.module == 'source' && '--from-source' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [npm, simd128]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 952079d2843c97731f77add5e3274889d7c436e9
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: tsrs-input-${{ matrix.module }}
+          path: target/harness/tsrs-input-${{ matrix.module }}
+      - name: Prepare LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Build and check the package
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs-build ${BUILD_FLAG:+"$BUILD_FLAG"}
       - uses: actions/checkout@v7
         with:
           repository: microsoft/node-jsonc-parser
           ref: 3c9b4203d663061d87d4d34dd0004690aef94db5
           path: target/input
           persist-credentials: false
-      - name: Prepare the Linux linker and profile runtime
+      - name: Verify the packaged files independently after extracting
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          git rev-parse HEAD
-      - name: Build the selected revision and check an implementation
+          tar -xzf target/harness/tsrs-wasm2blood-*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/tsrs-wasm2blood-*
+          sha256sum -c SHA256SUMS
+          test -x tsrs
+          grep -F '952079d2843c97731f77add5e3274889d7c436e9' BUILD.txt
+      - name: Check an implementation
         run: |
           ulimit -s 262144
           ./harness.sh tsrs-run "$PWD/target/input/" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 --skipLibCheck true src/main.ts
@@ -49,3 +111,9 @@ jobs:
           cat "$RUNNER_TEMP/result"
           test "$status" -eq 2
           grep -F TS2322 "$RUNNER_TEMP/result"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-linux-${{ runner.arch }}-${{ matrix.module }}
+          path: target/harness/tsrs-wasm2blood-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
