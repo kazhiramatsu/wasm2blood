@@ -9,7 +9,7 @@ priv fn heap_aligned_alloc(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
   if p == 0i32 { return 0i32 }
   let q: i32 = (p + a - 1i32) & (0i32 - a)
   // It is the last block, so the arena gets back what is left behind it.
-  g.bump = q - 8i32 + ((n + 23i32) & (-16i32))
-  st32(mut m, q - 8i32, 0u64, n)
+  g.bump = q - 4i32 + ((n + 19i32) & (-16i32))
+  st32(mut m, q - 4i32, 0u64, n)
   q
 }

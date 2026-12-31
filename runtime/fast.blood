@@ -1,6 +1,6 @@
 // The --fast allocator: a bump arena. free does nothing; only arena_reset gives memory back.
 //
-// region: +0 end of the previous region, +4 its start, +8 first header. Regions follow each other in memory
+// region: +0 end of the previous region, +4 its start, +12 first header. Regions follow each other in memory
 // and are merged, except where the module has grown memory for itself in between.
 // header: requested size
 
@@ -8,7 +8,7 @@ priv fn heap_init(mut m: [u8], mut g: G) { assert heap_extend(mut m, mut g, 0i32
 
 @cold @overflow(wrap)
 priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
-  let pages: i32 = ((size.to_u32().to_u64() + 65543u64) >> 16u64).to_i32()
+  let pages: i32 = ((size.to_u32().to_u64() + 65547u64) >> 16u64).to_i32()
   if g.pages.to_u32().to_u64() + pages.to_u32().to_u64() > 65535u64 { return false }
   let old: i32 = grow(mut g, pages)
   if old == (-1i32) { return false }
@@ -17,7 +17,7 @@ priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
     st32(mut m, start, 0u64, g.end)
     st32(mut m, start, 4u64, g.first)
     g.first = start
-    g.bump = start + 8i32
+    g.bump = start + 12i32
   }
   g.end = start + (pages << 16i32)
   true
@@ -27,12 +27,12 @@ priv fn heap_extend(mut m: [u8], mut g: G, size: i32) -> bool {
 priv fn heap_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
   let m: [u8] = own(mut w)
   if n < 0i32 { return 0i32 }
-  let size: i32 = (n + 23i32) & (-16i32)
-  if size.to_u32() > (g.end - g.bump).to_u32() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
+  let size: i32 = (n + 19i32) & (-16i32)
+  if g.bump.to_u32().to_u64() + size.to_u32().to_u64() > g.end.to_u32().to_u64() { if !heap_extend(mut m[0..LEN], mut g, size) { return 0i32 } }
   let a: i32 = g.bump
   g.bump = a + size
   st32(mut m, a, 0u64, n)
-  a + 8i32
+  a + 4i32
 }
 
 @overflow(wrap)
@@ -50,13 +50,13 @@ priv fn heap_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   let m: [u8] = own(mut w)
   if p == 0i32 { return heap_malloc(move pass(mut m), mut g, n) }
   if n < 0i32 { return 0i32 }
-  let old: i32 = ld32(m, p - 8i32, 0u64)
+  let old: i32 = ld32(m, p - 4i32, 0u64)
   if n <= old { return p }
-  let last: bool = g.bump == p - 8i32 + ((old + 23i32) & (-16i32))
-  let end: u64 = p.to_u32().to_u64() - 8u64 + ((n.to_u32().to_u64() + 23u64) & 8589934576u64)
+  let last: bool = g.bump == p - 4i32 + ((old + 19i32) & (-16i32))
+  let end: u64 = p.to_u32().to_u64() - 4u64 + ((n.to_u32().to_u64() + 19u64) & 8589934576u64)
   if last && end <= g.end.to_u32().to_u64() {
     g.bump = end.to_i32()
-    st32(mut m, p - 8i32, 0u64, n)
+    st32(mut m, p - 4i32, 0u64, n)
     return p
   }
   let q: i32 = heap_malloc(move pass(mut m), mut g, n)
