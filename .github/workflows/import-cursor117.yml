@@ -1,0 +1,55 @@
+name: Measure ordered lookups of shared and private memory and table limits
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Build the converters and check the first and last outputs byte for byte
+        run: |
+          base=https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads
+          curl -fsSL --retry 2 -o target/dart.wasm "$base/Dart/build/flute.complex.dart2wasm.wasm"
+          curl -fsSL --retry 2 -o target/kotlin.wasm "$base/Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm"
+          git restore --source=HEAD~2 -- converter/constant.blood converter/output.blood
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/before
+          git restore --source=HEAD -- converter/constant.blood converter/output.blood
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/after
+          ./harness.sh import-cost before after
+      - name: Check every mode on repeated imports and overlapping copies
+        run: ./harness.sh spec instance imports imports1 imports2 constants typed wide memories passive tails
+      - name: Check that separate storage changes an answer
+        if: runner.arch == 'X64'
+        run: |
+          for item in import-alias:memories table-alias:constants; do
+            patch=tests/mutants/${item%:*}.patch
+            git apply "$patch"
+            if ./harness.sh spec --mode normal "${item#*:}" > old.log 2>&1; then
+              tail -10 old.log
+              exit 1
+            fi
+            git apply -R "$patch"
+            grep '^FAILED .* gave ' old.log | grep -v 'gave crash:' | head -10
+            test "$(grep '^FAILED .* gave ' old.log | grep -cv 'gave crash:')" -ge 1
+          done
+      - name: Build and check imports, repeated handles and mismatches
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Check mixed memories and aliases against Wasmtime
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 123 --count 384
