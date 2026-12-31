@@ -45,10 +45,11 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 ```
 
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. With `--strict`, all three functions check the range against the current size of the selected memory. A zero-length range can start at the very end. See [Threads](#threads) to share memory between instances.
-- If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
+- A Blood keyword or an export name already in use gets a trailing `_`, so `buf` becomes `buf_`. The converter shortens long names to fit Blood's 128-byte limit, including prefixes such as `set_` and any suffixes.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
+- Repeated imports of a function or an immutable global use one stub when the module, field and type agree. Distinct fields such as `v!` and `v?` get different stubs even though replacing punctuation would give both the name `v_`. If you have edited stubs for such a module, generate into an empty directory first and compare the names before moving over your changes.
 - For an imported global variable, `imports.blood` has a function that returns its initial value, and for an imported memory or table one that returns its size at the start and the most that it may grow to.
 - Within one instance, repeated imports of a memory, a table or a mutable global with the same module and field names refer to one object. The host supplies the initial value or sizes once. The declarations must agree on type, address width and sharing. Their size limits must overlap. For example, `(memory 1 4)` and `(memory 2 3)` together require at least two pages and allow at most three.
 
@@ -234,6 +235,8 @@ The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers
 In an [eight-worker stress test](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52906981156), two indices named the same shared memory32. Workers copied values to a shared memory64 and back and checked their own private buffers. Across 108 runs on Linux ARM64, Linux x64 and macOS, all 7,077,888 tickets were unique within their runs, all 442,368 transfers preserved the values and 196,304 reported notifications matched the number of waits that returned 0.
 
 A [second run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52916342682) repeated both a shared and a private import by name. All 108 trials passed the same ticket and transfer checks. The number of notifications again matched the number of successful waits (194,026).
+
+A [test of per-worker state](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52927670066) also imported the same mutable global and table twice. Each worker stored its own value and function before the barrier, then read the value and called the function through the other indices. All 221,184 pairs of checks passed across 108 trials on Linux ARM64, Linux x64 and macOS.
 
 In [a loop that selects one of two counters](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52918593360/job/163833022987), two workers read 262,144 bytes in total and incremented one counter for each byte. On Linux ARM64, keeping the lock for up to six iterations cut the median time over 21 runs from 32.47 to 6.55 ms. Instructions fell from 62.99 to 13.68 million. Peak memory stayed at 2.02 MB. Both counters ended at 131,072 in every run.
 
@@ -471,6 +474,16 @@ Translation alone is roughly 100 times faster than with wasm2go, or more. That c
 
 **`-pure` is faster here, and both modes of wasm2go need less memory.** The Blood compiler takes about 240 MB even for an empty program, or about 145 MB once it has built another project. Most of the rest goes into a single huge function in zstd, as wasm2blood does not split functions. The default mode of wasm2go spends about 3 s on compiling for two CPU architectures while it translates, so building a package that has already been translated is quicker.
 
+The converter indexes imported objects by their original module and field names. It checks both names and the type on a match. When writing the initial sizes, it scans the imports once per kind. The following [translation measurements](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52924905040/job/163853567350) use one thread on a Neoverse N2. Each pair compares medians over 21 runs in rotating order. The output files were identical.
+
+| Input | Time (ms) | Instructions (millions) | Peak RSS (MB) |
+|---|---:|---:|---:|
+| Kotlin Compose from JetStream | 383.18 → 312.20 | 3,755.41 → 2,788.49 | 23.99 → 24.12 |
+| 1,024 shared memories and 1,024 mutable globals, each imported twice | 13.04 → 6.56 | 163.82 → 45.97 | 5.37 → 5.51 |
+| 2,048 tables interleaved with 2,048 mutable globals | 19.83 → 4.59 | 303.68 → 27.37 | 4.72 → 4.79 |
+
+The index uses some extra memory. In a [separate comparison](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52926817621/job/163859804388), indexing 4,096 distinct exception tags reduced translation from 40.97 to 2.87 ms and from 743.57 to 13.52 million instructions. Peak RSS rose from 4.45 to 4.53 MB. With 16 tags the difference in time was under 0.02 ms.
+
 ## What happens to `malloc`
 
 | Option | `malloc` is | Use it for |
@@ -597,6 +610,7 @@ The collector has to know which objects the functions still use that wait for a 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
 - **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). The [Mutants workflow](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/mutants.yml?query=branch%3Amain) checks that the unmodified converter passes, then applies the [known mistakes](tests/mutants/) one at a time. Each must produce a wrong answer in at least one fixed test or ten random cases. A timeout or compiler crash does not count.
+- **Do repeated imports refer to the same object?** Some random modules import a memory, a table and a mutable global twice each. Wasmtime links each pair to one object in a small host module. The generated code writes through one index and reads through the other. The harness compares the results and a hash of all exported memory. The module records the counter and whether a table entry is null in that memory.
 - **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, addresses 4 GiB apart, page growth, message passing and host calls. Each random module has up to three memories. CI replays every nonempty combination of eligible shared memories on one worker. Each return value and the hash of every exported memory must still agree with Wasmtime.
 - **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
@@ -630,7 +644,7 @@ Run test suites, random tests, benchmarks and large builds on GitHub Actions. Lo
 
 The `fuzz --count N` command collects N modules with at least one result, exception or trap to check. If Wasmtime exhausts its stack on the first call, the harness replaces that module. If this happens later, the harness keeps the answers to the earlier calls.
 
-Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each memory with a declared maximum. If several memories have a maximum, the harness also shares them all together. With three or more, it then leaves each one private in turn. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
+Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each distinct memory with a declared maximum. All indices of the same imported memory switch to shared together. If several memories have a maximum, the harness also shares them all together. With three or more, it then leaves each one private in turn. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
 On GitHub Actions, run `./harness.sh sharing --rounds 21` to reproduce the [shared memory measurements](#concurrency-tests-and-performance). The harness rotates the order of nine workloads and reports medians.
 
