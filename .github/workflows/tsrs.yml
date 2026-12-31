@@ -15,6 +15,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
+      - run: ./harness.sh spec
   tsrs:
     strategy:
       fail-fast: false
@@ -39,21 +40,44 @@ jobs:
           lscpu
           free -h
           node --version
+      - name: Unpack LLVM BOLT 21.1.8
+        run: |
+          arch=$(dpkg --print-architecture)
+          case "$arch" in
+            amd64)
+              exe=96646003ca3b0d88f55ebedca895864500a1f7cb51f62cd0fa90e973feb479f6
+              lib=53c3363fa572c284f97749a16fe677e70668098215a640efbc47c46d64ff01b6 ;;
+            arm64)
+              exe=190a029db0f2fb2a725d802afc68f2785c7b805ca437f1731287fb53220f1998
+              lib=9a1169095fd8c5694e0a3dd07e6e79a9fab0283d676b460a0809d0f0a65c89ea ;;
+            *) exit 1 ;;
+          esac
+          base=https://apt.llvm.org/noble/pool/main/l/llvm-toolchain-21
+          version=21.1.8~++20251221032922+2078da43e25a-1~exp1~20251221153059.70
+          for pkg in bolt-21 libbolt-21-dev; do
+            curl -fsSL --retry 3 "$base/${pkg}_${version}_${arch}.deb" -o "$pkg.deb"
+          done
+          echo "$exe  bolt-21.deb" | sha256sum --check
+          echo "$lib  libbolt-21-dev.deb" | sha256sum --check
+          dpkg-deb -x bolt-21.deb .tools/bolt
+          dpkg-deb -x libbolt-21-dev.deb .tools/bolt
+          echo "$PWD/.tools/bolt/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@v6
         with:
           path: |
-            target/harness/tsrs-bench/app/pgo
-            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/app/*.reloc
+            target/harness/tsrs-bench/app/*.bolt
             target/harness/tsrs-bench/train.profdata
             target/harness/tsrs-bench/train.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+          key: tsrs-7.1.0-llvm18-ts593-pgo-bolt1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
           clang --version
           llvm-profdata --version
+          llvm-bolt --version
           valgrind --version
-          ./harness.sh tsrs --pgo --thin --rounds 24
+          ./harness.sh tsrs --pgo --bolt --rounds 24
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

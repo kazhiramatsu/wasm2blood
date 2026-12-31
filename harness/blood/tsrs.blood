@@ -74,20 +74,27 @@ priv fn tsrs_hot_functions(dir: str, package: str) needs { std.sys.Fs } fails { 
 
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
     let build = t.blood(["build", "app.main", "--release", "-o", exe.clone()]).with(flags).in_dir("$dir/app")
+    if exe.ends_with(".reloc") { build = build.set("BLOOD_EMIT_RELOCS", "1") }
     say(build.shown())
     if !watch(build)? { fail Failure { message: "building tsrs $exe failed" } }
 }
 
 // Use a fourth project. Never feed the measured inputs to the instrumented build.
-priv fn Tools.tsrs_profile(t: Tools, dir: str) needs { Machine } fails { Failure } {
+priv fn tsrs_training(dir: str, exe: str) -> Program needs { Machine } fails { Failure } {
     let root = "$dir/train"
-    npm_package("$root/typescript", "typescript", "5.9.3", "jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==")?
-    t.tsrs_compile(dir, "instrumented", ["--pgo", "generate"])?
-    let train = program("$dir/app/instrumented", [
+    if !exists("$root/typescript/lib/typescript.d.ts") {
+        npm_package("$root/typescript", "typescript", "5.9.3", "jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==")?
+    }
+    program("$dir/app/$exe", [
         "--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022",
         "--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable",
         "--skipLibCheck", "false", "typescript/lib/typescript.d.ts"
-    ]).in_dir(root).set("TSRS_BENCH_ROOT", root).set("LLVM_PROFILE_FILE", "$dir/train.profraw")
+    ]).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
+}
+
+priv fn Tools.tsrs_profile(t: Tools, dir: str) needs { Machine } fails { Failure } {
+    t.tsrs_compile(dir, "instrumented", ["--pgo", "generate"])?
+    let train = tsrs_training(dir, "instrumented")?.set("LLVM_PROFILE_FILE", "$dir/train.profraw")
     if !output(train)?.is_empty() { fail Failure { message: "unexpected diagnostics when recording tsrs profile" } }
     run(program("llvm-profdata", ["merge", "-o", "$dir/train.profdata", "$dir/train.profraw"]))?
     let summary = output(program("llvm-profdata", ["show", "--topn=40", "$dir/train.profdata"]))?
@@ -95,12 +102,37 @@ priv fn Tools.tsrs_profile(t: Tools, dir: str) needs { Machine } fails { Failure
     write_text("$dir/train.profile.txt", summary)?
 }
 
-@derive(Copy)
-priv struct TsrsBuild { pgo: bool = false, thin: bool = false }
+// Instrument a separate copy. Rewrite the original linked image from the
+// training trace, and leave the original intact for comparison.
+priv fn tsrs_bolt(dir: str, source: str, dest: str) needs { Machine } fails { Failure } {
+    let input = "$dir/app/$source"
+    let data = "$dir/train.fdata"
+    remove(data)?
+    let instrument = program("llvm-bolt", [input.clone(), "-instrument", "--instrumentation-file=$data", "-o", "$dir/app/trace"])
+    if !watch(instrument)? { fail Failure { message: "BOLT instrumentation failed" } }
+    if !output(tsrs_training(dir, "trace")?)?.is_empty() || !exists(data) {
+        fail Failure { message: "failed to record the tsrs BOLT profile" }
+    }
+    let rewrite = program("llvm-bolt", [
+        input.clone(), "-data=$data", "-o", "$dir/app/$dest", "-reorder-blocks=ext-tsp", "-reorder-functions=cdsort",
+        "-split-functions", "-split-all-cold", "-split-eh", "-icf=1", "-use-gnu-stack", "-lite", "-dyno-stats"
+    ])
+    if !watch(rewrite)? { fail Failure { message: "BOLT optimization failed" } }
+}
 
-priv fn TsrsBuild.exe(b: TsrsBuild) -> str {
+@derive(Copy)
+priv enum Layout { Plain, Reloc, Bolt }
+
+@derive(Copy)
+priv struct TsrsBuild { pgo: bool = false, thin: bool = false, layout: Layout = .Plain }
+
+priv fn TsrsBuild.label(b: TsrsBuild) -> str {
     if b.thin { return if b.pgo { "pgo-thin" } else { "thin" } }
     if b.pgo { "pgo" } else { "app" }
+}
+
+priv fn TsrsBuild.exe(b: TsrsBuild) -> str {
+    match b.layout { .Plain => b.label(), .Reloc => "${b.label()}.reloc", .Bolt => "${b.label()}.bolt" }
 }
 
 priv fn TsrsBuild.command(b: TsrsBuild, dir: str, root: str) -> Program {
@@ -109,6 +141,12 @@ priv fn TsrsBuild.command(b: TsrsBuild, dir: str, root: str) -> Program {
 
 priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fails { Failure } {
     if exists("$dir/app/${b.exe()}") { return }
+    if b.layout is .Bolt {
+        let source = TsrsBuild { pgo: b.pgo, thin: b.thin, layout: .Reloc }
+        t.tsrs_binary(dir, source)?
+        tsrs_bolt(dir, source.exe(), b.exe())?
+        return
+    }
     let flags: Vec<str> = []
     if b.pgo {
         // Both sides of a ThinLTO comparison consume exactly the same profile.
@@ -123,7 +161,10 @@ priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fa
     t.tsrs_compile(dir, b.exe(), flags)?
 }
 
-fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, thin: bool, against: str) needs { Machine } fails { Failure } {
+fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Machine } fails { Failure } {
+    let pgo = options.contains("--pgo")
+    let thin = options.contains("--thin")
+    let bolt = options.contains("--bolt")
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let dir = t.programs("tsrs-bench")
@@ -144,10 +185,10 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, thin: bool, against: str) needs 
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()
-    let compare = pgo || thin || diff
+    let compare = pgo || thin || bolt || diff
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
-    let before = TsrsBuild { pgo: thin && pgo && !diff }
-    let after = TsrsBuild { pgo, thin }
+    let before = if !diff && bolt { TsrsBuild { pgo, thin, layout: .Reloc } } else { TsrsBuild { pgo: thin && pgo && !diff } }
+    let after = TsrsBuild { pgo, thin, layout: if bolt { .Bolt } else { .Plain } }
     let blood = before.command(base, root)
     let optimized = after.command(dir, root)
     if diff && !exists(blood.path) {
@@ -160,8 +201,8 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, thin: bool, against: str) needs 
         if !diff { t.tsrs_binary(dir, before)? }
         t.tsrs_binary(dir, after)?
     }
-    let control = if before.pgo { "pgo" } else { "wasm2blood" }
-    let label = if pgo || thin { after.exe() } else { "candidate" }
+    let control = if before.pgo || before.thin { before.label() } else { "wasm2blood" }
+    let label = if pgo || thin || bolt { after.exe() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
@@ -202,7 +243,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, thin: bool, against: str) needs 
     report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"
-    if pgo { ratios.push("PGO training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
+    if pgo || bolt { ratios.push("Training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
     if compare {
         ratios.push("| Project | $label / $control | $control / tsrs-1 | $label / tsrs-1 |\n")
     } else {

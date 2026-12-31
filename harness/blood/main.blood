@@ -21,6 +21,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
+       [--bolt]                   compare one build before and after BOLT layout optimization
        [--against CONVERTER]      use a previous converter as the single-threaded control
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names
@@ -90,7 +91,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
-        "tsrs" => t.tsrs(line.number("--rounds", 16)?, line.words.contains("--pgo"), line.words.contains("--thin"), line.option("--against") ?? "")?
+        "tsrs" => t.tsrs(line.number("--rounds", if rest.is_empty() { 16 } else { 24 })?, line.option("--against") ?? "", rest)?
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
