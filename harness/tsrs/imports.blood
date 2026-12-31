@@ -1,0 +1,129 @@
+namespace tsrs
+
+// The file system protocol of @tsrs/wasm 7.1.0, npm/tsrs-wasm/core.js.
+// Only the unpacked benchmark inputs are visible. These cases never emit.
+pub fn set_root(mut i: Instance, root: str) {
+  assert i.g.root.is_empty() && root.starts_with("/") && root.len() > 1
+  i.g.root = root.clone()
+}
+
+priv fn file_tag(kind: std.sys.FileKind) -> str {
+  match kind { .File => "f", .Dir => "d", .Symlink => "l", .Other => "o" }
+}
+
+priv fn lookup_file(mut g: G, op: i32, path: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+  if op < 0 || op > 3 {
+    g.staged = std.bytes.of_str("Read-only file system (os error 30)")
+    return -2i32 - g.staged.len().to_i32()
+  }
+  if g.root.is_empty() || !(path == g.root || path.starts_with("${g.root}/")) { return -1i32 }
+  let here = g.root.clone()
+  let suffix = path[g.root.len()..path.len()].clone()
+  for part in suffix.split("/") {
+    if part.is_empty() || part == "." { continue }
+    if part == ".." || part.contains("\x00") { return -1i32 }
+    here.push("/$part")
+    if std.sys.Fs.lstat(here)?.kind == .Symlink { return -1i32 }
+  }
+  match op {
+    0i32 => { g.staged = std.sys.Fs.read(here)? }
+    1i32 => {
+      let info = std.sys.Fs.stat(here)?
+      g.staged = std.bytes.of_str("${file_tag(info.kind)} ${info.len} ${info.modified.ns}")
+    }
+    2i32 => {
+      let data: Vec<u8> = []
+      for entry in std.sys.Fs.list(here)? {
+        if entry.name == "." || entry.name == ".." { continue }
+        data.push_bytes("${file_tag(entry.kind)}${entry.name}")
+        data.push(0u8)
+      }
+      g.staged = move data
+    }
+    3i32 => { g.staged = std.bytes.of_str(here) }
+    _ => { assert false }
+  }
+  g.staged.len().to_i32()
+}
+
+priv fn import_tsrs_host_fs(mut m: [u8], mut g: G, op: i32, ptr: i32, len: i32) -> i32 needs { std.sys.Fs } {
+  let (from, size) = (ptr.to_u32().to_u64(), len.to_u32().to_u64())
+  assert from + size <= g.pages.to_u32().to_u64() << 16u64
+  let path = std.text.from_utf8_slice(m[from..from + size]) catch { _ => return -1i32 }
+  lookup_anchored(mut g, op, path) catch {
+    e => match e.kind {
+      .NotFound => -1i32
+      .NotDir => -1i32
+      _ => {
+        g.staged = std.bytes.of_str("$path: ${e.kind}")
+        -2i32 - g.staged.len().to_i32()
+      }
+    }
+  }
+}
+
+pub fn close(move i: Instance) needs { std.sys.Fs } {
+  let Instance { g, .. } = move i
+  let G { handles, .. } = move g
+  std.Vec.drain_with(move handles) { move fd => std.sys.Fs.close_quiet(move fd) }
+}
+
+// Keep a bounded set of directory handles for a single compilation. The
+// cache names an open directory, never a pathname believed to be safe on an
+// earlier walk. Each lookup crosses at most one untrusted component at a time.
+priv fn anchor(mut g: G, parent: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+  if parent == g.root { return parent.clone() }
+  if g.anchors.get_cloned_str(parent) is .Some(cached) { return cached }
+  // A full cache must not force every remaining lookup back to the root.
+  // Release between walks only, while no path uses any of these handles.
+  if g.handles.len() == 128 {
+    let stale: Vec<std.os.Fd> = std.mem.take(mut g.handles)
+    g.anchors = Map.new()
+    std.Vec.drain_with(move stale) { move fd => std.sys.Fs.close_quiet(move fd) }
+  }
+  let here = g.root.clone()
+  let prefix = g.root.clone()
+  let suffix = parent[g.root.len()..parent.len()].clone()
+  for part in suffix.split("/") {
+    if part.is_empty() || part == "." { continue }
+    if part == ".." { return "" }
+    prefix.push("/$part")
+    if g.anchors.get_cloned_str(prefix) is .Some(cached) { here = cached; continue }
+    if g.handles.len() == 128 { return "" }
+    let next = "$here/$part"
+    if std.sys.Fs.lstat(next)?.kind != .Dir { return "" }
+    let fd = std.sys.Fs.open(next, .ReadNonBlockNoFollow)?
+    here = "/proc/self/fd/${fd.borrow().raw_fd()}"
+    g.handles.push(move fd)
+    g.anchors.insert(prefix.clone(), here.clone())
+  }
+  here
+}
+
+priv fn lookup_anchored(mut g: G, op: i32, path: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+  if !std.os.linux() || (op != 0 && op != 1) || path == g.root { return lookup_file(mut g, op, path)? }
+  if g.root.is_empty() || !path.starts_with("${g.root}/") || path.contains("\x00") { return -1i32 }
+  let last = std.text.rfind(path, "/") catch { _ => return -1i32 }
+  let name = path[last+1..path.len()].clone()
+  if name == ".." { return -1i32 }
+  if name.is_empty() || name == "." { return lookup_file(mut g, op, path)? }
+  let parent = anchor(mut g, path[0..last].clone())?
+  if parent.is_empty() { return lookup_file(mut g, op, path)? }
+  let leaf = "$parent/$name"
+  if op == 1 {
+    let info = std.sys.Fs.lstat(leaf)?
+    if info.kind == .Symlink { return -1i32 }
+    g.staged = std.bytes.of_str("${file_tag(info.kind)} ${info.len} ${info.modified.ns}")
+  } else {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(leaf, 2147483647u64)?
+    g.staged = bytes.into_vec()
+  }
+  g.staged.len().to_i32()
+}
+
+priv fn import_tsrs_host_fs_take(mut m: [u8], mut g: G, ptr: i32) {
+  let to = ptr.to_u32().to_u64()
+  assert to + g.staged.len() <= g.pages.to_u32().to_u64() << 16u64
+  let _ = std.slice.copy_from(mut m[to..to + g.staged.len()], g.staged)
+  g.staged = []
+}

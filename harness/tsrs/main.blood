@@ -1,0 +1,84 @@
+namespace app
+
+// Each call owns the module's memory, WASI state and pending file-system reply.
+priv fn check(root: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  let request = std.bytes.of_str(root)
+  request.push(0u8)
+  request.push_bytes("0")
+  for arg in args {
+    request.push(0u8)
+    request.push_bytes(arg)
+  }
+  provide { tsrs.Wasi.Process } {
+    let i = tsrs.new()
+    tsrs.set_root(mut i, root)
+    let ptr = tsrs.tsrs_input(mut i, request.len().to_i32())
+    tsrs.write_bytes(mut i, ptr, request)
+    let status = tsrs.tsrs_run(mut i).to_u8()
+    tsrs.close(move i)
+    status
+  }
+}
+
+priv struct Reply { code: u8, out: Vec<u8>, err: Vec<u8>, thread: u64 }
+
+// The Env service is local to the caller. Seed each request from its snapshot.
+priv fn captured(root: str, flags: Vec<str>, env: Vec<(str, str)>) -> Reply needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+    for (key, value) in env { std.sys.Env.Test.set(key, value) }
+    let code = check(root, flags)
+    Reply {
+      code, out: std.sys.Stdio.Capture.stdout_bytes(), err: std.sys.Stdio.Capture.stderr_bytes()
+      thread: std.perf.thread_id()
+    }
+  }
+}
+
+priv fn replay(reply: Reply) -> bool needs { std.sys.Stdio } {
+  if !reply.out.is_empty() { std.sys.Stdio.write_out(reply.out) catch { _ => return false } }
+  if !reply.err.is_empty() { std.sys.Stdio.write_err_bytes(reply.err) catch { _ => return false } }
+  true
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  let root = std.sys.Env.var("TSRS_BENCH_ROOT") ?? ""
+  if !root.starts_with("/") || root.len() < 2 {
+    std.sys.Stdio.eprintln("TSRS_BENCH_ROOT must be an absolute project directory")
+    return 1
+  }
+  let args = std.os.args()
+  let env = std.sys.Env.vars()
+  // Use the same service providers for both paths. Blood specializes the
+  // guest for its providers, so the single check also trains the worker code.
+  if args.is_empty() || args[0] != "--blood-batch" {
+    let reply = captured(root, args, env)
+    return if replay(reply) { reply.code } else { 1u8 }
+  }
+  let trace = std.sys.Env.var("TSRS_BENCH_TRACE") == .Some("1")
+  let jobs: Vec<Vec<str>> = []
+  let job: Vec<str> = []
+  for n in 1..args.len() + 1 {
+    if n == args.len() || args[n] == "--blood-next" {
+      if !job.contains("--noEmit") {
+        std.sys.Stdio.eprintln("each --blood-batch request must include --noEmit")
+        return 1
+      }
+      jobs.push(move job)
+      job = []
+    } else {
+      job.push(args[n].clone())
+    }
+  }
+  provide { std.tasks.PoolTasks } {
+    let replies = std.tasks.par_map_dynamic(jobs, 1u64) { flags =>
+      captured(root, flags, env)
+    }
+    let code = 0u8
+    for reply in replies {
+      if code == 0 { code = reply.code }
+      if trace { std.sys.Stdio.eprintln("blood-worker\t${std.tasks.Tasks.width()}\t${reply.thread}\t${reply.code}") }
+      if !replay(reply) { return 1 }
+    }
+    code
+  }
+}

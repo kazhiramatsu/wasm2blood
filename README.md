@@ -619,6 +619,20 @@ The converter and its harness are both written in Blood, and there is no second 
 
 There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.
 
+### Checking TypeScript projects with tsrs
+
+On Linux in GitHub Actions, use a clean checkout with Clang, LLD, the Clang profile runtime and a matching `llvm-profdata` on PATH. The first invocation [builds the pinned tsrs 7.1.0 Wasm module](harness/blood/tsrs.blood) with Blood. It uses ThinLTO for both PGO training on TypeScript 5.9.3 declarations and the final build. The job reuses that executable for later invocations.
+
+```sh
+./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
+BLOOD_THREADS=4 TSRS_FAST=1 ./harness.sh tsrs-run "$PROJECT" \
+    --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
+```
+
+Set `PROJECT` to an absolute path to a fixed, trusted source tree. The [read-only host](harness/tsrs/imports.blood) rejects symbolic links and parent traversal. `TSRS_FAST` and the tsrs `--fast` flag control the type checker. Both runs keep the original Wasm allocator.
+
+Each `--blood-next` starts a separate request. The [worker pool](harness/tsrs/main.blood) gives each request its own instance and returns output and errors in request order. One request still uses a single checker. In a [four-locale comparison](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52917014433), four workers took 34.60 ms on ARM64 and 84.75 ms on x64, down from 80.80 and 141.60 ms with one worker.
+
 ## Development
 
 The rule for every change: for both running and translating, wasm2blood **must be faster than both modes of wasm2go and need less peak memory**, even in the worst workload. CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. GitHub's hosts differ in speed, so run times are compared with the latest commit measured on the same processor. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
