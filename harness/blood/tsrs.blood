@@ -1,6 +1,6 @@
 namespace harness
 
-// These are the published modules and binaries, not local Rust builds.
+// The published module and native executable are the default inputs.
 const TSRS_VERSION: str = "7.1.0"
 const TSRS_WASM_INTEGRITY: str = "TsjMhQiALv52CAhYJDhYANYaBU7Q2VdQGIeKfoYWYrGlEjKwpNheXVCSdSkDcQSJHMAMC4pQpLTLE+G/Au5CGA=="
 
@@ -212,14 +212,40 @@ fn tsrs_flags(name: str, entry: str) -> Vec<str> {
     flags
 }
 
+fn tsrs_task_flags(name: str, entry: str, no_check: bool) -> Vec<str> {
+    let flags = tsrs_flags(name, entry)
+    if no_check && !entry.is_empty() { flags.push("--noCheck") }
+    flags
+}
+
 test "tsrs source benchmarks keep strict checks on .ts files and skip declaration checking" {
     for (name, entry, _) in tsrs_projects(true) {
-        if name == "startup" { continue }
-        let flags = tsrs_flags(name, entry)
+        let flags = tsrs_task_flags(name, entry, false)
+        let disabled = tsrs_task_flags(name, entry, true)
+        if name == "startup" {
+            assert flags == disabled && flags.len() == 1 && flags[0] == "--version"
+            continue
+        }
         assert entry.ends_with(".ts") && !entry.ends_with(".d.ts")
         assert flags.contains("--strict") && !flags.contains("--noCheck")
+        assert disabled.len() == flags.len() + 1 && disabled[flags.len()] == "--noCheck"
+        assert flags == disabled[0..flags.len()].to_vec()
         assert std.text.join(flags, " ").contains("--skipLibCheck true")
         if entry.starts_with("date-fns/") { assert flags.contains("ES2022,ESNext.Intl,DOM") }
+    }
+}
+
+// The smoke test left a semantic error in check.ts. --noCheck suppresses
+// that error but must still reject invalid syntax on every engine.
+priv fn tsrs_check_front_end(root: str, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    write_text("$root/syntax.ts", "const value = ;\n")?
+    for e in engines {
+        let p = e.program.clone().with(["--noEmit", "--pretty", "false", "--noCheck", "--lib", "ES2022"])
+        let clean = finish(p.clone().with(["check.ts"]))?
+        let bad = finish(p.with(["syntax.ts"]))?
+        if !clean.ok || !clean.out.is_empty() || !clean.err.is_empty() || bad.code != .Some(2u8) || !bad.out.contains("TS1109") {
+            fail Failure { message: "unexpected --noCheck diagnostics for ${e.name}: ${clean.out}${clean.err} / ${bad.out}${bad.err}" }
+        }
     }
 }
 
@@ -286,6 +312,10 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let matched = options.contains("--match-build")
+    let no_check = options.contains("--noCheck")
+    if no_check && (!options.contains("--sources") || options.contains("--parallel") || options.contains("--wasi-threads") || options.contains("--scheduling") || options.contains("--tsrs-fast")) {
+        fail Failure { message: "--noCheck needs a source comparison or --sources --variants" }
+    }
     if matched && against.is_empty() { fail Failure { message: "--match-build requires --against" } }
     let dir = t.programs(if matched { "tsrs-candidate" } else { "tsrs-bench" })
     let x64 = std.os.host_cpu() is .X86_64
@@ -368,7 +398,8 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         t.build_usage()?
         tsrs_inputs(root, sources)?
         tsrs_smoke(root, version, native, engines)?
-        t.tsrs_variants(dir, engines, rounds, x64, sources, move report)?
+        if no_check { tsrs_check_front_end(root, engines)? }
+        t.tsrs_variants(dir, engines, rounds, x64, sources, no_check, move report)?
         return
     }
     if presets || parallel {
@@ -418,18 +449,20 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         engines.push(Engine { name: "node-wasm", program: node })
     }
     tsrs_smoke(root, version, native, engines)?
+    if no_check { tsrs_check_front_end(root, engines)? }
     t.build_usage()?
     tsrs_inputs(root, sources)?
     let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
+    if no_check { report.push("All source compilations use --noCheck. Elapsed time includes startup, file access, parsing, binding, global diagnostics and exit.\n\n") }
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
         report.push("Each block of six rounds uses all six orders.\n\n")
         if matched { report.push("Both converters use ${build.label()} with separate training data from the same held-out project.\n\n") }
     }
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
-    report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
+    report.push("All timed project commands must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"
     if pgo { ratios.push("Training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
@@ -449,7 +482,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     for (name, entry, minimum) in tsrs_projects(sources) {
         let startup = name == "startup"
         if startup && !compare { continue }
-        let flags = tsrs_flags(name, entry)
+        let flags = tsrs_task_flags(name, entry, no_check)
         if !startup { tsrs_verify(dir, name, entry, minimum, flags, engines)? }
         let wanted = if startup { version } else { "" }
         let times = t.tsrs_times(name, engines, flags, rounds, compare, wanted, mut log)?
@@ -485,11 +518,14 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
             counts.push("| $name | ${fixed(previous, 2)} | ${fixed(current, 2)} | ${fixed(current / previous, 3)}× |\n")
         }
     }
-    report.push("${ratios}| Geometric mean (type checks) |")
+    report.push("${ratios}| Geometric mean (projects) |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
     report.push("\n$paired$counts")
     if matched && !x64 {
         report.push(t.tsrs_conversion(against, dir, wasm, rounds)?)
+    }
+    if compare && sources {
+        report.push(tsrs_phase_table(dir, engines, rounds, sources, no_check)?)
     }
     write_text("$dir/summary.md", report)?
     say(report)
@@ -497,7 +533,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         tsrs_hot_code(dir, engines[2].program)?
         for (name, entry, _) in tsrs_projects(sources) {
             if entry.is_empty() { continue }
-            let flags = tsrs_flags(name, entry)
+            let flags = tsrs_task_flags(name, entry, no_check)
             for idx in [0u64, 2u64] { tsrs_sample(dir, name, engines[idx], flags)? }
         }
     }
@@ -600,8 +636,19 @@ priv struct PhaseTimes {
     check: Vec<f64> = []
 }
 
-// Turn on the compiler's internal timers in a separate pass. Keep the
-// full type check so all bind work and its retained data are represented.
+fn tsrs_phase_table(dir: str, engines: Vec<Engine>, rounds: u64, sources: bool, no_check: bool) -> str needs { Machine } fails { Failure } {
+    let log = "project\tround\tposition\tengine\tparse_ms\tbind_ms\tparse_bind_ms\tcheck_ms\n"
+    let table = "\nSeparate --diagnostics runs. Median milliseconds.\n\n| Project | Engine | Parse | Bind | Parse + bind | Check |\n|---|---|---:|---:|---:|---:|\n"
+    for (name, entry, _) in tsrs_projects(sources) {
+        if entry.is_empty() { continue }
+        table.push(tsrs_phases(dir, name, engines, tsrs_task_flags(name, entry, no_check), rounds, mut log)?)
+        write_text("$dir/phases.tsv", log)?
+    }
+    table
+}
+
+// Turn on the compiler's internal timers in a separate pass. Add the
+// reported parse and bind times per run before taking the median.
 fn tsrs_phases(dir: str, name: str, engines: Vec<Engine>, flags: Vec<str>, rounds: u64, mut log: str) -> str needs { Machine } fails { Failure } {
     let times: Vec<PhaseTimes> = []
     for _ in engines { times.push(PhaseTimes {}) }

@@ -15,6 +15,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
+
   tsrs:
     needs: check
     strategy:
@@ -29,10 +30,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.22.3'
-          package-manager-cache: false
       - name: Prepare Linux
         run: |
           sudo apt-get update -qq
@@ -44,92 +41,59 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-          node --version
-      - uses: actions/checkout@v7
-        with:
-          ref: ccb130800e93168db6b56aea200734b79b248538
-          path: control
-          persist-credentials: false
+
       - uses: actions/cache/restore@v6
-        id: previous
+        id: control
+        with:
+          path: target/harness/tsrs-control/app/app
+          key: tsrs-7.1.0-llvm18-release-bc90079-sym-${{ runner.arch }}-${{ hashFiles('harness/blood.txt', 'harness/tsrs/**') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
         with:
           path: |
             target/harness/tsrs-bench/app/pgo-thin
             target/harness/tsrs-bench/train-thin.profdata
             target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-${{ hashFiles('control/converter/**', 'control/runtime/**', 'control/harness/blood.txt', 'control/harness/tsrs/**') }}
-      - name: Build the previous converter for translation timing
-        working-directory: control
-        run: ./harness.sh converter
-      - uses: actions/cache@v6
-        with:
-          path: |
-            target/harness/tsrs-candidate/app/pgo-thin
-            target/harness/tsrs-candidate/train-thin.profdata
-            target/harness/tsrs-candidate/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-candidate-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-878f0fc4b627622ae805bd66b9c53971a0d72b763e1676291e2a7a4ac7a21f2d
+
+          fail-on-cache-miss: true
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
           clang --version
           llvm-profdata --version
           valgrind --version
-          ./harness.sh tsrs --pgo --thin --sources --profile --match-build --against "$PWD/control/target/converter/wasm2blood" --rounds 36
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-candidate/summary.md') != '' }}
-        run: cat target/harness/tsrs-candidate/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          ./harness.sh tsrs --pgo --thin --sources --against "$PWD/control/target/converter/wasm2blood" --rounds 36
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: tsrs-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
-            target/harness/tsrs-candidate/times.tsv
-            target/harness/tsrs-candidate/conversion.tsv
-            target/harness/tsrs-candidate/phases.tsv
-            target/harness/tsrs-candidate/*.phases.txt
-            target/harness/tsrs-candidate/summary.md
-            target/harness/tsrs-candidate/*.files.txt
-            target/harness/tsrs-candidate/*.diagnostics.txt
-            target/harness/tsrs-candidate/*.profile.txt
-      - name: Check independent source projects in parallel
-        if: runner.arch == 'X64'
-        run: |
-          ulimit -s 262144
-          clang --version
-          llvm-profdata --version
-          valgrind --version
-          ./harness.sh tsrs --pgo --thin --sources --parallel --rounds 24
-      - if: ${{ runner.arch == 'X64' && success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ runner.arch == 'X64' && success() }}
-        with:
-          name: tsrs-parallel-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
             target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
             target/harness/tsrs-bench/phases.tsv
             target/harness/tsrs-bench/*.phases.txt
             target/harness/tsrs-bench/summary.md
             target/harness/tsrs-bench/*.files.txt
             target/harness/tsrs-bench/*.diagnostics.txt
             target/harness/tsrs-bench/*.profile.txt
-      - name: Check the single-threaded compiler and the fast preset
-        if: runner.arch == 'X64'
+
+      - name: Repeat on the same CPU with semantic checking disabled
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --tsrs-fast --rounds 24
-      - if: ${{ runner.arch == 'X64' && success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+          ./harness.sh tsrs --pgo --thin --sources --noCheck --profile --against "$PWD/control/target/converter/wasm2blood" --rounds 36
+      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: ${{ runner.arch == 'X64' && success() }}
+        if: ${{ success() }}
         with:
-          name: tsrs-source-${{ runner.arch }}
+          name: tsrs-frontend-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/presets.tsv
             target/harness/tsrs-bench/phases.tsv
             target/harness/tsrs-bench/*.phases.txt
             target/harness/tsrs-bench/summary.md

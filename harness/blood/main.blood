@@ -21,6 +21,8 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--sources]                check implementation files in jsonc-parser, TSDoc and date-fns
+       [--noCheck]                time the same source compilation with semantic checking disabled
+       [--profile]                collect phase timings and CPU and file profiles after timing
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--full]                   compare full LTO with ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts

@@ -1,7 +1,8 @@
 namespace harness
 
-fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x64: bool, sources: bool, move report: str) needs { Machine } fails { Failure } {
+fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x64: bool, sources: bool, no_check: bool, move report: str) needs { Machine } fails { Failure } {
     let pin = tsrs_pin()?
+    if no_check { report.push("\nEach source project also passes --noCheck.\n") }
     report.push("\nAll processes use logical CPU $pin, one type checker and fresh guests. Every ten rounds balance positions and predecessors. The median includes process startup. A separate --version run is excluded from the geometric means.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nTime ratios. Columns 2 through 4 change one input option each.\n\n| Project | 3-s / s-s | 3-3 / 3-s | 3-raw / 3-s | s-s / native | 3-s / native | 3-3 / native | 3-raw / native |\n|---|---:|---:|---:|---:|---:|---:|---:|\n"
@@ -10,7 +11,7 @@ fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x6
     let sums = Vec.filled(7, 0.0f64)
     let completed = 0u64
     for (name, entry, minimum) in tsrs_projects(sources) {
-        let flags = tsrs_flags(name, entry)
+        let flags = tsrs_task_flags(name, entry, no_check)
         let startup = name == "startup"
         if !startup { tsrs_verify(dir, name, entry, minimum, flags, engines)? }
         let expected = if startup { output(engines[0].program.clone().with(flags))? } else { "" }
@@ -41,6 +42,7 @@ fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x6
     report.push("${ratios}| Geometric mean |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 4)}× |") }
     report.push("\n$counts")
+    if sources { report.push(tsrs_phase_table(dir, engines, rounds, sources, no_check)?) }
     write_text("$dir/summary.md", report)?
     say(report)
 }
