@@ -51,7 +51,9 @@ fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             if p.shared {
                 out.push_str("  g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => callbacks_place(mut ram, answer, at) } }\n}\n")
             } else {
-                out.push_str("  callbacks_place(mut m, answer, at)\n}\n")
+                // wasm_alloc may have grown the memory. Lend only the visible
+                // pages, with the same upper bound as the shared path.
+                out.push_str("  callbacks_place(mut m[0..g.pages.to_u32().to_u64() << 16u64], answer, at)\n}\n")
             }
         }
     }
