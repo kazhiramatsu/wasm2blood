@@ -59,6 +59,7 @@ struct Unit {
     /// Functions that trap as the converter does not support them, and why, by index.
     unsupported: Map<str, str>
     calls: Vec<Call>
+    shared_indices: Vec<u64> = []
 }
 
 /// An exported function: what it is called in Blood and its results, or why it cannot be called. Or a global variable.
@@ -351,7 +352,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 continue
             }
             // Modules that others import from change in ways that a translated package cannot follow.
-            let shape = try { outline(read_bytes(jobs[job - 1].wasm)?)? } catch { _ => Outline { imports: [], stateless: false, signatures: [], functions: [], exports: [], wide: [] } }
+            let shape = try { outline(read_bytes(jobs[job - 1].wasm)?)? } catch { _ => Outline { imports: [], stateless: false, signatures: [], functions: [], exports: [], memories: [] } }
             let providers: Vec<Provider> = []
             for import in shape.imports {
                 let .Some(target) = registered.lookup(import.module) else { continue }
@@ -366,7 +367,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             let package = jobs[job - 1].package.clone()
             let links: Vec<str> = []
             for n in 0..providers.len() { links.push("${file_name(package)}_$n") }
-            let unit = Unit { file: at, line: step.line, package, links, refuses: kind != "module", unsupported: made[job - 1].unsupported(), calls: [] }
+            let unit = Unit { file: at, line: step.line, package, links, refuses: kind != "module", unsupported: made[job - 1].unsupported(), calls: [], shared_indices: shape.shared_indices() }
             let loaded: Loaded = try {
                 .Unit { at: s.units.len(), exports: exports(jobs[job - 1].wasm, unit.package, made[job - 1], shape, providers)?, stateless: shape.stateless }
             } catch {
@@ -426,7 +427,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
                 let number = place.replace("w", "")
                 let which = if number == "0" { "" } else { "_$number" }
                 let (zero, size) = if wide { ("0i64", ".to_i64() << 16i64") } else { ("0i32", " << 16i32") }
-                let bytes = if s.shared { "read_bytes" } else { "bytes$which" }
+                let bytes = if s.shared && s.units[unit].shared_indices.contains(whole(number)?) { "read_bytes$which" } else { "bytes$which" }
                 hash = "fnv($hash, PACKAGE.$bytes(i, $zero, PACKAGE.memory_pages$which(i)$size))"
             }
             if wanted([I64], step.expected) is .Some(expect) {
@@ -886,7 +887,7 @@ fn Tools.test_all(t: Tools, group: str, all: Vec<Test>, only: str) -> bool needs
         if !only.is_empty() && mode.name != only { continue }
         let tests: Vec<Test> = []
         if mode.name == "shared" {
-            tests = t.shared_cases(all)?
+            tests = shared_cases(all, t.programs("fuzz-work/shared"))?
         } else {
             for one in all { if mode.name != X64 || one.vectors || group == "fuzz" { tests.push(one.clone()) } }
         }

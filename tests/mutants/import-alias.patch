@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -319,7 +319,7 @@
+                 }
+                 m.memories[first].pages = pages
+                 m.memories[first].max = max
+-                m.memories[i].storage = first
++                continue
+             }
+             (.Table(first), .Table(i)) => {
+                 let (a, b) = (m.tables[first], m.tables[i])

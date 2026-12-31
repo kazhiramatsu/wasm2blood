@@ -151,6 +151,11 @@ fn literal(ty: Ty, bits: Bits) -> str {
 fn Module.group_globals(mut m: Module) {
     if m.globals.len() <= MAX_LETS { return }
     for i in 0..m.globals.len() {
+        let first = m.globals[i].storage
+        if first != i {
+            m.globals[i].slot = m.globals[first].slot
+            continue
+        }
         let place = m.globals[i].ty.place()
         if place == 4 || place == 5 { continue }
         m.grouped[place] += 1
@@ -159,14 +164,17 @@ fn Module.group_globals(mut m: Module) {
 }
 
 /// The field number, or a vector index and one plus the storage type of that vector.
-fn Global.position(g: Global, index: u32) -> (u32, u32) {
-    if g.slot == 0 { (index, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
+fn Global.position(g: Global) -> (u32, u32) {
+    if g.slot == 0 { (g.storage, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
 }
+
+/// Repeated imports refer to the same field, also when globals are grouped.
+fn Global.has_field(g: Global, index: u64) -> bool { g.slot == 0 && g.storage == index }
 
 fn grouped_global(index: u32, group: u32) -> str { "g.values${group - 1}[${index}u64]" }
 
 fn Module.global_name(m: Module, index: u32) -> str {
-    let (at, group) = m.globals[index].position(index)
+    let (at, group) = m.globals[index].position()
     if group == 0 { "g.g$at" } else { grouped_global(at, group) }
 }
 
@@ -296,23 +304,43 @@ fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
 /// The number of something in names. The first memory has none.
 fn numbered(index: u64) -> str { if index == 0 { "" } else { "$index" } }
 
+/// The first memory also supplies the allocator. Keep its two names.
+/// With many other imports, one vector replaces hundreds of nested
+/// bindings in the constructor. Table slots follow memory slots.
+fn Module.group_sizes(m: Module) -> bool {
+    m.hosts.len() > INIT_LETS && m.memories.len() + m.tables.len() > INIT_LETS
+}
+
+/// The assignment target, the initial size and the maximum size.
+fn Module.import_limits(m: Module, i: u64, table: bool = false) -> (str, str, str) {
+    if (table || i != 0) && m.group_sizes() {
+        let slot = if table { m.memories.len() + i } else { i }
+        let name = "sizes[${slot}u64]"
+        return (name.clone(), "$name.0", "$name.1")
+    }
+    let (first, most) = if table { ("n$i", "most$i") } else { ("pages${numbered(i)}", "most_pages${numbered(i)}") }
+    ("let ($first, $most): (i32, i32)", first, most)
+}
+
 /// Sizes needed to allocate the memories and tables of `G`.
 fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>, shared: bool) {
     if m.hosts.is_empty() { return }
+    if m.group_sizes() { out.push_str("  let sizes = std.Vec.filled(${m.memories.len() + m.tables.len()}u64, (0i32, 0i32))\n") }
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
-        if !memory.host || shared { continue }
-        let (pages, most) = ("pages${numbered(i)}", "most_pages${numbered(i)}")
-        out.push_str("  let ($pages, $most): (i32, i32) = ${m.host_name(names, .Memory(i.to_u32()))}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
-        if memory.data_end > memory.pages << 16 { out.push_str("  assert $pages.to_u32().to_u64() << 16u64 >= ${memory.data_end}u64\n") }
+        if !memory.host || memory.storage != i || shared && memory.shared { continue }
+        let (binding, pages, most) = m.import_limits(i)
+        out.push_str("  $binding = ${m.host_name(names, .Memory(i.to_u32()))}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
+        if !shared && memory.data_end > memory.pages << 16 { out.push_str("  assert $pages.to_u32().to_u64() << 16u64 >= ${memory.data_end}u64\n") }
     }
     for i in 0..m.tables.len() {
         let table = m.tables[i]
-        if !table.host { continue }
-        out.push_str("  let (n$i, most$i): (i32, i32) = ${m.host_name(names, .Table(i.to_u32()))}()\n  assert n$i >= ${table.size.to_u32().to_i32()}i32 && n$i <= most$i && most$i <= ${table.max}i32\n")
+        if !table.host || table.storage != i { continue }
+        let (binding, size, most) = m.import_limits(i, true)
+        out.push_str("  $binding = ${m.host_name(names, .Table(i.to_u32()))}()\n  assert $size >= ${table.size.to_u32().to_i32()}i32 && $size <= $most && $most <= ${table.max}i32\n")
         let end: u64 = 0
         for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
-        if end > table.size { out.push_str("  assert n$i.to_u64() >= ${end}u64\n") }
+        if end > table.size { out.push_str("  assert $size.to_u64() >= ${end}u64\n") }
     }
 }
 
@@ -323,6 +351,7 @@ fn write_globals(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str
     let (h, start, parts) = (0u64, 0u64, 0u64)
     for i in 0..m.globals.len() {
         let g = m.globals[i]
+        if g.storage != i { continue }
         if g.init is .Known(bits) && (g.slot == 0 || bits.low == 0) { continue }
         if m.globals.len() > MAX_LETS && (parts == 0 || out.len() - start >= 32768) {
             if parts > 0 { out.push_str("}\n\n") }

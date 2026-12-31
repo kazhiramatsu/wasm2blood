@@ -45,7 +45,7 @@ priv fn import_wasi_thread_spawn(mut g: G, arg: i32) -> i32 {
 }
 
 priv fn import_tsrs_host_fs(mut g: G, op: i32, ptr: i32, len: i32) -> i32 needs { std.sys.Fs } {
-  let bytes = shared_read(g.shared, ptr, len)
+  let bytes = shared_read(g.shared, ptr.to_u32().to_u64(), len.to_u32().to_u64())
   let path = std.text.from_utf8_slice(bytes) catch { _ => return -1i32 }
   lookup_file(mut g, op, path) catch {
     e => match e.kind {

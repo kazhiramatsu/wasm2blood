@@ -1,0 +1,16 @@
+
+// One side of the copy belongs to this instance. Borrow the other side
+// under its lock, using the page counts of the two memories independently.
+priv fn copy_to_shared(handle: SharedMemory, from: [u8], d: i32, s: i32, n: i32, from_pages: i32) {
+  handle.state.with_mutex { mut lock => lock.access { mut ram, pages =>
+    copy_between_in(mut ram, from, d, s, n, pages, from_pages)
+  } }
+}
+
+// Capture the destination vector. Blood's with_mutex cannot capture a
+// mutable slice here. Form the slice only inside the lock.
+priv fn copy_from_shared(mut m: Vec<u8>, handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
+  handle.state.with_mutex { mut lock => lock.access { mut ram, from_pages =>
+    copy_between_in(mut m, ram, d, s, n, pages, from_pages)
+  } }
+}

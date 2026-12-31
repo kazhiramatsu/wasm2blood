@@ -100,7 +100,7 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
         if e.item == .Function && o.signatures[o.functions[e.index]].callable { functions.push(e.clone()) }
         if e.item == .Memory {
             memories.push(hex(e.name))
-            places.push(if o.wide[e.index] { " ${e.index}w" } else { " ${e.index}" })
+            places.push(if o.memories[e.index].wide { " ${e.index}w" } else { " ${e.index}" })
         }
     }
     if functions.is_empty() { return .None }
@@ -115,8 +115,8 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
     .Some(Case { wasm: wasm.clone(), asked: asked.clone(), calls, memories: if memories.is_empty() { "-" } else { memories }, places })
 }
 
-/// The steps of a module with its answers, or nothing if there is no instance.
-priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
+/// Keep a module only if there is at least one result or trap to check.
+fn Case.steps(c: Case, answers: str) -> Vec<Step> {
     let lines = answers.lines()
     let all: Vec<Step> = []
     let module = step("module", .None)
@@ -148,7 +148,9 @@ priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
             all.push(hash)
         }
     }
-    all
+    // If the first call exhausted Wasmtime's stack, all we have is
+    // the module declaration. Keep earlier replies on a later overflow.
+    if all.len() > 1 { all } else { [] }
 }
 
 /// Makes `count` modules with answers in `target/harness/fuzz`.
@@ -231,6 +233,9 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
         for n in 0..cases.len() {
             if !answered[n].ok { fail Failure { message: "${cases[n].wasm}: ${answered[n].err}" } }
             let more = cases[n].steps(answered[n].out)
+            if found < count && answered[n].out.starts_with("deep\n") {
+                say("Replacing ${file_name(cases[n].wasm)} because the first call exhausted Wasmtime's stack")
+            }
             if more.is_empty() || found == count {
                 remove(cases[n].wasm)?
                 continue
@@ -252,32 +257,84 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
     for (why, times) in refused.entries() { say("$times refused: $why") }
 }
 
-/// Replay the same calls against a shared memory. The generators never
-/// spawn workers or wait, so Wasmtime's original answers and memory hashes
-/// must still match. Keep the original binaries intact for all other modes.
-fn Tools.shared_cases(t: Tools, all: Vec<Test>) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
-    let dir = t.programs("fuzz-work/shared")
+/// Keep all calls and memory hashes in their original order for this layout.
+priv fn add_layout(mut steps: Vec<Step>, original: [Step], name: str) {
+    for j in 0..original.len() {
+        let own = original[j].clone()
+        if j == 0 { own.filename = .Some(name.clone()) }
+        own.line = steps.len() + 1
+        steps.push(own)
+    }
+}
+
+/// Share each eligible memory separately, all of them and all but one.
+/// This covers every nonempty subset of the generator's one to three
+/// memories and keeps the replay count linear even for larger inputs.
+/// Leave the original binary intact so other modes can replay it too.
+fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     remove(dir)?
     make_dir(dir)?
     let tests: Vec<Test> = []
-    let count = 0u64
+    let (count, mixed, later, together, except) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for one in all {
         let steps: Vec<Step> = []
-        let keep = false
-        for step in one.steps {
-            if step.kind == "module" {
-                keep = false
-                let .Some(path) = one.binary(step) else { continue }
-                let .Some(module) = share_memory(read_bytes(path)?)? else { continue }
-                write_bytes("$dir/${file_name(path)}", module)?
-                count += 1
-                keep = true
+        let start = 0u64
+        while start < one.steps.len() {
+            let first = start
+            start += 1
+            while start < one.steps.len() && one.steps[start].kind != "module" { start += 1 }
+            if one.steps[first].kind != "module" { continue }
+            let .Some(path) = one.binary(one.steps[first]) else { continue }
+            let wasm = read_bytes(path)?
+            let shape = outline(wasm)?
+            if !shape.imports.is_empty() || !shape.shared_indices().is_empty() { continue }
+            let eligible: Vec<u64> = []
+            for i in 0..shape.memories.len() {
+                let at = shape.memories[i].at
+                let flags = wasm[at]
+                if flags != 1 && flags != 5 { continue } // a maximum is required
+                let name = "$i-${file_name(path)}"
+                wasm[at] = flags | 2
+                write_bytes("$dir/$name", wasm)?
+                wasm[at] = flags
+                add_layout(mut steps, one.steps[first..start], name)
+                eligible.push(i)
+                if i > 0 { later += 1 }
             }
-            if keep { steps.push(step.clone()) }
+            if eligible.len() > 1 {
+                let name = "all-${file_name(path)}"
+                for i in eligible {
+                    let at = shape.memories[i].at
+                    wasm[at] = wasm[at] | 2
+                }
+                write_bytes("$dir/$name", wasm)?
+                add_layout(mut steps, one.steps[first..start], name)
+                together += 1
+            }
+            // With two memories, each of these would duplicate a single.
+            if eligible.len() > 2 {
+                for i in eligible {
+                    let at = shape.memories[i].at
+                    let name = "except-$i-${file_name(path)}"
+                    let flags = wasm[at]
+                    wasm[at] = flags ^ 2
+                    write_bytes("$dir/$name", wasm)?
+                    wasm[at] = flags
+                    add_layout(mut steps, one.steps[first..start], name)
+                    except += 1
+                }
+            }
+            if !eligible.is_empty() {
+                count += 1
+                if shape.memories.len() > 1 { mixed += 1 }
+            }
         }
         if !steps.is_empty() { tests.push(Test { name: one.name.clone(), dir: dir.clone(), steps, vectors: one.vectors }) }
     }
-    say("$count modules with one shared memory")
+    say("$count modules with one shared memory, including $mixed with private memories")
+    say("$later layouts share a memory other than memory 0")
+    say("$together additional layouts share all eligible memories together")
+    say("$except additional layouts leave one eligible memory private")
     tests
 }
 

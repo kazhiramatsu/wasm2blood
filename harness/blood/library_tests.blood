@@ -457,6 +457,192 @@ test "each memory is on its own" {
     }
 }
 
+test "strict host reads and writes stop at each memory's current size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("strict_ranges")?
+        let _ = t.assemble("$dir/buffers", r#"(module
+            (memory $wide i64 1 2)
+            (memory $small 0 1)
+            (func (export "grow_wide") (result i64) (memory.grow $wide (i64.const 1)))
+            (func (export "grow_small") (result i32) (memory.grow $small (i32.const 1))))"#)?
+        let body = r#"
+  let i = buffers.new()
+  let action = std.sys.Env.arg(0u64) ?? ""
+  assert buffers.bytes(i, 65536, 0).is_empty()
+  buffers.write_bytes_1(mut i, 0, b"")
+  if action == "wide_write" { buffers.write_bytes(mut i, 65535, b"ab") }
+  if action == "wide_read" { let _ = buffers.read_bytes(i, 65535, 2) }
+  if action == "past_end" { let _ = buffers.bytes(i, 65537, 0) }
+  if action == "overflow" { let _ = buffers.bytes(i, -1i64, 2) }
+  assert buffers.grow_wide(mut i) == 1i64
+  buffers.write_bytes(mut i, 65535, b"ab")
+  assert buffers.read_bytes(i, 65535, 2) == b"ab"
+  if action == "small_write" { buffers.write_bytes_1(mut i, 0, b"z") }
+  if action == "small_read" { let _ = buffers.bytes_1(i, 0, 1) }
+  assert buffers.grow_small(mut i) == 0
+  buffers.write_bytes_1(mut i, 65535, b"z")
+  assert buffers.read_bytes_1(i, 65535, 1) == b"z"
+"#
+        let lib = Library { module: "buffers", options: ["--strict"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        for action in ["wide_write", "wide_read", "past_end", "overflow", "small_write", "small_read"] {
+            assert !finish(program(app, [action.clone()]))?.ok
+        }
+    }
+}
+
+// The full instance script needs a linker. Test the first two consumers
+// unchanged against a fresh host with the same initial sizes and values as
+// the script. This checks imports within one instance, outside the spec count.
+test "distinct and repeated names in the instance script select all four kinds of state" {
+    provide { Machine } {
+        let t = tools()
+        let scripts = t.official_tests(["instance"], "instance_imports")?
+        assert scripts.len() == 1
+        let script = scripts[0]
+        let checked = 0u64
+        for n in 0..script.steps.len() {
+            let step = script.steps[n]
+            if step.kind != "module" { continue }
+            let .Some(wasm) = script.binary(step) else { fail Failure { message: "missing instance consumer" } }
+            let shape = outline(read_bytes(wasm)?)?
+            assert shape.imports.len() == 8
+            if shape.imports[0].module != "I1" { continue } // The last consumer needs aliases from the provider's exports.
+            let dir = t.scratch("instance_imports_$checked")?
+            let distinct = checked == 0
+            for i in 0..8u64 {
+                assert shape.imports[i].module == (if distinct && i % 2 == 1 { "I2" } else { "I1" })
+            }
+            run(program(t.converter(), [wasm, "--strict", "-o", "$dir/client"]))?
+            let stubs = "namespace client\n"
+            for name in ["I1", "I2"] {
+                if !distinct && name == "I2" { continue }
+                stubs.push("priv fn import_${name}_glob() -> i32 { 0 }\n")
+                stubs.push("priv fn import_${name}_tab() -> (i32, i32) { (10, 10000000) }\n")
+                stubs.push("priv fn import_${name}_mem() -> (i32, i32) { (1, 65536) }\n")
+            }
+            write_text("$dir/client/imports.blood", stubs)?
+            let library = read_text("$dir/client/lib.blood")?
+            let main = "namespace app\npub fn main() {\n  let i = client.new()\n"
+            for j in 1u64..5u64 {
+                let s = script.steps[n + j]
+                assert s.kind == "assert_return" && s.expected.len() == 1
+                let .Some(a) = s.action else { fail Failure { message: "missing consumer action" } }
+                let .Some(want) = s.expected[0].pattern() else { fail Failure { message: "missing consumer result" } }
+                assert a.kind == "invoke" && a.args.is_empty()
+                let .Some((_, tail)) = cut(library, "pub fn ${a.field}(") else { fail Failure { message: "missing export ${a.field}" } }
+                let catch_error = if tail.lines()[0].contains(" fails ") { " catch { _ => -1i32 }" } else { "" }
+                main.push("  let r$j = client.${a.field}(mut i)$catch_error\n  assert r$j == ${want.want.low}i32\n")
+            }
+            main.push("}\n")
+            run(program(t.build_workspace(dir, ["client"], main)?, []))?
+            checked += 1
+        }
+        assert checked == 2
+    }
+}
+
+test "a repeated wide table keeps references alive but only in its own instance" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_wide_table")?
+        let wasm = t.assemble("$dir/boxes", r#"(module
+            (type $box (struct (field i32)))
+            (import "h" "empty" (table 0 0 funcref))
+            (import "h" "t" (table $a i64 1 7 (ref null $box)))
+            (import "h" "u" (table $u i64 2 5 (ref null $box)))
+            (import "h" "t" (table $b i64 2 6 (ref null $box)))
+            (import "h" "t" (table $c i64 1 4 (ref null $box)))
+            (memory 1 1 shared)
+            (func (export "put") (param i32)
+                (table.set $b (i64.const 0) (struct.new $box (local.get 0)))
+                (table.copy $c $a (i64.const 1) (i64.const 0) (i64.const 1))
+                (table.fill $a (i64.const 0) (ref.null $box) (i64.const 1)))
+            (func (export "get") (result i32)
+                (drop (struct.new $box (i32.const 99)))
+                (struct.get $box 0 (table.get $c (i64.const 1))))
+            (func (export "empty") (result i32)
+                (ref.is_null (table.get $a (i64.const 1))))
+            (func (export "other") (result i32)
+                (ref.is_null (table.get $u (i64.const 1))))
+            (func (export "extend_table") (param i64) (result i64)
+                (table.grow $b (ref.null $box) (local.get 0)))
+            (func (export "size") (result i64) (table.size $a)))"#)?
+        let made = t.translate(wasm, ["--shared"])?
+        assert made.ok && made.out.contains("imports: 3 to provide")
+        assert made.file("imports.blood").contains("(2i32, 4i32)")
+        let body = r#"
+  let a = boxes.new()
+  let memory = boxes.memory_handle(a)
+  let b = boxes.new_in(memory)
+  memory.release()
+  boxes.put(mut a, 42)
+  assert boxes.get(mut a) == 42 && boxes.empty(mut a) == 0
+  assert boxes.empty(mut b) == 1 && boxes.other(mut a) == 1
+  assert boxes.extend_table(mut a, 2i64) == 2i64
+  assert boxes.size(mut a) == 4i64 && boxes.size(mut b) == 2i64
+  assert boxes.extend_table(mut a, 1i64) == -1i64 && boxes.get(mut a) == 42
+  boxes.close_instance(move a)
+  boxes.close_instance(move b)
+"#
+        let lib = Library { module: "boxes", options: ["--shared", "--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "repeated tables need matching widths, element types and a common size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_tables")?
+        for other in ["i64 1 2 funcref", "1 2 externref", "3 4 funcref"] {
+            let wat = "(module (import \"h\" \"t\" (table 1 2 funcref)) (import \"h\" \"t\" (table $other)))"
+            let made = t.translate(t.assemble("$dir/bad", wat)?, [])?
+            assert !made.ok && made.err.contains("h.t has incompatible table imports")
+        }
+    }
+}
+
+test "many table imports leave the right bound for a computed data offset" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("table_imports")?
+        let wat = r#"(module
+            (import "h" "at" (global $at i32))
+            (import "h" "empty" (memory 0 0))
+            (import "h" "ram" (memory $a 1 3))
+            (import "h" "ram" (memory $b 1 2))
+"#
+        let stubs = r#"namespace catalog
+priv fn import_h_at() -> i32 { 131070 }
+priv fn import_h_empty() -> (i32, i32) { (0, 0) }
+priv fn import_h_ram() -> (i32, i32) { (2, 2) }
+"#
+        for k in 0u64..256u64 {
+            wat.push("(import \"h\" \"t$k\" (table 0 0 funcref))\n")
+            stubs.push("priv fn import_h_t$k() -> (i32, i32) { (0, 0) }\n")
+        }
+        wat.push(r#" (import "h" "last" (table $last 1 10 funcref))
+            (data (memory $b) (global.get $at) "ok")
+            (func (export "expand") (result i32)
+                (table.grow $last (ref.null func) (i32.const 2)))
+            (func (export "more") (result i32) (memory.grow $a (i32.const 1))))"#)
+        stubs.push("priv fn import_h_last() -> (i32, i32) { (7, 9) }\n")
+        let _ = t.assemble("$dir/catalog", wat)?
+        make_dir("$dir/catalog")?
+        write_text("$dir/catalog/imports.blood", stubs)?
+        let lib = Library { module: "catalog", options: ["--strict"] }
+        let body = r#"
+  let i = catalog.new()
+  assert catalog.memory_pages(i) == 0 && catalog.memory_pages_2(i) == 2
+  assert catalog.bytes_1(i, 131070, 2) == b"ok" && catalog.more(mut i) == -1
+  assert catalog.expand(mut i) == 7 && catalog.expand(mut i) == -1
+"#
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a 64-bit memory reaches beyond 4 GiB" {
     provide { Machine } {
         let t = tools()
@@ -707,6 +893,85 @@ onE two
     }
 }
 
+test "a callback answer must fit the pages visible after allocation" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callback_size")?
+        let _ = t.assemble("$dir/answers", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") 1 2)
+            (global $grow (mut i32) (i32.const 0))
+            (func (export "wasm_alloc") (param i32) (result i32)
+                (if (global.get $grow) (then (drop (memory.grow (i32.const 1)))))
+                (i32.const 65535))
+            (func (export "ask") (param i32) (result i64)
+                (global.set $grow (local.get 0))
+                (call $invoke (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0))))"#)?
+        let definitions = r#"
+layer Respond: answers.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> { b"ok".to_vec() }
+}
+"#
+        let body = r#"
+  let i = answers.new()
+  provide { Respond } {
+    if std.sys.Env.arg(0u64).is_some() {
+      let _ = answers.ask(mut i, 0)
+    } else {
+      assert answers.ask(mut i, 1) == (65535i64 << 32 | 2i64)
+      assert answers.bytes(i, 65535, 2) == b"ok"
+    }
+  }
+"#
+        let lib = Library { module: "answers", options: ["--strict"] }
+        let app = t.build_app(dir, lib, definitions, body, ", std.sys.Env")?
+        run(program(app, []))?
+        assert !finish(program(app, ["no_growth"]))?.ok
+    }
+}
+
+test "a callback reply longer than the ABI can represent never reaches wasm_alloc" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callback_length")?
+        let _ = t.assemble("$dir/replies", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") i64 1 2 shared)
+            (global $amount (mut i32) (i32.const -1))
+            (func (export "wasm_alloc") (param i32) (result i32)
+                (global.set $amount (local.get 0)) (i32.const 0))
+            (func (export "requested") (param i32) (result i32)
+                (drop (call $invoke (local.get 0) (i32.const 0) (i32.const 0) (i32.const 0)))
+                (global.get $amount)))"#)?
+        // Lazily reserve the bytes. The allocator refuses all requests,
+        // so even a broken implementation never copies the large reply.
+        let definitions = r#"
+layer Reply: replies.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    std.Vec.zeroed_u8(if object == 0 { 3u64 } else { 4294967297u64 })
+  }
+}
+"#
+        let body = r#"
+  let i = replies.new()
+  let seen = ""
+  provide { Reply } {
+    let small = replies.requested(mut i, 0)
+    let large = replies.requested(mut i, 1)
+    seen.push("$small $large")
+  }
+  CLOSE
+  std.sys.Stdio.write_out(seen)?
+"#
+        for options in [["--strict"].to_vec(), ["--shared"].to_vec()] {
+            let lib = Library { module: "replies", options: options.clone() }
+            let close = if options.contains("--shared") { "replies.close_instance(move i)" } else { "" }
+            let app = t.build_app(dir, lib, definitions, body.replace("CLOSE", close), "")?
+            assert output(program(app, []))? == "3 3"
+        }
+    }
+}
+
 test "callbacks go to the host" {
     provide { Machine } {
         let t = tools()
@@ -901,10 +1166,14 @@ test "batches of global initializers keep import order and references" {
             (type $box (struct (field i32)))
             (type $read (func (result i32)))
             (import "host" "first" (global $first i32))
+            (import "host" "sum" (global $sum (mut i64)))
 "#
         for _ in 0..600 { wat.push("  (import \"host\" \"text\" (global externref))\n") }
         wat.push(r#"
+            (import "host" "sum" (global $more (mut i64)))
             (import "host" "last" (global $last externref))
+            (export "sum" (global $sum))
+            (export "more" (global $more))
             (table $strings 2 externref (global.get $last))
             (global $next i32 (i32.add (global.get $first) (i32.const 1)))
 "#)
@@ -935,6 +1204,7 @@ test "batches of global initializers keep import order and references" {
         make_dir("$dir/many")?
         write_text("$dir/many/imports.blood", r#"namespace many
 priv fn import_host_first() -> i32 { 41i32 }
+priv fn import_host_sum() -> i64 { 44i64 }
 priv fn import_host_text() -> i64 { 55i64 }
 priv fn import_host_last() -> i64 { 77i64 }
 pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
@@ -943,6 +1213,9 @@ pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
   let i = many.new()
   // The initializers must leave forced collection active on the first call.
   assert many.small(i)
+  assert many.more(i) == 44i64
+  many.set_more(mut i, 111i64)
+  assert many.sum(i) == 111i64
   assert many.indirect(mut i) == 33i32
   assert many.single(i).to_bits() == 2147483648u32
   assert many.twice(i).to_bits() == 9223372036854775808u64

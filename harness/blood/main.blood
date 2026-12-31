@@ -18,6 +18,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
           [--rounds N]
   record --results FILE --out DIR  add measured results to the history in DIR, draw the charts
   render --out DIR               draw the charts again from the data in DIR
+  sharing [--rounds N]           measure shared zstd, atomic updates, copies and instance creation
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--sources]                check implementation files in jsonc-parser, TSDoc and date-fns
@@ -169,6 +170,13 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
             let _ = t.record(out, read_results(file)?)?
         }
         "render" => render(out)?
+        "sharing" => {
+            let rounds = line.number("--rounds", 9)?
+            if rounds == 0 { fail Failure { message: "sharing needs at least one round" } }
+            t.build_converter()?
+            t.build_usage()?
+            t.measure_sharing(rounds)?
+        }
         "speed" => {
             t.build_converter()?
             t.build_usage()?

@@ -23,8 +23,8 @@ fn Tools.tsrs_threads_prepare(t: Tools, dir: str, wasm: str) needs { Machine } f
     let runtime = read_text("$pkg/runtime.blood")?
     for (before, after) in [
         ("priv waiters: Vec<Registration> }", "priv waiters: Vec<Registration>, priv forks: Forks }")
-        ("limit, waiters: []", "limit, waiters: [], forks: new_forks()")
-        ("limit: _, waiters } = move locked", "limit: _, waiters, forks } = move locked\n    close_forks(move forks)")
+        ("limit, waiters:", "limit, forks: new_forks(), waiters:")
+        ("SharedBytes { waiters, .. } = move locked", "SharedBytes { forks, waiters, .. } = move locked\n    close_forks(move forks)")
     ] {
         if !runtime.contains(before) { fail Failure { message: "unexpected shared memory interface: $before" } }
         runtime = runtime.replace(before, after)

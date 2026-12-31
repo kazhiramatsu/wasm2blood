@@ -468,7 +468,21 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
         .Function => { assert false }
         .Block | .Try => {
             w.structure_jumps(mut frame)
-            if frame.uses > 0 { w.wrap(BLOCK, frame.label, frame.first_stmt.to_u64()) }
+            if frame.uses > 0 {
+                // A branch to a block label leaves it. These first operations
+                // always run once and can use a lock opened just before the block.
+                let first = frame.first_stmt.to_u64()
+                if w.shared && frame.kind == .Block {
+                    let end = std.num.min(first + GROUP_LENGTH.to_u64(), w.stmts.len())
+                    while first < end {
+                        let item = group_item(w.ir, w.stmts[first].id)
+                        if item is .Stop { break }
+                        if item is .Access(index) && (index < w.shift || !m.memories[index - w.shift].shared) { break }
+                        first += 1
+                    }
+                }
+                w.wrap(BLOCK, frame.label, first)
+            }
         }
         // A loop nobody continues runs once, so its statements just stay in the parent.
         .Loop => {
@@ -747,14 +761,12 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
     } else if s.count == 1 {
         w.unary(kind, s.out, may_trap(op))
     } else if op >= 0x28 && op <= 0x35 {
-        let (offset, memory) = r.place()?
-        if w.shared { w.spill_top(1) }
+        let (offset, memory) = r.storage_place(m)?
         let address = w.pop()
         let (id, near) = w.place(m, address.id, memory, offset)
         w.push(Node { kind, a: near, b: id.raw }, LOADED[op - 0x28], Deps { memory: true, ..address.deps }, address.depth + 1)
     } else if op >= 0x36 && op <= 0x3e {
-        let (offset, memory) = r.place()?
-        if w.shared { w.spill_top(2) }
+        let (offset, memory) = r.storage_place(m)?
         w.before_change(memory)
         let value = w.pop().id
         let (address, near) = w.place(m, w.pop().id, memory, offset)
@@ -841,7 +853,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0x11 => {
                 let origin = (r.at - 1).to_u32()
                 let ty = m.canonical[r.u32()?]
-                let table = r.u32()?
+                let table = table_index(m, mut r)?
                 let by = w.indirect(m, ty, table)
                 w.call(m, ty, 0, .Some(by), false, origin)?
             }
@@ -851,7 +863,7 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x13 => {
                 let ty = m.canonical[r.u32()?]
-                let by = w.indirect(m, ty, r.u32()?)
+                let by = w.indirect(m, ty, table_index(m, mut r)?)
                 w.indirect_tail_call(m, ty, by)?
                 return .DeadCode
             }
@@ -871,23 +883,23 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             }
             0x23 => {
                 let global = r.u32()?
-                let (at, group) = m.globals[global].position(global)
+                let (at, group) = m.globals[global].position()
                 w.push(Node { kind: GLOBAL, a: at, b: if m.globals[global].ty == .V128 { 1 } else { 0 }, c: group }, m.globals[global].ty, Deps { memory: true }, 0)
             }
             0x24 => {
                 let global = r.u32()?
                 let value = w.pop().id
                 w.spill_memory(w.stack.len())
-                let (at, group) = m.globals[global].position(global)
+                let (at, group) = m.globals[global].position()
                 w.stmt(Node { kind: SET_GLOBAL, a: at, b: value.raw, c: group }, 0)
             }
             0x25 => {
-                let table = r.u32()?
+                let table = table_index(m, mut r)?
                 let index = w.pop()
                 w.push(Node { kind: TABLE_GET, a: w.narrow(index.id, m.tables[table].wide).raw, c: table }, m.tables[table].ty, Deps { memory: true, ..index.deps }, index.depth + 1)
             }
             0x26 => {
-                let table = r.u32()?
+                let table = table_index(m, mut r)?
                 // The operands too: Blood takes nothing out of a table while it hands the table on to be changed.
                 w.spill_memory(w.stack.len())
                 let value = w.pop().id
@@ -906,12 +918,12 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
             0xd2 => w.push_constant(Node { kind: I32, a: r.u32()? + 1 }, .FuncRef)
             CALL_REF | RETURN_CALL_REF | REF_EQ | REF_AS_NON_NULL | BR_ON_NULL | BR_ON_NON_NULL => { if !w.reference(m, mut r, op)? { return .DeadCode } }
             0x3f => {
-                let memory = r.u32()?
+                let memory = m.memories[r.u32()?].storage
                 w.push(Node { kind: MEM_SIZE, a: memory + w.shift }, .I32, Deps { memory: true }, 0)
                 if m.memories[memory].wide { w.unary(I64_EXTEND_U, .I64, false) }
             }
             0x40 => {
-                let memory = r.u32()?
+                let memory = m.memories[r.u32()?].storage
                 let wide = m.memories[memory].wide
                 let pages = w.narrow(w.pop().id, wide)
                 w.spill_memory(w.stack.len())
@@ -964,7 +976,7 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
 fn Lower.before_change(mut w: Lower, memory: u32) { if memory + w.shift != 0 { w.spill_memory(w.stack.len()) } }
 
 @inline
-priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
+fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
     if memory + w.shift == 0 { address } else { w.ir.node(Node { kind: IN_MEMORY, a: address.raw, b: memory + w.shift }) }
 }
 
@@ -1014,7 +1026,7 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
             if left { w.stmt(Node { kind: DATA_DROP, a: segment }, 0) }
             return
         }
-        let memory = r.u32()?
+        let memory = m.memories[r.u32()?].storage
         w.before_change(memory)
         let operands = w.popped(3)
         w.ir.set_item(operands, 0, w.in_memory(w.widened(m, w.ir.item(operands, 0), memory), memory))
@@ -1034,8 +1046,8 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
         w.table(m, mut r, op)?
         return
     }
-    let memory = r.u32()?
-    let from = if op == 10 { r.u32()? } else { 0u32 }
+    let memory = m.memories[r.u32()?].storage
+    let from = if op == 10 { m.memories[r.u32()?].storage } else { 0u32 }
     w.before_change(memory)
     // The count has 64 bits if both memories are wide.
     let n = w.widened(m, w.pop().id, if op == 10 && m.memories[memory].wide { from } else { memory })
@@ -1048,10 +1060,11 @@ priv fn Lower.prefixed(mut w: Lower, m: Module, mut r: Reader) fails { Unsupport
 
 /// Instructions for whole tables.
 priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Unsupported, Fault } {
-    let first = r.u32()?
+    // table.init and elem.drop start with a segment number.
+    let first = if op <= 13 { r.u32()? } else { table_index(m, mut r)? }
     match op {
         12 => {
-            let table = r.u32()?
+            let table = table_index(m, mut r)?
             w.table_statement(TABLE_INIT, table, m.element_source(first), [m.tables[table].wide, false, false])
         }
         13 => {
@@ -1059,7 +1072,7 @@ priv fn Lower.table(mut w: Lower, m: Module, mut r: Reader, op: u32) fails { Uns
             if source != DROPPED { w.stmt(Node { kind: ELEM_DROP, a: source }, 0) }
         }
         14 => {
-            let from = r.u32()?
+            let from = table_index(m, mut r)?
             let (a, b) = (m.tables[first].wide, m.tables[from].wide)
             w.table_statement(TABLE_COPY, first, from, [a, b, a && b])
         }
@@ -1129,7 +1142,7 @@ priv fn Lower.vector(mut w: Lower, m: Module, mut r: Reader) fails { Unsupported
     let s = SHAPES[op]
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
     if w.shared && accesses { w.spill_top(s.count.to_u32()) }
-    let (offset, memory) = if accesses { r.place()? } else { (0u64, 0u32) }
+    let (offset, memory) = if accesses { r.storage_place(m)? } else { (0u64, 0u32) }
     let node = Node { kind: VECTOR + op }
     if s.form is .Lane | .LoadLane | .StoreLane { node.kind |= r.byte()?.to_u32() << 16 }
     if s.form == .Const {
@@ -1251,6 +1264,14 @@ priv fn Lower.quarters(mut w: Lower, bits: Bits) -> ListId {
         w.ir.set_item(list, i, node_id((half >> (i % 2 * 32).to_u64()).to_u32()))
     }
     list
+}
+
+/// Use a single index for all accesses to a repeated import. This also
+/// makes an overlapping copy between two of its indices a copy within one.
+@inline
+fn Reader.storage_place(mut r: Reader, m: Module) -> (u64, u32) fails { Fault } {
+    let (offset, memory) = r.place()?
+    (offset, if memory == 0 { 0 } else { m.memories[memory].storage })
 }
 
 // ---- reading what is not translated ----

@@ -1,0 +1,9 @@
+--- a/runtime/simd_x64.blood
++++ b/runtime/simd_x64.blood
+@@ -54,5 +54,5 @@
+ /// Rounding the absolute value gives a nonnegative result in every
+ /// selected lane. Only the input contributes a sign, even for zero.
+ @inline(always) priv fn round_sign(rounded: simd<u8, 16>, original: simd<u8, 16>, magnitude: simd<u8, 16>) -> simd<u8, 16> {
+-  rounded | (original & ~magnitude)
++  rounded
+ }

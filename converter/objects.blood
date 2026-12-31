@@ -944,7 +944,7 @@ fn write_object_types(mut out: std.bytes.Bytes, p: Plan) {
         if m.grouped[place] > 0 { m.write_reach_all(mut out, TYPES[place], "g.values$place") }
     }
     for i in 0..m.globals.len() {
-        if m.globals[i].slot == 0 { m.write_reach(mut out, m.globals[i].ty, "g.g$i") }
+        if m.globals[i].has_field(i) { m.write_reach(mut out, m.globals[i].ty, "g.g$i") }
     }
     if p.exceptions { m.write_reach(mut out, .ExnRef, "g.thrown") }
     for i in 0..m.tables.len() { if m.kept[i] && (m.is_held(m.tables[i].ty) || m.tables[i].ty.is_exception()) { m.write_reach_all(mut out, m.tables[i].ty, "g.t$i") } }

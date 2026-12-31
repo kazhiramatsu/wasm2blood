@@ -126,9 +126,15 @@ fn has_wasi(p: Plan, wasm: [u8]) -> bool {
 /// WASI works with the memory that is exported as `memory`. The functions here get the first one, and pass addresses of 32 bits.
 fn Module.check_wasi(m: Module, wasm: [u8]) fails { Error } {
     if m.heap { for i in 0..m.imported() { if answer_allocator(m, wasm, i) is .Some(_) { fail Error { message: "wasmify callbacks are not supported in a module with garbage collection" } } } }
-    if m.main_memory == 0 && !m.wide { return }
-    let why = if m.wide { "WASI with a 64-bit memory" } else { "WASI with an exported memory that is not the first" }
-    for i in 0..m.imported() { if wasi_call(m, wasm, i) is .Some(_) || answer_allocator(m, wasm, i) is .Some(_) { fail Error { message: "$why is not supported" } } }
+    let wide = !m.memories.is_empty() && m.memories[0].wide
+    if m.main_memory == 0 && !wide { return }
+    for i in 0..m.imported() {
+        let wasi = wasi_call(m, wasm, i) is .Some(_)
+        if m.main_memory != 0 && (wasi || answer_allocator(m, wasm, i) is .Some(_)) {
+            fail Error { message: "WASI or wasmify with an exported memory that is not the first is not supported" }
+        }
+        if wasi && wide { fail Error { message: "WASI with a 64-bit memory is not supported" } }
+    }
 }
 
 /// The runtime, and a function for each import of the module.
@@ -137,9 +143,9 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(WASI)
     if p.module.has_files {
         out.push_str(WASI_FILES)
-        out.push_str(if p.shared { FILE_SHARING } else { FILE_MEMORY })
+        out.push_str(if p.shares(0) { FILE_SHARING } else { FILE_MEMORY })
     }
-    if p.shared { out.push_str(WASI_SHARED) }
+    if p.shares(0) { out.push_str(WASI_SHARED) }
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {
         if !p.live.funcs[i] { continue }
@@ -147,12 +153,12 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             if !seen.insert(p.imports[i].clone()) { continue }
             let t = p.module.func_type(i)
             out.push_str("\n@inline(always) ")
-            write_signature(mut out, p.module, p.imports[i], .None, if p.shared { "" } else { "mut m" }, "", "", t, p.asks.func(i))
+            write_signature(mut out, p.module, p.imports[i], .None, if p.shares(0) { "" } else { "mut m" }, "", "", t, p.asks.func(i))
             match call {
                 .Known { name, of_files } => {
                     // Pure calls never go to the host. Other calls take the lock
                     // only to read arguments or install results, never for I/O.
-                    if p.shared && of_files {
+                    if p.shares(0) && of_files {
                         // Retain a lower bound on the size through a blocking file operation.
                         // The file helpers lock the memory around each access.
                         out.push_str("\n  g.pages = g.shared.pages()\n  let m: Vec<u8> = []\n  files_$name(mut m, mut g")
@@ -160,7 +166,7 @@ fn write_wasi(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
                         out.push_str(")\n}\n")
                         continue
                     }
-                    if p.shared {
+                    if p.shares(0) {
                         if is_pure(name) {
                             out.push_str(" g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => wasi_$name(mut ram, pages")
                         } else {

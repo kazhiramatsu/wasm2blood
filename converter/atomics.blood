@@ -69,7 +69,7 @@ fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } 
         let _ = r.byte()?
         return true
     }
-    let (offset, memory) = r.place()?
+    let (offset, memory) = r.storage_place(m)?
     if op < FIRST_ACCESS {
         if op != NOTIFY && !m.memories[memory].shared {
             // Nobody else could ever change it.
@@ -103,7 +103,13 @@ priv fn Lower.atomic_call(mut w: Lower, m: Module, op: u32, place: (u64, u32, u8
     let (offset, memory, _) = place
     w.before_change(memory)
     let operands = w.popped(count)
-    let (address, near) = w.place(m, w.aligned(m, w.ir.item(operands, 0), place), memory, offset)
+    let base = w.aligned(m, w.ir.item(operands, 0), place)
+    // The owner and its clients can declare their memories in different
+    // orders. Use the full unsigned byte address for every wait and notify.
+    let (address, near) = if w.shared && op < FIRST_ACCESS && m.memories[memory].shared && !m.memories[memory].wide {
+        let extended = w.ir.node(Node { kind: I64_EXTEND_U, a: base.raw })
+        (w.in_memory(extended, memory), offset.to_u32())
+    } else { w.place(m, base, memory, offset) }
     w.ir.set_item(operands, 0, address)
     w.spill_memory(w.stack.len())
     let value = w.ir.node(Node { kind: ATOMIC, a: near, b: operands.raw, c: op })
@@ -136,12 +142,14 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
     let address = ir.item(operands, 0)
     let kind = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) / 7 }
     let width = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) % 7 }
-    if e.shared && n.c < FIRST_ACCESS {
+    let memory = ir.memory_of(address)
+    if e.shares(memory) && n.c < FIRST_ACCESS {
         // Wait must sleep outside the lock. The runtime registers the waiter
         // under the lock and checks the address there, just like notify.
-        e.put(if n.c == NOTIFY { "g.shared.notify(" } else if n.c == WAIT32 { "g.shared.wait32(" } else { "g.shared.wait64(" })
+        e.handle(memory)
+        e.put(if n.c == NOTIFY { ".notify_at(" } else if n.c == WAIT32 { ".wait32_at(" } else { ".wait64_at(" })
         e.value(ir, address)
-        e.put(", ")
+        e.put(".to_u64(), ")
         e.number(n.a)
         for i in 1..ir.count(operands) {
             e.put(", ")
@@ -151,7 +159,7 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
         return
     }
     e.put(if kind == COMPARE { EXCHANGES[width] } else if kind > 0 { CHANGES[width] } else if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" })
-    if kind > 0 { e.start_store() } else { e.put(if e.strict { "_in(" } else { "(" }) }
+    if kind > 0 { e.start_store(memory) } else { e.start_load(memory) }
     e.address(ir, address, n.a)
     if kind > 0 && kind != COMPARE {
         e.put(", ")

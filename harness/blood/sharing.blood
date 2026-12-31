@@ -1,0 +1,258 @@
+namespace harness
+
+// The same Wasm binary and allocator in both runs. Only the worker
+// sharing the memory has to take the lock while decompressing.
+priv fn Tools.sharing_zstd(t: Tools, shared: bool) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_zstd_$shared")?
+    let .Some(module) = share_fixture(read_bytes(t.fixture("zstd.wasm"))?)? else {
+        fail Failure { message: "expected a single memory in zstd" }
+    }
+    write_bytes("$dir/zstd.wasm", module)?
+    let options: Vec<str> = if shared { ["--shared"] } else { ["--strict", "--keep-malloc"] }
+    let lib = Library { module: "zstd", options }
+    let body = r#"
+  let src = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i = zstd.new()
+  let a = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b = zstd.malloc(mut i, 400000i32)
+  let start = std.perf.now_ns()
+  for _ in 0u64..2u64 {
+    let n = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    assert n == 394954
+  }
+  let elapsed = std.perf.now_ns() - start
+  assert fnv(zstd.read_bytes(i, b, 394954)) == 12829312558434908914u64
+  zstd.free(mut i, b)
+  zstd.free(mut i, a)
+  assert zstd.memory_pages(i) == 258
+"#
+    if shared { body.push("  zstd.close_instance(move i)\n") }
+    body.push(r#"  std.sys.Stdio.write_out("${elapsed}\n")?"#)
+    program(t.build_app(dir, lib, "", body, "")?, [])
+}
+
+// Each worker writes to its own words and to a common atomic counter.
+priv fn Tools.sharing_counter(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_counter")?
+    let _ = t.assemble("$dir/counter", r#"(module
+        (memory 1 1 shared)
+        (func (export "update") (param $base i32) (param $left i32)
+            (loop $again
+                (i32.store (local.get $base) (i32.add (i32.load (local.get $base)) (i32.const 1)))
+                (i32.store offset=4 (local.get $base) (i32.add (i32.load (local.get $base)) (i32.const 7)))
+                (i32.store offset=8 (local.get $base) (i32.xor (i32.load offset=4 (local.get $base)) (i32.const 17)))
+                (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
+                (br_if $again (local.tee $left (i32.sub (local.get $left) (i32.const 1))))))
+        (func (export "value") (param i32) (result i32) (i32.atomic.load (local.get 0))))"#)?
+    let lib = Library { module: "counter", options: ["--shared"] }
+    let body = r#"
+  let workers = if std.sys.Env.arg(0u64).is_some() { 2u64 } else { 1u64 }
+  let each = 65536i32 / workers.to_i32()
+  let memory = counter.shared_memory(1, 1)
+  let ready = std.sync.Barrier.new(workers)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(workers) { k =>
+      let i = counter.new_in(memory)
+      let _ = ready.wait()
+      counter.update(mut i, (k.to_i32() + 1) * 64, each)
+      counter.close_instance(move i)
+    }
+  }
+  let elapsed = std.perf.now_ns() - start
+  let i = counter.new_in(memory)
+  memory.release()
+  assert counter.value(mut i, 0) == 65536
+  for k in 0u64..workers {
+    let base = (k.to_i32() + 1) * 64
+    assert counter.value(mut i, base) == each
+    assert counter.value(mut i, base + 4) == each + 7
+    assert counter.value(mut i, base + 8) == ((each + 7) ^ 17i32)
+  }
+  counter.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
+}
+
+// Read the same input with either worker count. The low bit of each byte
+// selects one of two atomic counters. The checks cover both arms of the loop.
+priv fn Tools.sharing_bins(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_bins")?
+    let _ = t.assemble("$dir/counts", r#"(module
+        (memory 1 1 shared)
+        (func (export "classify") (param $n i32)
+            (loop $scan
+                (if (i32.and (i32.load8_u offset=16 (i32.and (local.get $n) (i32.const 16383))) (i32.const 1))
+                    (then (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1))))
+                    (else (drop (i32.atomic.rmw.add (i32.const 4) (i32.const 1)))))
+                (br_if $scan (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+        (func (export "read_count") (param i32) (result i32) (i32.atomic.load (local.get 0))))"#)?
+    let body = r#"
+  let workers = if std.sys.Env.arg(0u64).is_some() { 2u64 } else { 1u64 }
+  let each = 262144i32 / workers.to_i32()
+  let root = counts.new()
+  counts.write_bytes(mut root, 16, pattern())
+  let memory = counts.memory_handle(root)
+  let ready = std.sync.Barrier.new(workers)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(workers) { _ =>
+      let i = counts.new_in(memory)
+      let _ = ready.wait()
+      counts.classify(mut i, each)
+      counts.close_instance(move i)
+    }
+  }
+  let elapsed = std.perf.now_ns() - start
+  memory.release()
+  let a = counts.read_count(mut root, 0)
+  let b = counts.read_count(mut root, 4)
+  assert a == 131072 && b == 131072
+  counts.close_instance(move root)
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    let lib = Library { module: "counts", options: ["--shared"] }
+    program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
+}
+
+// Two shared memories of different widths. Keep initialization and the
+// byte comparison outside the timed loop, just as for decompression.
+priv fn Tools.sharing_copies(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_copies")?
+    let _ = t.assemble("$dir/bridge", r#"(module
+        (memory $src 2 2 shared)
+        (memory $dst i64 2 2 shared)
+        (func (export "transfer") (param $bytes i32) (param $left i32)
+            (loop $next
+                (memory.copy $dst $src (i64.const 0) (i32.const 0) (local.get $bytes))
+                (br_if $next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))"#)?
+    let body = r#"
+  let i = bridge.new()
+  let seed = pattern()
+  for k in 0i32..8i32 { bridge.write_bytes(mut i, k * 16384, seed) }
+  let small = !std.sys.Env.arg(0u64).is_some()
+  let size = if small { 4i32 } else { 131072i32 }
+  let count = if small { 200000i32 } else { 2048i32 }
+  let start = std.perf.now_ns()
+  bridge.transfer(mut i, size, count)
+  let elapsed = std.perf.now_ns() - start
+  let result = bridge.read_bytes_1(i, 0i64, size.to_i64())
+  assert result == bridge.read_bytes(i, 0, size)
+  bridge.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    let lib = Library { module: "bridge", options: ["--shared"] }
+    program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
+}
+
+// Each batch holds sixteen instances at once. They exchange a word through
+// one shared page and keep their own results until the batch is complete.
+priv fn Tools.sharing_instances(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_instances")?
+    let _ = t.assemble("$dir/buffer", r#"(module
+        (import "host" "inbox" (memory $in 1 200))
+        (import "host" "add" (func $add (param i32) (result i32)))
+        (memory $bus 1 1 shared)
+        (memory $out i64 1 4)
+        (data (memory $in) (i32.const 65534) "ok")
+        (func (export "publish") (param $k i32) (result i32)
+          (if (i32.ne (memory.grow $in (i32.const 1)) (i32.const 1)) (then unreachable))
+          (if (i64.ne (memory.grow $out (i64.const 3)) (i64.const 1)) (then unreachable))
+          (i32.store $in (i32.const 131068) (call $add (local.get $k)))
+          (memory.copy $bus $in (i32.const 0) (i32.const 131068) (i32.const 4))
+          (memory.copy $out $bus (i64.const 262140) (i32.const 0) (i32.const 4))
+          (i32.load $out (i64.const 262140)))
+        (func (export "receive") (result i32)
+          (i32.load $out (i64.const 262140))))"#)?
+    make_dir("$dir/buffer")?
+    write_text("$dir/buffer/imports.blood", r#"namespace buffer
+priv fn import_host_inbox() -> (i32, i32) { (1, 2) }
+priv fn import_host_add(mut m: [u8], mut g: G, k: i32) -> i32 {
+  assert m[65534..65536] == b"ok" && m[131071] == 0u8
+  m[0] = 1u8
+  k + 11
+}
+"#)?
+    let lib = Library { module: "buffer", options: ["--shared"] }
+    let body = r#"
+  let handle = buffer.shared_memory(1, 1)
+  let sum = 0u64
+  let start = std.perf.now_ns()
+  for _ in 0u64..32u64 {
+    let copies: Vec<buffer.Instance> = []
+    for k in 0u64..16u64 {
+      let i = buffer.new_in(handle)
+      assert buffer.publish(mut i, k.to_i32()) == k.to_i32() + 11
+      copies.push(move i)
+    }
+    for k in 0u64..16u64 {
+      let stored = buffer.receive(mut copies[k])
+      assert stored == k.to_i32() + 11
+      sum += stored.to_u64()
+    }
+    std.Vec.drain_with(move copies) { move i => buffer.close_instance(move i) }
+  }
+  let elapsed = std.perf.now_ns() - start
+  handle.release()
+  assert sum == 32u64 * 296u64
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    program(t.build_app(dir, lib, "", body, "")?, [])
+}
+
+/// The benchmark prints only the elapsed time of the operation, in ns.
+/// Instruction counts and memory cover the entire process and all workers.
+priv struct SharingRun {
+    name: str
+    app: Program
+    times: Vec<f64> = []
+    peaks: Vec<f64> = []
+    counts: Vec<f64> = []
+}
+
+priv fn SharingRun.take(mut r: SharingRun, u: Usage) fails { Failure } {
+    r.times.push(number(u.out.trim())? / 1e6)
+    r.peaks.push(u.peak_mb)
+    if u.minstr is .Some(n) { r.counts.push(n) }
+}
+
+priv fn median(mut samples: Vec<f64>) -> str {
+    let n = samples.len()
+    samples.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    fixed((samples[(n - 1) / 2] + samples[n / 2]) / 2.0, 3)
+}
+
+fn Tools.measure_sharing(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
+    let counter = t.sharing_counter()?
+    let bins = t.sharing_bins()?
+    let copies = t.sharing_copies()?
+    let runs = [
+        SharingRun { name: "zstd private", app: t.sharing_zstd(false)? }
+        SharingRun { name: "zstd shared", app: t.sharing_zstd(true)? }
+        SharingRun { name: "updates, one worker", app: counter.clone() }
+        SharingRun { name: "updates, two workers", app: counter.with(["two"]) }
+        SharingRun { name: "two counters, one worker", app: bins.clone() }
+        SharingRun { name: "two counters, two workers", app: bins.with(["two"]) }
+        SharingRun { name: "shared copies, 4 bytes", app: copies.clone() }
+        SharingRun { name: "shared copies, 128 KiB", app: copies.with(["pages"]) }
+        SharingRun { name: "16 instances sharing a page", app: t.sharing_instances()? }
+    ]
+    for round in 0..rounds {
+        for i in 0..runs.len() {
+            let k = (i + round) % runs.len()
+            let usage = t.measure(runs[k].app)?
+            runs[k].take(usage)?
+        }
+    }
+    say("Medians of $rounds runs per program")
+    say("| Work | Time (ms) | Instructions (millions) | Peak (MB) |")
+    say("|---|---:|---:|---:|")
+    for i in 0..runs.len() {
+        let ms = median(mut runs[i].times)
+        let count = if runs[i].counts.len() == rounds { median(mut runs[i].counts) } else { "unavailable" }
+        let peak = median(mut runs[i].peaks)
+        say("| ${runs[i].name} | $ms | $count | $peak |")
+    }
+}

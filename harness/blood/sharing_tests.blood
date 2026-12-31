@@ -323,8 +323,8 @@ priv fn import_host_swap(mut g: G, value: i32) -> i32 {
     }
 }
 
-// The complete scripts still run in every ordinary mode. Run the modules
-// with one shared memory a second time through the locking path.
+// Replay selected modules under the lock. The complete scripts still
+// run in every ordinary mode.
 priv fn shared_part(move script: Test, selected: Vec<u64>) -> Test {
     let n = 0u64
     let steps: Vec<Step> = []
@@ -354,6 +354,35 @@ test "the shared modules in both atomic instruction suites" {
     }
 }
 
+test "fixed memory32 and memory64 scripts agree in every shared layout" {
+    provide { Machine } {
+        let t = tools()
+        let mode = "shared_layouts"
+        let scripts = t.own_tests(["memories", "wide"], mode)?
+        assert scripts.len() == 2
+        // Pick self-contained modules with at least two explicit maxima.
+        // The others exercise imports, implicit limits or validation.
+        let selected: Vec<Test> = []
+        for s in scripts {
+            selected.push(shared_part(s.clone(), if s.name == "wide" { [1, 2] } else { [1] }))
+        }
+        let tests = shared_cases(selected, t.programs("scripts_shared_layouts"))?
+        assert tests.len() == 2
+        for flags in [["--shared", "--strict"].to_vec(), ["--shared", "--strict", "--restructure", "--state-machines", "--x64"].to_vec()] {
+            let outcomes = t.run_tests(Mode { name: mode.clone(), arguments: flags.clone() }, tests)?
+            assert outcomes.len() == tests.len()
+            for i in 0..outcomes.len() {
+                let o = outcomes[i]
+                if !o.failures.is_empty() { warn("${tests[i].name} ${o.failures[0]}") }
+                assert o.failures.is_empty() && o.skipped.is_empty()
+                // Two eligible memories give three layouts, three give seven.
+                if tests[i].name == "wide" { assert o.passed == 85 * 3 + 9 * 7 }
+                else { assert o.passed == 78 * 3 }
+            }
+        }
+    }
+}
+
 test "SIMD loads and stores on shared memory produce the same results and traps" {
     provide { Machine } {
         let t = tools()
@@ -376,7 +405,7 @@ test "SIMD loads and stores on shared memory produce the same results and traps"
                 if step.kind == "assert_invalid" || step.kind == "assert_malformed" { continue }
                 if step.kind == "module" {
                     let .Some(path) = scripts[i].binary(step) else { fail Failure { message: "expected a binary module" } }
-                    let .Some(wasm) = share_memory(read_bytes(path)?, true)? else { fail Failure { message: "$path: expected one local memory" } }
+                    let .Some(wasm) = share_fixture(read_bytes(path)?)? else { fail Failure { message: "$path: expected one local memory" } }
                     write_bytes(path, wasm)?
                     modules += 1
                 }
@@ -509,6 +538,122 @@ layer Respond(memory: requests.SharedMemory): requests.Callbacks {
     }
 }
 
+test "wasmify requests keep their unsigned ABI addresses in a shared memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_callbacks_wide")?
+        let _ = t.assemble("$dir/wide_request", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") i64 32769 32769 shared)
+            (func (export "wasm_alloc") (param i32) (result i32) (i32.const 0x80000020))
+            (func (export "ask") (result i64)
+                (call $invoke (i32.const 5) (i32.const 8) (i32.const 0x80000010) (i32.const 3))))"#)?
+        let definitions = r#"
+layer Reply: wide_request.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    assert object == 5 && method == 8 && request == b"ask"
+    b"yes".to_vec()
+  }
+}
+"#
+        let body = r#"
+  let a = wide_request.new()
+  let h = wide_request.memory_handle(a)
+  let b = wide_request.new_in(h)
+  h.release()
+  wide_request.write_bytes(mut a, 0x80000010i64, b"ask")
+  provide { Reply } {
+    assert wide_request.ask(mut b).to_u64() == 0x8000002000000003u64
+  }
+  assert wide_request.read_bytes(a, 0x80000020i64, 3) == b"yes"
+  wide_request.close_instance(move b)
+  wide_request.close_instance(move a)
+"#
+        let lib = Library { module: "wide_request", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, definitions, body, "")?, []))?
+    }
+}
+
+test "wasmify uses private requests and answers while the allocator counts shared calls" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_callbacks")?
+        let _ = t.assemble("$dir/requests", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory $local (export "memory") 1 2)
+            (memory $counter i64 1 1 shared)
+            (func (export "wasm_alloc") (param i32) (result i32)
+                (drop (i32.atomic.rmw.add $counter (i64.const 0) (i32.const 1)))
+                (drop (memory.grow $local (i32.const 1)))
+                (i32.const 65535))
+            (func (export "ask") (result i64)
+                (call $invoke (i32.const 1) (i32.const 2) (i32.const 0) (i32.const 3))))"#)?
+        let source = r#"
+layer Echo: requests.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> { request.to_vec() }
+}
+"#
+        let body = r#"
+  let a = requests.new()
+  let h = requests.memory_handle(a)
+  let b = requests.new_in(h)
+  h.release()
+  requests.write_bytes(mut a, 0, b"one")
+  requests.write_bytes(mut b, 0, b"two")
+  provide { Echo } {
+    assert requests.ask(mut a) == (65535i64 << 32 | 3i64)
+    assert requests.memory_pages(b) == 1 && requests.read_bytes_1(b, 0, 4) == [1u8, 0, 0, 0]
+    assert requests.ask(mut b) == (65535i64 << 32 | 3i64)
+  }
+  assert requests.bytes(a, 65535, 3) == b"one" && requests.bytes(b, 65535, 3) == b"two"
+  assert requests.read_bytes_1(a, 0, 4) == [2u8, 0, 0, 0]
+  requests.close_instance(move b)
+  requests.close_instance(move a)
+"#
+        let lib = Library { module: "requests", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
+test "WASI sees the first memory32 even with a private memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wasi_private64")?
+        let wat = r#"(module
+            (import "wasi_snapshot_preview1" "args_sizes_get" (func $sizes (param i32 i32) (result i32)))
+            (memory $host (export "memory") 1 2 shared)
+            (memory $work i64 1 2)
+            (data (memory $host) (i32.const 0) "12345678!")
+            (data (memory $work) (i64.const 0) "unchanged")
+            (func (export "sizes") (result i32)
+                (call $sizes (i32.const 0) (i32.const 4))))"#
+        let _ = t.assemble("$dir/session", wat)?
+        let body = r#"
+  let i = session.new()
+  provide { session.Wasi.Nothing } {
+    assert session.sizes(mut i) == 0
+  }
+  assert session.read_bytes(i, 0, 9) == [0u8, 0, 0, 0, 0, 0, 0, 0, 33]
+  assert session.bytes_1(i, 0, 9) == b"unchanged"
+  session.close_instance(move i)
+"#
+        let lib = Library { module: "session", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+        // An export of a later index still denotes the first memory.
+        let alias = t.scratch("wasi_alias")?
+        let repeated = wat.replace(r#"(memory $host (export "memory") 1 2 shared)"#, r#"
+            (import "env" "m" (memory $host 1 2 shared))
+            (import "env" "m" (memory $alias 1 2 shared))
+            (export "memory" (memory $alias))"#)
+        let _ = t.assemble("$alias/session", repeated)?
+        let through_alias = body.replace("session.bytes_1(", "session.bytes_2(").replace("session.read_bytes(", "session.read_bytes_1(")
+        run(program(t.build_app(alias, lib, "", through_alias, "")?, []))?
+        let wide = t.assemble("$dir/wide", wat.replace("1 2 shared", "i64 1 2 shared").replace("(i32.const 0) \"12345678!\"", "(i64.const 0) \"12345678!\""))?
+        let made = t.translate(wide, ["--shared"])?
+        assert !made.ok && made.err.contains("WASI with a 64-bit memory")
+    }
+}
+
 test "WASI file descriptors and directory permissions stay local while their I/O buffers are shared" {
     provide { Machine } {
         let t = tools()
@@ -553,6 +698,120 @@ test "WASI file descriptors and directory permissions stay local while their I/O
 "#
         let lib = Library { module: "files", options: ["--shared"] }
         run(program(t.build_app(dir, lib, source, body, "")?, []))?
+    }
+}
+
+test "a WASI worker can publish file bytes without sharing its I/O buffers or directories" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_files")?
+        let wat = read_text(t.fixture("files.wat"))?.replace("(memory (export \"memory\") 1)", r#"
+  (memory $local (export "memory") 1)
+  (memory $wire i64 1 1 shared)
+  (func (export "publish") (param i32)
+    (memory.copy $wire $local (i64.const 3000) (i32.const 3000) (local.get 0)))
+"#)
+        let _ = t.assemble("$dir/files", wat)?
+        let body = r#"
+  provide { files.Wasi.Nothing, std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("data")?
+    std.sys.Fs.write("data/log", b"hello")?
+    let a = files.new([files.Directory { name: "/", path: "data", writable: false }])
+    let h = files.memory_handle(a)
+    let b = files.new_in(h)
+    h.release()
+    files.write_bytes(mut b, 3000, b"local")
+    files.write_bytes_1(mut b, 3000, b".....")
+    let fd = open(mut a, 3, "log", 0)
+    assert fd == 4 && read(mut a, fd) == "hello"
+    assert open(mut b, 3, "log", 0) != 4 && files.close(mut b, fd) == 8
+    assert files.read_bytes_1(b, 3000, 5) == b"....."
+    let length = number(a)
+    files.publish(mut a, length)
+    files.close_instance(move a)
+    assert files.read_bytes_1(b, 3000, 5) == b"hello"
+    assert files.bytes(b, 3000, 5) == b"local"
+    files.close_instance(move b)
+  }
+"#
+        let lib = Library { module: "files", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, FILE_HELPERS, body, "")?, []))?
+    }
+}
+
+test "active segments stop at the first error and keep earlier shared writes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("ordered_segments")?
+        // The first two segments follow linking.wast. On a five-page
+        // import, the first one fits and the second crosses the end.
+        let _ = t.assemble("$dir/setup", r#"(module
+            (import "host" "mem" (memory $m 1 6 shared))
+            (import "host" "offset" (global $at i64))
+            (import "host" "limit" (global $end i32))
+            (memory $alias 1 6 shared)
+            (memory $other i64 1 1 shared)
+            (memory $scratch 1 1)
+            (data (memory $m) (i32.const 0) "abc")
+            (data (memory $m) (i32.const 327670) "zzzzzzzzzzzzzzzzzz")
+            (data (memory $alias) (i32.const 3) "d")
+            (data (memory $other) (global.get $at) "hi")
+            (data (memory $alias) (i32.const 4) "e")
+            (data (memory $scratch) (global.get $end) "")
+            (data (memory $alias) (i32.const 5) "f")
+            (func (export "install_data") (result i32) (i32.const 13)))"#)?
+        make_dir("$dir/setup")?
+        // A trap ends the process. Invoke the very same installer here
+        // and observe its status before the constructor asserts success.
+        write_text("$dir/setup/imports.blood", r#"namespace setup
+priv fn import_host_mem() -> (i32, i32) { (6, 6) }
+priv fn import_host_offset() -> i64 { 65534 }
+priv fn import_host_limit() -> i32 { 65536 }
+pub fn probe(m: SharedMemory, other: SharedMemory, at: i64, end: i32) -> bool {
+  let i = Instance { mem: [], g: G {
+    pages: m.pages(), max_pages: 6, shared: m.share(), shared1: m.share(), shared2: other.share()
+    m3: std.Vec.zeroed_u8(65536u64), pages3: 1, max_pages3: 1, g0: at, g1: end
+  } }
+  let ok = install_data(mut i.mem, mut i.g)
+  close_instance(move i)
+  ok
+}
+pub fn inspect(m: SharedMemory, at: u64, size: u64) -> Vec<u8> {
+  shared_read(m, at, size)
+}
+"#)?
+        let body = r#"
+  let m = setup.shared_memory(5, 6)
+  let other = setup.shared_memory_for(1, 1, true)
+  if (std.sys.Env.arg(0u64) ?? "") == "trap" {
+    setup.close_instance(setup.new_in(m, m, other))
+  }
+  assert !setup.probe(m, other, 0, 0)
+  assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 0, 0, 0]
+  assert setup.inspect(m, 327670, 10) == std.Vec.zeroed_u8(10u64)
+  assert m.grow(1) == 5
+  for at in [65535i64, -1i64, 4294967296i64] {
+    assert !setup.probe(m, other, at, 0)
+    assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 100, 0, 0]
+    assert setup.inspect(other, 65535, 1) == [0u8]
+  }
+  assert !setup.probe(m, other, 65534, 65537)
+  assert setup.inspect(m, 0, 6) == [97u8, 98, 99, 100, 101, 0]
+  assert setup.inspect(other, 65534, 2) == b"hi"
+  let i = setup.new_in(m, m, other)
+  m.release()
+  other.release()
+  assert setup.read_bytes_1(i, 0, 6) == b"abcdef"
+  assert setup.read_bytes(i, 327670, 18) == b"zzzzzzzzzzzzzzzzzz"
+  assert setup.install_data_(mut i) == 13
+  setup.close_instance(move i)
+"#
+        let lib = Library { module: "setup", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["trap"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        assert !result[1].ok && !result[1].late
     }
 }
 
@@ -896,6 +1155,101 @@ test "grouped atomic updates return the old values and check each address" {
     }
 }
 
+test "a short loop can take either arm while holding one memory and must still let a peer run" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_loop_choice")?
+        let wasm = t.assemble("$dir/tally", r#"(module
+            (memory $a 1 1 shared)
+            (memory $b 1 1 shared)
+            (func (export "classify") (param $n i32)
+                (loop $scan
+                    (if (i32.and (i32.load8_u $a offset=16 (i32.and (local.get $n) (i32.const 16383))) (i32.const 1))
+                        (then (drop (i32.atomic.rmw.add $a (i32.const 0) (i32.const 1))))
+                        (else (drop (i32.atomic.rmw.add $a (i32.const 4) (i32.const 1)))))
+                    (br_if $scan (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+            (func (export "poll") (result i32)
+                (loop $scan
+                    (if (i32.eqz (i32.atomic.load $a (i32.const 8)))
+                        (then (i32.atomic.store $a (i32.const 12) (i32.const 1)))
+                        (else (i32.atomic.store $a (i32.const 12) (i32.const 2))))
+                    (br_if $scan (i32.eqz (i32.atomic.load $a (i32.const 8)))))
+                (i32.atomic.load $a (i32.const 8)))
+            (func (export "both") (param $n i32)
+                (loop $scan
+                    (if (i32.and (i32.load8_u $a offset=16 (local.get $n)) (i32.const 1))
+                        (then (drop (i32.atomic.rmw.add $a (i32.const 0) (i32.const 3))))
+                        (else (drop (i32.atomic.rmw.add $b (i32.const 0) (i32.const 5)))))
+                    (br_if $scan (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))))"#)?
+        let lib = Library { module: "tally", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "while again && left > 0") == 2
+        let body = r#"
+  let a = tally.shared_memory(1, 1)
+  let b = tally.shared_memory(1, 1)
+  let root = tally.new_in(a, b)
+  tally.write_bytes(mut root, 16, pattern())
+  provide { std.tasks.PoolTasks } {
+    let answers = std.tasks.run_workers(2) { worker =>
+      let i = tally.new_in(a, b)
+      tally.classify(mut i, 4097)
+      let reply = 0i32
+      if worker == 0 {
+        reply = tally.poll(mut i)
+      } else {
+        let start = std.sync.wait_clock_ns()
+        while tally.read_bytes(i, 12, 1)[0] == 0 {
+          assert std.sync.wait_clock_ns() - start < 5000000000u64
+        }
+        tally.write_bytes(mut i, 8, [42u8])
+      }
+      tally.close_instance(move i)
+      reply
+    }
+    assert answers[0] == 42
+  }
+  a.release()
+  b.release()
+  let counts = tally.read_bytes(root, 0, 8)
+  assert std.bytes.load_u32_le(counts, 0) == 4096
+  assert std.bytes.load_u32_le(counts, 4) == 4098
+  tally.both(mut root, 10)
+  assert std.bytes.load_u32_le(tally.read_bytes(root, 0, 4), 0) == 4111
+  assert std.bytes.load_u32_le(tally.read_bytes_1(root, 0, 4), 0) == 25
+  tally.close_instance(move root)
+"#
+        let app = t.build_app(dir, lib, "", body, "")?
+        let ran = t.batch([program(app, [])], LIMIT)?
+        assert ran[0].ok && !ran[0].late
+    }
+}
+
+test "both arms and the branch back count against a shared loop's limit" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_loop_budget")?
+        for stores in [14u64, 15u64] {
+            let wat = r#"(module (memory 1 1 shared)
+                (func (export "repeat") (param $n i32)
+                    (loop $again
+                        (if (i32.load8_u (i32.const 0)) (then
+"#
+            for n in 0..stores { wat.push("(i32.store8 (i32.const $n) (i32.const 0))\n") }
+            wat.push(") (else\n")
+            for n in 0..stores { wat.push("(i32.store8 (i32.const $n) (i32.const 1))\n") }
+            wat.push(r#"))
+                        (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))))"#)
+            let wasm = t.assemble("$dir/loop$stores", wat)?
+            let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+            // Load, choice, both arms, decrement and branch make 32 or
+            // 34 statements. Only the first loop fits twice under one lock.
+            assert code.contains("while again && left > 0") == (stores == 14)
+            if stores == 14 { assert code.contains("let left = 2u32") }
+            assert count(code, "st8_held(") == stores * 2
+        }
+    }
+}
+
 test "a worker polling a shared value releases the lock between short runs" {
     provide { Machine } {
         let t = tools()
@@ -1025,6 +1379,38 @@ test "vectors share the lock and check only the bytes of an individual lane" {
     }
 }
 
+test "local scalar operands fit in one lock without delaying a shared read" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_operands")?
+        let wat = "(module (memory 1 1 shared) (func (export \"stores\") (param i32 i32)\n"
+        for n in 0u64..32u64 {
+            wat.push("(i32.store offset=${n * 4} (i32.add (local.get 0) (i32.const 3)) (i32.add (local.get 1) (i32.const $n)))\n")
+        }
+        wat.push(r#")
+            (func (export "order") (param $at i32)
+                (i32.store (local.get $at) (local.tee $at (i32.add (local.get $at) (i32.const 4))))
+                (i32.store (local.get $at) (i32.add
+                    (i32.load (i32.const 0))
+                    (i32.atomic.rmw.add (i32.const 0) (i32.const 9))))))"#)
+        let wasm = t.assemble("$dir/operands", wat)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 2
+        let body = r#"
+  let i = operands.new()
+  operands.stores(mut i, 20, 100)
+  let data = operands.read_bytes(i, 23, 128)
+  for n in 0u64..32u64 { assert std.bytes.load_u32_le(data, n * 4) == 100 + n.to_u32() }
+  operands.order(mut i, 0)
+  let pair = operands.read_bytes(i, 0, 8)
+  assert std.bytes.load_u32_le(pair, 0) == 13 && std.bytes.load_u32_le(pair, 4) == 8
+  operands.close_instance(move i)
+"#
+        let lib = Library { module: "operands", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a long run of stores still shares one lock after too many pairs to expand" {
     provide { Machine } {
         let t = tools()
@@ -1041,6 +1427,7 @@ test "a long run of stores still shares one lock after too many pairs to expand"
         wat.push("))")
         let wasm = t.assemble("$dir/buffer", wat)?
         let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "lock.visible_bytes()") > 128
         assert code.contains("st8_in(g.shared") && count(code, "st16_held(") == 3
         let body = r#"
   let a = buffer.new()
@@ -1059,17 +1446,158 @@ test "a long run of stores still shares one lock after too many pairs to expand"
     }
 }
 
+test "a block entrance can share a lock but a branch must still bypass later writes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_entrance")?
+        let wasm = t.assemble("$dir/route", r#"(module
+            (memory 1 1)
+            (memory $bus 1 1 shared)
+            (func (export "send") (param i32) (result i32)
+                (local $old i32)
+                (i32.store $bus (i32.const 0) (i32.const 17))
+                (block $out
+                    (block $in
+                        (local.set $old (i32.atomic.rmw.add $bus (i32.const 0) (i32.const 3)))
+                        (br_table $in $out (local.get 0)))
+                    (i32.store $bus (i32.const 0) (i32.const 42)))
+                (local.get $old)))"#)?
+        let lib = Library { module: "route", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "lock.visible_bytes()") == 1
+        assert count(code, "st32_held(") == 1 && count(code, "st32_in(") == 1
+        let body = r#"
+  let a = route.new()
+  assert route.send(mut a, 0) == 17 && route.read_bytes_1(a, 0, 1)[0] == 42
+  assert route.send(mut a, 1) == 17 && route.read_bytes_1(a, 0, 1)[0] == 20
+  assert route.bytes(a, 0, 1)[0] == 0
+  route.close_instance(move a)
+"#
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "a shared choice starts a group and both arms count toward its lock budget" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_choice")?
+        let wat = r#"(module (memory 1 1 shared) (memory 1 1 shared)
+            (func (export "run") (param i32)
+                (if (local.get 0) (then
+"#
+        // The group holds 64 statements counting the choice, both arms and
+        // the final two stores. The following load needs a fresh lock.
+        for n in 0u64..36u64 { wat.push("(i32.store8 1 (i32.const $n) (i32.const 17))\n") }
+        wat.push(") (else\n")
+        for n in 0u64..25u64 { wat.push("(i32.store8 1 (i32.const $n) (i32.const 23))\n") }
+        wat.push(r#"))
+                (i32.store8 1 (i32.const 36) (i32.const 42))
+                (i32.store8 1 (i32.const 37) (i32.const 43))
+                (i32.store8 0 (i32.const 0) (i32.load8_u 1 (i32.const 0)))))"#)
+        let wasm = t.assemble("$dir/choice", wat)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared1.state.with_mutex") == 1
+        assert count(code, "st8_held(") == 63
+        assert count(code, "ld8u_in(g.shared1") == 1
+        let body = r#"
+  let i = choice.new()
+  choice.run(mut i, 1)
+  assert choice.read_bytes(i, 0, 1)[0] == 17
+  choice.run(mut i, 0)
+  assert choice.read_bytes(i, 0, 1)[0] == 23
+  let data = choice.read_bytes_1(i, 0, 38)
+  assert data[24] == 23 && data[25] == 17 && data[35] == 17
+  assert data[36] == 42 && data[37] == 43
+  choice.close_instance(move i)
+"#
+        let lib = Library { module: "choice", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "the arms of a shared lock group use only their enclosing block" {
+    provide { Machine } {
+        let wat = "(module (memory 1 1 shared) (func (export \"write\") (param i32)\n"
+        // Counting each arm separately would spend 240 blocks on 80 locks.
+        for n in 0u64..80u64 {
+            wat.push("(i32.store8 (i32.const $n) (i32.const 1))
+                (if (local.get 0)
+                    (then (i32.store8 (i32.const 80) (i32.const 2))
+                          (i32.store8 (i32.const 81) (i32.const 3))
+                          (i32.store8 (i32.const 82) (i32.const 4)))
+                    (else (i32.store8 (i32.const 80) (i32.const 5))
+                          (i32.store8 (i32.const 81) (i32.const 6))
+                          (i32.store8 (i32.const 82) (i32.const 7))))
+                (drop (memory.size))\n")
+        }
+        wat.push("(i32.store16 (i32.const 84) (i32.const 8)) (i32.store16 (i32.const 86) (i32.const 9))))")
+        let code = tools().code("shared_arms", wat, ["--shared"])?
+        assert count(code, "lock.visible_bytes()") == 81
+        assert count(code, "st16_held(") == 2
+    }
+}
+
+test "hundreds of shared handles fit in the two constructors" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_handles")?
+        // Private memory 0 keeps the handle indices different from the
+        // Wasm indices. The last active segment needs a run-time size.
+        let wat = r#"(module (import "host" "offset" (global $at i32))
+            (import "host" "own" (memory 1 1))
+            (import "host" "link" (memory 1 2 shared))
+            (import "host" "link" (memory 1 2 shared))
+"#
+        let args = "h, h"
+        for _ in 2..256 {
+            wat.push("(memory 1 2 shared)\n")
+            args.push(", h")
+        }
+        wat.push(r#" (data (memory 256) (global.get $at) "XY")
+            (func (export "relay") (result i32)
+                (i32.store 1 (i32.const 0) (i32.const 17))
+                (memory.copy 256 1 (i32.const 4) (i32.const 0) (i32.const 4))
+                (i32.load 256 (i32.const 4))))"#)
+        let _ = t.assemble("$dir/crowd", wat)?
+        make_dir("$dir/crowd")?
+        write_text("$dir/crowd/imports.blood", r#"namespace crowd
+priv fn import_host_offset() -> i32 { 65534i32 }
+priv fn import_host_own() -> (i32, i32) { (1, 1) }
+priv fn import_host_link() -> (i32, i32) { (1, 2) }
+"#)?
+        let body = r#"
+  let a = crowd.new()
+  assert crowd.relay(mut a) == 17
+  assert crowd.read_bytes_2(a, 0, 1)[0] == 17u8
+  assert crowd.read_bytes_3(a, 0, 1)[0] == 0u8
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 0u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.write_bytes_256(mut a, 65534, b"--")
+  let h = crowd.memory_handle_256(a)
+  let b = crowd.new_in(ARGS)
+  h.release()
+  assert crowd.relay(mut b) == 17
+  crowd.close_instance(move b)
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 17u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.close_instance(move a)
+"#.replace("ARGS", args)
+        let lib = Library { module: "crowd", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "hundreds of computed segment offsets fit in new_in and the lock is released before start" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_initializers")?
-        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared)
+        let wat = r#"(module (import "host" "offset" (global i32)) (memory 1 1 shared) (memory 1 1 shared)
             (data (i32.const 0) "Z")
             (data "P")
 "#
         for n in 0u64..560u64 {
             let byte = if n % 2 == 0 { "A" } else { "a" }
-            wat.push("(data (i32.add (global.get 0) (i32.const $n)) \"$byte\")\n")
+            wat.push("(data (memory ${n % 2}) (i32.add (global.get 0) (i32.const $n)) \"$byte\")\n")
         }
         wat.push(r#" (data (i32.const 560) "B")
           (func $start
@@ -1080,7 +1608,13 @@ test "hundreds of computed segment offsets fit in new_in and the lock is release
         make_dir("$dir/setup")?
         write_text("$dir/setup/imports.blood", "namespace setup\npriv fn import_host_offset() -> i32 { 1i32 }\n")?
         let body = r#"
-  let i = setup.new()
+  let separate = setup.new()
+  assert setup.read_bytes(separate, 1, 4) == [65u8, 0, 65, 0]
+  assert setup.read_bytes_1(separate, 1, 4) == [0u8, 97, 0, 97]
+  setup.close_instance(move separate)
+  let h = setup.shared_memory(1, 1)
+  let i = setup.new_in(h, h)
+  h.release()
   assert setup.read_bytes(i, 0, 1) == b"Z"
   let data = setup.read_bytes(i, 1, 559)
   for n in 0u64..559u64 { assert data[n] == b"Aa"[n % 2] }
@@ -1123,6 +1657,25 @@ test "a scoped fork borrows a handle before creating its own instance" {
     }
 }
 
+test "a shared view cannot escape the lock that lent it" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_escape")?
+        let wasm = t.assemble("$dir/source", "(module (memory 1 2 shared))")?
+        run(program(t.converter(), [wasm, "-o", "$dir/source", "--shared"]))?
+        let build = t.prepare_workspace(dir, ["source"], r#"namespace app
+pub fn main() {
+  let h = source.shared_memory(1, 2)
+  let bytes = h.state.with_mutex { mut lock => lock.visible_bytes() }
+  assert bytes.len() == 65536
+  h.release()
+}
+"#)?
+        let done = finish(build)?
+        assert !done.ok && done.err.contains("view_escapes")
+    }
+}
+
 test "a shareable handle still requires release" {
     provide { Machine } {
         let t = tools()
@@ -1141,18 +1694,23 @@ pub fn main() {
     }
 }
 
+priv fn Tools.shared_example(t: Tools, name: str, heading: str) needs { Machine } fails { Failure } {
+    let dir = t.scratch("shared_readme_$name")?
+    let readme = read_text(t.at("README.md"))?
+    let .Some((_, section)) = cut(readme, "$heading\n") else { fail Failure { message: "missing $heading section" } }
+    let .Some((_, module)) = cut(section, "```wat\n") else { fail Failure { message: "missing $name module" } }
+    let .Some((_, example)) = cut(module, "```blood\n") else { fail Failure { message: "missing $name example" } }
+    let _ = t.assemble("$dir/$name", module.split("```")[0])?
+    let lib = Library { module: name.clone(), options: ["--shared"] }
+    run(program(t.build_app(dir, lib, "", example.split("```")[0], "")?, []))?
+}
+
 test "the shared counter example in the README runs as written" {
-    provide { Machine } {
-        let t = tools()
-        let dir = t.scratch("shared_readme")?
-        let readme = read_text(t.at("README.md"))?
-        let .Some((_, threads)) = cut(readme, "### Threads\n") else { fail Failure { message: "missing Threads section" } }
-        let .Some((_, module)) = cut(threads, "```wat\n") else { fail Failure { message: "missing counter module" } }
-        let .Some((_, example)) = cut(module, "```blood\n") else { fail Failure { message: "missing counter example" } }
-        let _ = t.assemble("$dir/bank", module.split("```")[0])?
-        let lib = Library { module: "bank", options: ["--shared"] }
-        run(program(t.build_app(dir, lib, "", example.split("```")[0], "")?, []))?
-    }
+    provide { Machine } { tools().shared_example("bank", "### Threads")? }
+}
+
+test "the two shared handles in the README carry a message across instances" {
+    provide { Machine } { tools().shared_example("router", "#### Sharing several memories")? }
 }
 
 test "only the selected memory and file helpers take names away from exports" {
@@ -1174,17 +1732,973 @@ test "only the selected memory and file helpers take names away from exports" {
     }
 }
 
+test "copies and growth keep a shared memory32 separate from two private memories" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_mixed")?
+        let _ = t.assemble("$dir/mixed", r#"(module
+            (memory $bus 1 3 shared)
+            (memory $work i64 1 2)
+            (memory $aux 1 1)
+            (data (memory $bus) (i32.const 64) "one")
+            (data (memory $work) (i64.const 64) "two")
+            (data (memory $bus) (i32.const 65) "\00")
+            (data (memory $aux) (i32.const 64) "aux")
+            (data $part "part")
+            (func (export "publish") (param $v i32) (result i32) (local $old i32)
+                (i32.store $work (i64.const 0) (local.get $v))
+                (local.set $old (i32.atomic.rmw.add $work (i64.const 0) (i32.const 5)))
+                (memory.init $work $part (i64.const 4) (i32.const 0) (i32.const 4))
+                (memory.fill $work (i64.const 8) (i32.const 33) (i64.const 8))
+                (v128.store $work (i64.const 16) (v128.load $work (i64.const 0)))
+                (memory.copy $work $work (i64.const 20) (i64.const 16) (i64.const 16))
+                (memory.copy $aux $work (i32.const 0) (i64.const 20) (i32.const 16))
+                (memory.copy $bus $aux (i32.const 0) (i32.const 0) (i32.const 16))
+                (local.get $old))
+            (func (export "send") (param i32 i64 i32)
+                (memory.copy $bus $work (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "receive") (param i64 i32 i32)
+                (memory.copy $work $bus (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "grow_local") (param i64) (result i64) (memory.grow $work (local.get 0)))
+            (func (export "grow_aux") (param i32) (result i32) (memory.grow $aux (local.get 0)))
+            (func (export "grow_bus") (result i32) (memory.grow $bus (i32.const 1)))
+            (func (export "local_pages") (result i64) (memory.size $work))
+            (func (export "bus_pages") (result i32) (memory.size $bus))
+            (func (export "check_value") (param i32) (result i32)
+                (memory.atomic.wait32 $bus (i32.const 0) (local.get 0) (i64.const 0)))
+            (func (export "private_wait") (result i32)
+                (memory.atomic.wait32 $work (i64.const 0) (i32.const 0) (i64.const 0)))
+            (func (export "private_notify") (param i64) (result i32)
+                (memory.atomic.notify $work (local.get 0) (i32.const -1))))"#)?
+        let body = r#"
+  let a = mixed.new()
+  let h = mixed.memory_handle(a)
+  let b = mixed.new_in(h)
+  h.release()
+  if std.sys.Env.arg(0u64) is .Some(mode) {
+    if mode == "send_source" { mixed.send(mut a, 0, 65533, 4) }
+    if mode == "send_dest" { mixed.send(mut a, 65533, 0, 4) }
+    if mode == "receive_source" { mixed.receive(mut a, 0, 65533, 4) }
+    if mode == "receive_dest" { mixed.receive(mut a, 65533, 0, 4) }
+    if mode == "notify" { let _ = mixed.private_notify(mut a, 65536) }
+    if mode == "wait" { let _ = mixed.private_wait(mut a) }
+    if mode == "host_read" { let _ = mixed.read_bytes_1(a, 65536, 1) }
+    if mode == "host_write" { mixed.write_bytes_1(mut a, 65536, [1u8]) }
+    if mode == "empty" { mixed.receive(mut a, 65537, 65536, 0) }
+    if mode == "high" { mixed.send(mut a, 0, 4294967296, 4) }
+  } else {
+    assert mixed.read_bytes(a, 64, 3) == [111u8, 0, 101]
+    assert mixed.bytes_1(a, 64, 3) == b"two" && mixed.bytes_2(b, 64, 3) == b"aux"
+    assert mixed.publish(mut a, 37) == 37
+    assert mixed.check_value(mut b, 42) == 2 && mixed.check_value(mut b, 37) == 1
+    assert mixed.read_bytes(b, 4, 12) == b"part!!!!!!!!"
+    assert mixed.bytes_1(b, 0, 1)[0] == 0 && mixed.bytes_2(b, 0, 1)[0] == 0
+    assert mixed.publish(mut b, 55) == 55 && mixed.check_value(mut a, 60) == 2
+    assert mixed.bytes_1(a, 0, 1)[0] == 42 && mixed.bytes_2(a, 0, 1)[0] == 42
+    assert mixed.private_notify(mut b, 0) == 0
+    assert mixed.bytes_1(a, 65536, 0).is_empty()
+    mixed.write_bytes_1(mut a, 65536, [])
+    mixed.receive(mut a, 65536, 65536, 0)
+    assert mixed.grow_local(mut a, -1i64) == -1 && mixed.grow_local(mut a, 4294967297i64) == -1
+    assert mixed.grow_aux(mut a, -1) == -1 && mixed.memory_pages_2(a) == 1
+    assert mixed.grow_local(mut a, 1) == 1 && mixed.grow_local(mut a, 1) == -1
+    assert mixed.local_pages(mut a) == 2 && mixed.local_pages(mut b) == 1
+    assert mixed.bus_pages(mut a) == 1 && mixed.grow_bus(mut b) == 1 && mixed.bus_pages(mut a) == 2
+    mixed.receive(mut a, 65536, 0, 16)
+    mixed.send(mut a, 131056, 65536, 16)
+    assert mixed.read_bytes(b, 131056, 16) == mixed.read_bytes_1(b, 0, 16)
+    mixed.receive(mut a, 0, 0, 131072)
+    assert mixed.read_bytes_1(a, 0, 131072) == mixed.read_bytes(b, 0, 131072)
+  }
+  mixed.close_instance(move a)
+  mixed.close_instance(move b)
+"#
+        let lib = Library { module: "mixed", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        for mode in ["send_source", "send_dest", "receive_source", "receive_dest", "notify", "wait", "host_read", "host_write", "empty", "high"] {
+            assert !finish(program(app, [mode.clone()]))?.ok
+        }
+    }
+}
+
+test "a linked client keeps its imported private memory and object heap separate from memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_private_import")?
+        let owner = t.assemble("$dir/bus", "(module (memory (export \"channel\") i64 65537 65537 shared))")?
+        let user = t.assemble("$dir/client", r#"(module
+            (type $cell (struct (field i32)))
+            (import "bus" "channel" (memory $wire i64 65537 65537 shared))
+            (import "host" "buffer" (memory $buf 1 3))
+            (import "host" "start" (global $at i32))
+            (data (memory $buf) (global.get $at) "local")
+            (data (memory $wire) (i64.const 4294967304) "wire")
+            (func (export "publish") (param $v i32) (result i32)
+                (local $keep (ref $cell))
+                (local.set $keep (struct.new $cell (i32.load $buf (global.get $at))))
+                (i32.store $buf (global.get $at) (local.get $v))
+                (memory.copy $wire $buf (i64.const 4294967296) (global.get $at) (i32.const 4))
+                (drop (struct.new $cell (i32.const 17)))
+                (struct.get $cell 0 (local.get $keep)))
+            (func (export "receive") (result i32)
+                (memory.copy $buf $wire (i32.const 8) (i64.const 4294967296) (i32.const 4))
+                (i32.atomic.load $buf (i32.const 8)))
+            (func (export "probe") (param i64) (result i32)
+                (memory.atomic.wait64 $wire offset=4294967296 (i64.const 0) (local.get 0) (i64.const 0)))
+            (func (export "more") (result i32) (memory.grow $buf (i32.const 1)))
+            (func (export "size") (result i64) (memory.size $wire)))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/bus"]))?
+        make_dir("$dir/client")?
+        write_text("$dir/client/imports.blood", r#"namespace client
+priv fn import_bus_channel() -> (i32, i32) { (65537, 65537) }
+priv fn import_host_buffer() -> (i32, i32) { (2, 3) }
+priv fn import_host_start() -> i32 { 65536 }
+"#)?
+        run(program(t.converter(), [user, "--shared-with", "bus", "--collect-often", "--restructure", "--state-machines", "-o", "$dir/client"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let root = bus.new()
+  let h = bus.memory_handle(root)
+  let a = client.new_in(h)
+  let b = client.new_in(h)
+  h.release()
+  assert client.size(mut a) == 65537 && client.memory_pages_1(a) == 2
+  assert client.bytes_1(a, 65536, 5) == b"local" && client.bytes_1(b, 65536, 5) == b"local"
+  assert bus.read_bytes(root, 4294967304, 4) == b"wire"
+  assert client.publish(mut a, 42) == 0x61636f6c
+  assert client.probe(mut b, 42) == 2 && client.receive(mut b) == 42
+  assert bus.read_bytes(root, 0, 1) == [0u8] && bus.read_bytes(root, 4294967296, 1) == [42u8]
+  assert client.bytes_1(a, 8, 1)[0] == 0 && client.bytes_1(b, 65536, 5) == b"local"
+  assert client.more(mut b) == 2 && client.more(mut b) == -1
+  assert client.memory_pages_1(a) == 2 && client.memory_pages_1(b) == 3
+  assert client.publish(mut b, 51) == 0x61636f6c && client.receive(mut a) == 51
+  client.close_instance(move b)
+  client.close_instance(move a)
+  bus.close_instance(move root)
+}
+"#
+        run(program(t.build_workspace(dir, ["bus", "client"], body)?, []))?
+    }
+}
+
+test "linked modules can number the same shared memory zero and two" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_index")?
+        let owner = t.assemble("$dir/bus", "(module (memory (export \"channel\") 2 3 shared))")?
+        let user = t.assemble("$dir/client", r#"(module
+            (type $cell (struct (field i32)))
+            (import "host" "ram" (memory $home i64 1 3))
+            (import "host" "buffer" (memory $buf 1 2))
+            (import "bus" "channel" (memory $wire 1 3 shared))
+            (import "host" "start" (global $at i32))
+            (import "host" "change" (func $change (param i32)))
+            (data (memory $home) (i64.const 0) "home")
+            (data (memory $wire) (global.get $at) "X\00Z")
+            (func (export "publish") (param $v i32) (result i32)
+                (local $keep (ref $cell))
+                (local.set $keep (struct.new $cell (i32.load $home (i64.const 0))))
+                (call $change (local.get $v))
+                (memory.copy $wire $home (global.get $at) (i64.const 0) (i32.const 4))
+                (drop (struct.new $cell (i32.const 17)))
+                (struct.get $cell 0 (local.get $keep)))
+            (func (export "receive") (result i32)
+                (memory.copy $home $wire (i64.const 8) (global.get $at) (i32.const 4))
+                (memory.copy $buf $home (i32.const 0) (i64.const 8) (i32.const 4))
+                (i32.atomic.load $buf (i32.const 0)))
+            (func (export "probe") (param i32) (result i32)
+                (memory.atomic.wait32 $wire offset=65536 (i32.const 0) (local.get 0) (i64.const 0)))
+            (func (export "more") (result i64) (memory.grow $home (i64.const 1)))
+            (func (export "expand") (result i32) (memory.grow $wire (i32.const 1))))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/bus"]))?
+        make_dir("$dir/client")?
+        write_text("$dir/client/imports.blood", r#"namespace client
+priv fn import_host_ram() -> (i32, i32) { (1, 3) }
+priv fn import_host_buffer() -> (i32, i32) { (1, 2) }
+priv fn import_bus_channel() -> (i32, i32) { (2, 3) }
+priv fn import_host_start() -> i32 { 65536 }
+priv fn import_host_change(mut m: [u8], mut g: G, v: i32) {
+  std.bytes.store_u32_le_slice(mut m, 0, v.to_u32())
+}
+"#)?
+        run(program(t.converter(), [user, "--shared-with", "bus", "--collect-often", "-o", "$dir/client"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let root = bus.new()
+  let h = bus.memory_handle(root)
+  let a = client.new_in(h)
+  client.write_bytes_2(mut a, 65536, b"abcd")
+  let b = client.new_in(h)
+  h.release()
+  assert bus.read_bytes(root, 65536, 4) == [88u8, 0, 90, 100]
+  assert client.publish(mut a, 42) == 0x656d6f68
+  assert client.probe(mut b, 42) == 2 && client.probe(mut b, 43) == 1
+  assert client.receive(mut b) == 42
+  assert client.bytes(a, 0, 1)[0] == 42 && client.bytes(b, 0, 4) == b"home"
+  assert client.bytes_1(a, 0, 1)[0] == 0 && client.bytes_1(b, 0, 1)[0] == 42
+  assert client.more(mut a) == 1i64 && client.memory_pages(b) == 1
+  assert client.expand(mut b) == 2 && bus.memory_pages(root) == 3
+  let c = client.new()
+  assert client.memory_pages_2(c) == 2 && client.memory_pages_2(a) == 3
+  assert client.read_bytes_2(c, 65536, 1)[0] == 88 && client.read_bytes_2(b, 65536, 1)[0] == 42
+  client.close_instance(move c)
+  client.close_instance(move b)
+  client.close_instance(move a)
+  bus.close_instance(move root)
+}
+"#
+        run(program(t.build_workspace(dir, ["bus", "client"], body)?, []))?
+    }
+}
+
+test "hundreds of private imports keep their own page limits beside shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_imports")?
+        // Keep every other buffer empty. Only two have room to grow.
+        let wat = r#"(module
+            (import "h" "first" (memory $first 1 2))
+            (import "h" "bus" (memory $bus 1 1 shared))
+"#
+        for k in 0u64..270u64 { wat.push("(import \"h\" \"empty$k\" (memory 0 0))\n") }
+        wat.push(r#" (import "h" "last" (memory $last i64 2 4))
+            (import "h" "tab" (table $t 7 9 funcref))
+            (data (memory $last) (i64.const 131070) "AB")
+            (func (export "transfer") (result i32)
+                (if (i32.ne (memory.grow $first (i32.const 1)) (i32.const 1)) (then unreachable))
+                (if (i64.ne (memory.grow $last (i64.const 2)) (i64.const 2)) (then unreachable))
+                (memory.copy $bus $last (i32.const 0) (i64.const 131070) (i32.const 2))
+                (memory.copy $first $bus (i32.const 131070) (i32.const 0) (i32.const 2))
+                (table.grow $t (ref.null func) (i32.const 2)))
+            (func (export "more") (result i32)
+                (table.grow $t (ref.null func) (i32.const 1))))"#)
+        let _ = t.assemble("$dir/many", wat)?
+        let body = r#"
+  let i = many.new()
+  assert many.memory_pages(i) == 1 && many.memory_pages_1(i) == 1
+  assert many.memory_pages_271(i) == 0 && many.memory_pages_272(i) == 2
+  assert many.transfer(mut i) == 7 && many.more(mut i) == -1
+  assert many.memory_pages(i) == 2 && many.memory_pages_272(i) == 4
+  assert many.bytes(i, 131070, 2) == b"AB"
+  many.close_instance(move i)
+"#
+        let lib = Library { module: "many", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "a mixed instance reserves each private buffer for its own growth" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_reservations")?
+        let _ = t.assemble("$dir/buffers", r#"(module
+            (type $cell (struct (field i32)))
+            (import "host" "buffer" (memory $p 1 4000))
+            (import "host" "touch" (func $touch))
+            (memory $bus 1 1 shared)
+            (memory $empty i64 0 0)
+            (memory $small 1 1)
+            (func (export "work") (result i32)
+                (local $x (ref $cell))
+                (local.set $x (struct.new $cell (i32.const 17)))
+                (if (i32.ne (memory.grow $p (i32.const 2048)) (i32.const 1)) (then unreachable))
+                (if (i32.ne (memory.grow $p (i32.const 1)) (i32.const -1)) (then unreachable))
+                (memory.copy $empty $p (i64.const 0) (i32.const 134283264) (i32.const 0))
+                (call $touch)
+                (memory.copy $bus $p (i32.const 0) (i32.const 134283262) (i32.const 2))
+                (memory.copy $small $bus (i32.const 65534) (i32.const 0) (i32.const 2))
+                (i32.add (struct.get $cell 0 (local.get $x)) (i32.load16_u $small (i32.const 65534)))))"#)?
+        make_dir("$dir/buffers")?
+        write_text("$dir/buffers/imports.blood", r#"namespace buffers
+priv fn import_host_buffer() -> (i32, i32) { (1, 2049) }
+priv fn import_host_touch(mut m: [u8], mut g: G) {
+  assert m.len() == 134283264u64 && g.m2.is_empty() && g.m3.len() == 134217728u64
+  assert m[134283262..] == [0u8, 0u8]
+  m[134283263] = 1u8
+}
+"#)?
+        let body = r#"
+  let i = buffers.new()
+  assert buffers.work(mut i) == 273
+  assert buffers.memory_pages(i) == 2049 && buffers.memory_pages_2(i) == 0
+  assert buffers.read_bytes(i, 134283262, 2) == [0u8, 1u8]
+  assert buffers.bytes_2(i, 0i64, 0i64).is_empty()
+  assert buffers.read_bytes_1(i, 0, 2) == [0u8, 1u8]
+  buffers.close_instance(move i)
+"#
+        let lib = Library { module: "buffers", options: ["--shared", "--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "repeated imports use one handle and intersect the declared memory limits" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_memories")?
+        let root = t.assemble("$dir/root", "(module (memory 1 1 shared))")?
+        let wasm = t.assemble("$dir/pair", r#"(module
+            (import "host" "scratch" (memory $p 1 4))
+            (import "host" "bus" (memory $a i64 1 4 shared))
+            (import "host" "scratch" (memory $q 2 3))
+            (import "host" "extra" (memory $extra 1 1 shared))
+            (import "host" "bus" (memory $b i64 2 3 shared))
+            (import "host" "bus" (memory $c i64 0 2 shared))
+            (data (memory $p) (i32.const 65536) "local")
+            (data (memory $b) (i64.const 65536) "abcdef")
+            (data (memory $c) (i64.const 65538) "XY")
+            (func (export "relay") (result i32)
+                (memory.copy $a $b (i64.const 65537) (i64.const 65536) (i64.const 5))
+                (memory.copy $q $c (i32.const 0) (i64.const 65536) (i32.const 6))
+                (i32.atomic.rmw.add $b (i64.const 0) (i32.const 1)))
+            (func (export "expand") (result i32)
+                (if (i64.ne (memory.grow $b (i64.const 1)) (i64.const -1)) (then unreachable))
+                (memory.grow $q (i32.const 1)))
+            (func (export "poll") (result i32)
+                (memory.atomic.wait32 $c (i64.const 0) (i32.const 1) (i64.const 0))))"#)?
+        run(program(t.converter(), [root, "--shared", "-o", "$dir/root"]))?
+        run(program(t.converter(), [wasm, "--shared-with", "root", "--state-machines", "-o", "$dir/pair"]))?
+        let stubs = read_text("$dir/pair/imports.blood")?
+        assert count(stubs, "priv fn import_host_") == 3
+        let body = r#"namespace app
+pub fn main() needs { std.sys.Env } {
+  let i = pair.new()
+  assert pair.memory_pages(i) == 2 && pair.memory_pages_2(i) == 2
+  assert pair.memory_pages_1(i) == 2 && pair.memory_pages_5(i) == 2
+  assert pair.bytes_2(i, 65536, 5) == b"local"
+  assert pair.read_bytes_1(i, 65536, 6) == b"abXYef"
+  assert pair.relay(mut i) == 0 && pair.poll(mut i) == 2
+  assert pair.read_bytes_5(i, 65536, 6) == b"aabXYe"
+  assert pair.bytes(i, 0, 6) == b"aabXYe"
+  assert pair.expand(mut i) == 2 && pair.expand(mut i) == -1
+  pair.write_bytes_2(mut i, 131072, b"ok")
+  assert pair.memory_pages(i) == 3 && pair.read_bytes(i, 131072, 2) == b"ok"
+  let a = pair.memory_handle(i)
+  let b = pair.memory_handle_4(i)
+  let c = pair.memory_handle_5(i)
+  let extra = pair.memory_handle_3(i)
+  assert a.serial() == b.serial() && a.serial() == c.serial() && a.serial() != extra.serial()
+  pair.close_instance(move i)
+  let j = pair.new_in(a, extra, b, c)
+  assert pair.memory_pages(j) == 2 && pair.poll(mut j) == 2
+  assert pair.read_bytes_4(j, 65536, 6) == b"abXYef"
+  if std.sys.Env.arg(0u64).is_some() {
+    let other = root.shared_memory_for(2, 2, true)
+    let wrong = pair.new_in(a, extra, other, c)
+    pair.close_instance(move wrong)
+    other.release()
+  }
+  pair.close_instance(move j)
+  extra.release()
+  c.release()
+  b.release()
+  a.release()
+}
+"#
+        let app = t.build_workspace(dir, ["root", "pair"], body)?
+        let result = t.batch([program(app, []), program(app, ["different"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[1].ok && !result[1].late
+    }
+}
+
+test "two workers exchange their own buffers through a shared page" {
+    provide { Machine } {
+        let t = tools()
+        let wat = r#"(module
+            MEMORIES
+            (func (export "round") (param $worker i32) (param $seq i32) (result i32)
+                (local $seen i32)
+                (i32.store $local (i32.const 0) (i32.add (local.get $seq) (local.get $worker)))
+                (loop $turn
+                    (local.set $seen (i32.atomic.load $bus (i32.const 0)))
+                    (if (i32.ne (local.get $seen) (local.get $worker))
+                        (then
+                            (if (i32.eq (memory.atomic.wait32 $bus (i32.const 0) (local.get $seen)
+                                (i64.const 5000000000)) (i32.const 2)) (then unreachable))
+                            (br $turn))))
+                (memory.copy $local $bus (i32.const 4) (i32.const 8) (i32.const 4))
+                (memory.copy $bus $local (i32.const 8) (i32.const 0) (i32.const 4))
+                (i32.atomic.store $bus (i32.const 0) (i32.xor (local.get $worker) (i32.const 1)))
+                (drop (memory.atomic.notify $bus (i32.const 0) (i32.const 1)))
+                (i32.load $local (i32.const 4))))"#
+        let body = r#"
+  let h = exchange.shared_memory(1, 1)
+  provide { std.tasks.PoolTasks } {
+    let words = std.tasks.run_workers(2) { worker =>
+      let i = exchange.new_in(h)
+      let id = worker.to_i32()
+      for seq in 1i32..257i32 {
+        let value = exchange.round(mut i, id, 2 * seq)
+        assert value == if seq == 1 && id == 0 { 0 } else { 2 * seq + id - 1 }
+      }
+      let word = std.bytes.load_u32_le(exchange.bytes_1(i, 0, 4), 0)
+      exchange.close_instance(move i)
+      word
+    }
+    assert words[0] == 512 && words[1] == 513
+  }
+  let last = exchange.new_in(h)
+  h.release()
+  assert exchange.bytes_1(last, 0, 4) == [0u8, 0, 0, 0]
+  assert exchange.read_bytes(last, 8, 4) == [1u8, 2, 0, 0]
+  exchange.close_instance(move last)
+"#
+        for later in [false, true] {
+            let bus = r#"(memory $bus 1 1 shared)"#
+            let own = r#"(memory $local 1 1)"#
+            let declarations = if later { "$own $bus" } else { "$bus $own" }
+            let dir = t.scratch("shared_buffers_$later")?
+            let _ = t.assemble("$dir/exchange", wat.replace("MEMORIES", declarations))?
+            let lib = Library { module: "exchange", options: ["--shared", "--restructure", "--x64"] }
+            let main = body.clone()
+            if later {
+                lib.options.push("--state-machines")
+                main = body.replace("exchange.bytes_1(", "exchange.bytes(").replace("exchange.read_bytes(", "exchange.read_bytes_1(")
+            }
+            let app = t.build_app(dir, lib, "", main, "")?
+            let result = t.batch([program(app, [])], LIMIT)?
+            if !result[0].ok { warn(result[0].err) }
+            assert result[0].ok && !result[0].late
+        }
+    }
+}
+
+test "replay checks all exported memories in order for each eligible shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_hashes")?
+        let wat = r#"(module
+            (memory $a 1 2) (memory $b i64 1 1) (memory $c 1 1)
+            (export "c" (memory $c)) (export "a" (memory $a)) (export "b" (memory $b))
+            (data (memory $a) (i32.const 0) "A")
+            (data (memory $b) (i64.const 0) "B")
+            (data (memory $c) (i32.const 0) "C"))"#
+        let file = t.assemble("$dir/original", wat)?
+        let _ = t.assemble("$dir/unbounded", wat.replace(r#"(memory $a 1 2)"#, r#"(memory $a 1)"#))?
+        let original = read_bytes(file)?
+        assert share_fixture(original.clone())? is .None
+        let want = 14695981039346656037u64
+        for first in [67u64, 65, 66] {
+            want = std.u64.wrapping_mul(want ^ first, 1099511628211u64)
+            for _ in 1u64..65536u64 { want = std.u64.wrapping_mul(want, 1099511628211u64) }
+        }
+        let commands = r#"{"commands":[
+            {"type":"module","line":1,"filename":"original.wasm"},
+            {"type":"assert_return","line":2,"action":{"type":"invoke","field":"HASH 2 0 1w"},
+             "expected":[{"type":"i64","value":"WANT"}]},
+            {"type":"module","line":3,"filename":"unbounded.wasm"},
+            {"type":"assert_return","line":4,"action":{"type":"invoke","field":"HASH 2 0 1w"},
+             "expected":[{"type":"i64","value":"WANT"}]}
+        ]}"#
+        write_text("$dir/replay.json", commands.replace("HASH", MEMORY_HASH).replace("WANT", "$want"))?
+        let layouts = shared_cases(read_tests(dir, [])?, "$dir/layouts")?
+        assert read_bytes(file)? == original
+        let expected: Vec<Vec<u64>> = [
+            [0], [1], [2], [0, 1, 2], [1, 2], [0, 2], [0, 1]
+            [1], [2], [1, 2]
+        ]
+        assert layouts.len() == 1 && layouts[0].steps.len() == 2 * expected.len()
+        for i in 0..expected.len() {
+            let .Some(path) = layouts[0].binary(layouts[0].steps[2 * i]) else { fail Failure { message: "missing replay" } }
+            assert outline(read_bytes(path)?)?.shared_indices() == expected[i]
+        }
+        let results = t.run_tests(Mode { name: "shared_hashes", arguments: ["--shared"] }, layouts)?
+        assert results.len() == 1 && results[0].passed == expected.len()
+        assert results[0].failures.is_empty() && results[0].skipped.is_empty()
+    }
+}
+
+test "WASI keeps memory zero private while workers share a later memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_second")?
+        let _ = t.assemble("$dir/bridge", r#"(module
+            (import "wasi_snapshot_preview1" "args_sizes_get" (func $sizes (param i32 i32) (result i32)))
+            (memory $local (export "memory") 1 2)
+            (memory $wire (export "channel") i64 1 3 shared)
+            (memory $scratch 1 1)
+            (data (memory $local) (i32.const 0) "abcdefgh")
+            (data (memory $wire) (i64.const 8) "A\00C")
+            (func (export "parameters") (result i32) (call $sizes (i32.const 0) (i32.const 4)))
+            (func (export "expand") (result i64) (memory.grow $wire (i64.const 1)))
+            (func (export "extend") (result i32) (memory.grow $local (i32.const 1)))
+            (func (export "send") (param i64 i32 i32)
+                (memory.copy $wire $local (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "receive") (param i32 i64 i32)
+                (memory.copy $local $wire (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "post") (param i64) (result i32)
+                (i32.store $wire (local.get 0) (i32.load $local (i32.const 0)))
+                (i32.atomic.rmw.add $wire (local.get 0) (i32.const 1)))
+            (func (export "save") (param i64) (result i32)
+                (memory.copy $scratch $wire (i32.const 32) (local.get 0) (i32.const 4))
+                (i32.load $scratch (i32.const 32)))
+            (func (export "probe") (param i64 i32) (result i32)
+                (memory.atomic.wait32 $wire (local.get 0) (local.get 1) (i64.const 0)))
+            (func (export "notify") (result i32)
+                (memory.atomic.notify $local (i32.const 0) (i32.const 1))))"#)?
+        let body = r#"
+  let a = bridge.new()
+  let h = bridge.memory_handle(a)
+  bridge.write_bytes_1(mut a, 8i64, b"123!")
+  let b = bridge.new_in(h)
+  h.release()
+  assert bridge.read_bytes_1(a, 8, 4) == [65u8, 0, 67, 33]
+  assert bridge.bytes(a, 0, 8) == b"abcdefgh"
+  provide { bridge.Wasi.Nothing } { assert bridge.parameters(mut a) == 0 }
+  assert bridge.bytes(a, 0, 8) == [0u8, 0, 0, 0, 0, 0, 0, 0]
+  assert bridge.bytes(b, 0, 8) == b"abcdefgh"
+  assert bridge.expand(mut b) == 1i64
+  assert bridge.memory_pages_1(a) == 2 && bridge.memory_pages(a) == 1
+  assert bridge.extend(mut a) == 1 && bridge.memory_pages(b) == 1
+  bridge.send(mut b, 65536i64, 0, 8)
+  bridge.receive(mut a, 65532, 65536i64, 8)
+  assert bridge.bytes(a, 65532, 8) == b"abcdefgh"
+  assert bridge.post(mut b, 65536i64) == 0x64636261
+  assert bridge.probe(mut a, 65536i64, 0x64636262) == 2
+  assert bridge.save(mut a, 65536i64) == 0x64636262
+  assert bridge.bytes_2(b, 32, 4) == [0u8, 0, 0, 0]
+  assert bridge.notify_(mut b) == 0
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "private" { bridge.receive(mut b, 65532, 65536i64, 8) }
+  if mode == "shared" { bridge.receive(mut b, 0, 131071i64, 2) }
+  if mode == "wide" { bridge.send(mut b, 4294967296i64, 0, 1) }
+  if mode == "host" { let _ = bridge.read_bytes_1(a, 131073i64, 0) }
+  bridge.close_instance(move a)
+  bridge.close_instance(move b)
+"#
+        let lib = Library { module: "bridge", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let code = read_text("$dir/bridge/code_0.blood")?
+        assert code.contains("copy_to_slice(mut m, g.shared,") && code.contains("copy_from_shared(mut g.m2, g.shared,")
+        run(program(app, []))?
+        for mode in ["private", "shared", "wide", "host"] { assert !finish(program(app, [mode.clone()]))?.ok }
+    }
+}
+
+test "shared copies use separate limits and allow two indices to name overlapping bytes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_many")?
+        let _ = t.assemble("$dir/hub", r#"(module
+            (memory $scratch 1 2)
+            (memory $left 1 3 shared)
+            (memory $right i64 1 2 shared)
+            (memory $last 1 2 shared)
+            (data (memory $left) (i32.const 8) "abc")
+            (data (memory $last) (i32.const 8) "xy")
+            (data (memory $right) (i64.const 8) "ijk")
+            (data (memory $left) (i32.const 9) "\00")
+            (func (export "send") (param i64 i32 i32)
+                (memory.copy $right $left (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "back") (param i32 i64 i32)
+                (memory.copy $left $right (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "shift") (param i32 i32 i32)
+                (memory.copy $last $left (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "local") (memory.copy $scratch $right (i32.const 0) (i64.const 0) (i32.const 8)))
+            (func (export "grow_right") (result i64) (memory.grow $right (i64.const 1)))
+            (func (export "grow_left") (result i32) (memory.grow $left (i32.const 1)))
+            (func (export "sizes") (result i32 i64 i32) (memory.size $left) (memory.size $right) (memory.size $last))
+            (func (export "wait_right") (param i32) (result i32)
+                (memory.atomic.wait32 $right (i64.const 0) (local.get 0) (i64.const 0)))
+            (func (export "add_last") (result i32) (i32.atomic.rmw.add $last (i32.const 16) (i32.const 3)))
+            (func (export "memory_handle_2") (result i32) (i32.const 77)))"#)?
+        let body = r#"
+  let a = hub.new()
+  let l = hub.memory_handle(a)
+  let r = hub.memory_handle_2(a)
+  let t = hub.memory_handle_3(a)
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "width" { hub.close_instance(hub.new_in(r, l, t)) }
+  if mode == "limit" { hub.close_instance(hub.new_in(t, r, l)) }
+  let b = hub.new_in(t, r, t)
+  l.release()
+  r.release()
+  t.release()
+  assert hub.memory_handle_2_(mut a) == 77
+  assert hub.read_bytes_1(a, 8, 3) == [97u8, 0, 99]
+  assert hub.read_bytes_2(a, 8, 3) == b"ijk"
+  assert hub.read_bytes_3(a, 8, 3) == [120u8, 0, 99]
+  assert hub.read_bytes_1(b, 8, 3) == hub.read_bytes_3(b, 8, 3)
+  hub.write_bytes_1(mut b, 0, b"abcdefgh")
+  hub.shift(mut b, 2, 0, 6)
+  assert hub.read_bytes_3(a, 0, 8) == b"ababcdef"
+  assert hub.add_last(mut b) == 0 && hub.add_last(mut a) == 3
+  assert hub.read_bytes_1(b, 16, 1)[0] == 6 && hub.read_bytes_1(a, 16, 1)[0] == 0
+  assert hub.grow_left(mut b) == 1 && hub.sizes(mut b) == (2, 1i64, 2)
+  assert hub.sizes(mut a) == (1, 1i64, 2)
+  assert hub.grow_right(mut a) == 1 && hub.grow_right(mut b) == -1
+  assert hub.sizes(mut b) == (2, 2i64, 2)
+  hub.send(mut b, 0, 0, 8)
+  assert hub.wait_right(mut a, 0x62616261) == 2 && hub.wait_right(mut b, 0) == 1
+  hub.back(mut a, 24, 0, 8)
+  assert hub.read_bytes_1(a, 24, 8) == b"ababcdef"
+  hub.local(mut b)
+  assert hub.bytes(b, 0, 8) == b"ababcdef" && hub.bytes(a, 0, 1)[0] == 0
+  hub.send(mut a, 131072, 65536, 0)
+  if mode == "source" { hub.send(mut a, 0, 65536, 1) }
+  if mode == "dest" { hub.back(mut a, 65536, 0, 1) }
+  if mode == "high" { hub.back(mut b, 0, 4294967296, 1) }
+  if mode == "alias" { hub.shift(mut b, 131071, 0, 2) }
+  hub.close_instance(move a)
+  assert hub.read_bytes_2(b, 0, 8) == b"ababcdef"
+  hub.close_instance(move b)
+"#
+        let lib = Library { module: "hub", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        for mode in ["width", "limit", "source", "dest", "high", "alias"] {
+            let failed = t.batch([program(app, [mode.clone()])], LIMIT)?
+            assert !failed[0].ok && !failed[0].late
+        }
+    }
+}
+
+test "workers can copy in opposite directions and notify only the matching shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_pair")?
+        let owner = t.assemble("$dir/vault", "(module (memory 1 1 shared))")?
+        let relay = t.assemble("$dir/relay", r#"(module
+            (memory $wide i64 1 1 shared)
+            (memory $src 1 1 shared)
+            (memory $dst 1 1 shared)
+            (func (export "send") (param i32)
+                (memory.copy $dst $src (i32.const 32) (i32.const 16) (i32.const 8))
+                (i32.store $dst (i32.const 40) (local.get 0))
+                (drop (i32.atomic.rmw.add $dst (i32.const 44) (i32.const 1))))
+            (func (export "listen") (result i32)
+                (memory.atomic.wait64 $src (i32.const 0) (i64.const 0) (i64.const 5000000000)))
+            (func (export "other") (result i32) (memory.atomic.notify $src (i32.const 0) (i32.const 1)))
+            (func (export "signal") (result i32) (memory.atomic.notify $dst (i32.const 0) (i32.const 1)))
+            (func (export "unrelated") (result i32) (memory.atomic.notify $wide (i64.const 0) (i32.const 1))))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/vault"]))?
+        observe_waiters(dir, "vault")?
+        run(program(t.converter(), [relay, "--shared-with", "vault", "--x64", "--state-machines", "-o", "$dir/relay"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let root = relay.new()
+  relay.write_bytes_1(mut root, 16, b"outbound")
+  relay.write_bytes_2(mut root, 16, b"return!!")
+  let w = relay.memory_handle(root)
+  let a = relay.memory_handle_1(root)
+  let b = relay.memory_handle_2(root)
+  let ready = std.sync.Barrier.new(2)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(2) { worker =>
+      // The same instruction sees the two memories in different orders.
+      let i = if worker == 0 { relay.new_in(w, a, b) } else { relay.new_in(w, b, a) }
+      for k in 1u64..257u64 {
+        let _ = ready.wait()
+        relay.send(mut i, k.to_i32())
+      }
+      if worker == 0 {
+        assert relay.listen(mut i) == 0
+      } else {
+        let watch = vault.new_in(a)
+        let start = std.sync.wait_clock_ns()
+        while vault.pending(watch) == 0 { assert std.sync.wait_clock_ns() - start < 5000000000u64 }
+        assert relay.other(mut i) == 0 && relay.unrelated(mut i) == 0
+        assert relay.signal(mut i) == 1 && relay.signal(mut i) == 0
+        vault.close_instance(move watch)
+      }
+      relay.close_instance(move i)
+    }
+  }
+  w.release()
+  a.release()
+  b.release()
+  assert relay.read_bytes_1(root, 32, 8) == b"return!!" && relay.read_bytes_2(root, 32, 8) == b"outbound"
+  let counts = [0u8, 1, 0, 0, 0, 1, 0, 0]
+  assert relay.read_bytes_1(root, 40, 8) == counts && relay.read_bytes_2(root, 40, 8) == counts
+  relay.close_instance(move root)
+}
+"#
+        let app = t.build_workspace(dir, ["vault", "relay"], body)?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+    }
+}
+
+test "lock groups stop at a change of memory even inside a conditional or a loop" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_boundaries")?
+        let wasm = t.assemble("$dir/pair", r#"(module
+            (memory $a 1 1 shared)
+            (memory $scratch 1 1)
+            (memory $b 1 1 shared)
+            (func (export "choose") (param i32)
+                (i32.store $a (i32.const 0) (i32.const 11))
+                (i32.store $a (i32.const 4) (i32.const 12))
+                (i32.store $b (i32.const 0) (i32.const 21))
+                (i32.store $b (i32.const 4) (i32.const 22))
+                (if (local.get 0)
+                    (then (i32.store $a (i32.const 4) (i32.const 13)))
+                    (else (i32.store $b (i32.const 4) (i32.const 23))))
+                (i32.store $scratch (i32.const 0) (i32.const 9)))
+            (func (export "advance") (param i32)
+                (loop $again
+                    (drop (i32.atomic.rmw.add $b (i32.const 8) (i32.const 1)))
+                    (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))))
+            (func (export "both") (param i32)
+                (loop $again
+                    (drop (i32.atomic.rmw.add $a (i32.const 8) (i32.const 2)))
+                    (drop (i32.atomic.rmw.add $b (i32.const 8) (i32.const 3)))
+                    (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))))"#)?
+        let lib = Library { module: "pair", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 1
+        assert count(code, "g.shared2.state.with_mutex") == 2
+        assert count(code, "while again && left > 0") == 1
+        let body = r#"
+  let i = pair.new()
+  pair.choose(mut i, 0)
+  assert pair.read_bytes(i, 4, 1)[0] == 12 && pair.read_bytes_2(i, 4, 1)[0] == 23
+  pair.choose(mut i, 1)
+  assert pair.read_bytes(i, 4, 1)[0] == 13 && pair.read_bytes_2(i, 4, 1)[0] == 22
+  pair.advance(mut i, 100)
+  pair.both(mut i, 30)
+  assert pair.read_bytes(i, 8, 1)[0] == 60 && pair.read_bytes_2(i, 8, 1)[0] == 190
+  assert pair.bytes_1(i, 0, 1)[0] == 9
+  let h = pair.memory_handle_2(i)
+  let j = pair.new_in(h, h)
+  h.release()
+  pair.both(mut j, 5)
+  assert pair.read_bytes(j, 8, 1)[0] == 215 && pair.read_bytes_2(i, 8, 1)[0] == 215
+  pair.close_instance(move j)
+  pair.close_instance(move i)
+"#
+        let app = t.build_app(dir, lib, "", body, "")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+    }
+}
+
+test "a notification races growth through an alias and the next wait uses the new page" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wake_grow")?
+        let _ = t.assemble("$dir/race", r#"(module
+            (memory $a 1 33 shared) (memory $b 1 33 shared)
+            (func (export "sleep_at") (param i32) (result i32)
+                (memory.atomic.wait64 $a (local.get 0) (i64.const 0) (i64.const 5000000000)))
+            (func (export "wake_at") (param i32 i32) (result i32)
+                (memory.atomic.notify $b (local.get 0) (local.get 1)))
+            (func (export "extend") (result i32) (memory.grow $b (i32.const 1))))"#)?
+        observe_waiters(dir, "race")?
+        let body = r#"
+  let memory = race.shared_memory(1, 33)
+  let root = race.new_in(memory, memory)
+  if (std.sys.Env.arg(0u64) ?? "") == "early" {
+    // A count of zero still needs an address in bounds.
+    let _ = race.wake_at(mut root, 65536, 0)
+  }
+  let ready = std.sync.Barrier.new(2)
+  let done = std.sync.Barrier.new(3)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(3) { worker =>
+      let i = race.new_in(memory, memory)
+      for pages in 1i32..33i32 {
+        let at = pages * 65536 - 8
+        if worker == 0 {
+          assert race.sleep_at(mut i, at) == 0
+        } else {
+          let start = std.sync.wait_clock_ns()
+          while race.pending(i) == 0 { assert std.sync.wait_clock_ns() - start < 5000000000u64 }
+          let _ = ready.wait()
+          if worker == 1 {
+            assert race.extend(mut i) == pages
+          } else {
+            assert race.wake_at(mut i, at, 1) == 1
+            assert race.wake_at(mut i, at, -1) == 0
+          }
+        }
+        let _ = done.wait()
+        assert race.memory_pages(i) == pages + 1 && race.memory_pages_1(i) == pages + 1
+      }
+      race.close_instance(move i)
+    }
+  }
+  memory.release()
+  assert race.pending(root) == 0 && race.extend(mut root) == -1
+  assert race.wake_at(mut root, 33 * 65536 - 4, 0) == 0
+  race.close_instance(move root)
+"#
+        let lib = Library { module: "race", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["early"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        assert !result[1].ok && !result[1].late
+    }
+}
+
+test "two shared memory64 handles keep the high bits of copy addresses and lengths" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_wide_copies")?
+        let _ = t.assemble("$dir/pages", r#"(module
+            (memory $src i64 1 65537 shared)
+            (memory $dst i64 1 65537 shared)
+            (func (export "more") (result i64) (memory.grow $src (i64.const 65536)))
+            (func (export "write") (param i64)
+                (i32.store $src (local.get 0) (i32.const 7))
+                (i32.store $src offset=4 (local.get 0) (i32.const 42)))
+            (func (export "transfer") (param i64 i64 i64)
+                (memory.copy $dst $src (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "sum") (param i64) (result i32)
+                (i32.add (i32.load $dst (local.get 0)) (i32.load $dst offset=4 (local.get 0)))))"#)?
+        let body = r#"
+  let a = pages.new()
+  let src = pages.memory_handle(a)
+  let dst = pages.memory_handle_1(a)
+  let reverse = pages.new_in(dst, src)
+  let same = pages.new_in(src, src)
+  src.release()
+  dst.release()
+  let high = 4294967296i64
+  let last = high + 65528
+  assert pages.more(mut a) == 1 && pages.memory_pages_1(a) == 1
+  pages.write(mut a, last)
+  pages.transfer(mut a, 0, last, 8)
+  assert pages.sum(mut a, 0) == 49 && pages.sum(mut reverse, 65528) == 0
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "short" { pages.transfer(mut a, high, last, 8) }
+  assert pages.more(mut reverse) == 1
+  pages.transfer(mut a, last, last, 8)
+  assert pages.sum(mut a, last) == 49 && pages.sum(mut a, 65528) == 0
+  pages.transfer(mut reverse, high, 0, 8)
+  pages.transfer(mut same, high + 4, high, 8)
+  assert pages.sum(mut reverse, high + 4) == 49
+  pages.transfer(mut a, last + 8, last + 8, 0)
+  if mode == "length" { pages.transfer(mut reverse, high, high, high) }
+  if mode == "alias" { pages.transfer(mut same, high, high, high) }
+  if mode == "start" { pages.transfer(mut a, last + 9, 0, 0) }
+  if mode == "end" { pages.transfer(mut a, 0, last + 1, 8) }
+  pages.close_instance(move same)
+  pages.close_instance(move reverse)
+  pages.close_instance(move a)
+"#
+        let lib = Library { module: "pages", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        for mode in ["short", "length", "alias", "start", "end"] {
+            let failed = t.batch([program(app, [mode.clone()])], LIMIT)?
+            assert !failed[0].ok && !failed[0].late
+        }
+    }
+}
+
+test "repeated mutable globals share a value within each worker only" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_globals")?
+        let _ = t.assemble("$dir/cells", r#"(module
+            (import "h" "x" (global $a (mut i32)))
+            (import "h" "v" (global $v (mut v128)))
+            (import "k" "x" (global $other (mut i32)))
+            (import "h" "x" (global $b (mut i32)))
+            (import "h" "root" (global $root (mut anyref)))
+            (import "h" "v" (global $alias (mut v128)))
+            (import "h" "root" (global $again (mut anyref)))
+            (import "h" "x" (global $c (mut i32)))
+            (memory 1 1 shared)
+            (export "first" (global $a)) (export "last" (global $c))
+            (export "other" (global $other))
+            (export "root" (global $root)) (export "again" (global $again))
+            (func (export "swap") (param i32) (result i32)
+                (global.get $b) (global.set $c (local.get 0)))
+            (func (export "replace") (param i32) (result i32)
+                (global.set $alias (i32x4.replace_lane 3 (global.get $v) (local.get 0)))
+                (i32x4.extract_lane 3 (global.get $v))))"#)?
+        make_dir("$dir/cells")?
+        write_text("$dir/cells/imports.blood", r#"namespace cells
+priv fn import_h_x() -> i32 { 11 }
+priv fn import_h_v() -> simd<u8, 16> { v128_const(0u64, 0u64) }
+priv fn import_k_x() -> i32 { 71 }
+priv fn import_h_root() -> i32 { 0 }
+"#)?
+        let body = r#"
+  let a = cells.new()
+  let memory = cells.memory_handle(a)
+  let b = cells.new_in(memory)
+  memory.release()
+  cells.set_first(mut a, 18)
+  assert cells.swap(mut a, 32) == 18
+  assert cells.last(a) == 32 && cells.first(a) == 32 && cells.other(a) == 71
+  cells.set_last(mut a, 19)
+  assert cells.first(a) == 19 && cells.first(b) == 11
+  assert cells.replace(mut a, 42) == 42
+  let x = cells.from_host(mut a, 123i64)
+  cells.set_again(mut a, x)
+  let _ = cells.from_host(mut a, 999i64)
+  assert cells.to_host(a, cells.root(a)) == 123i64 && cells.root(b) == 0
+  cells.close_instance(move a)
+  cells.close_instance(move b)
+"#
+        let lib = Library { module: "cells", options: ["--shared", "--collect-often"] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        assert count(read_text("$dir/cells/lib.blood")?, " = import_h_x()") == 1
+        run(program(app, []))?
+    }
+}
+
+test "mutable global imports need matching types and mutability" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_globals")?
+        for (first, next) in [("(mut i32)", "(mut f32)"), ("(mut i32)", "i32"), ("i32", "(mut i32)")] {
+            let wat = "(module (import \"host\" \"g\" (global $first)) (import \"host\" \"g\" (global $next)))"
+            let made = t.translate(t.assemble("$dir/bad", wat)?, [])?
+            assert !made.ok && made.err.contains("host.g has incompatible global imports")
+        }
+    }
+}
+
+test "a repeated memory64 import can raise the default reservation" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_limits")?
+        let wasm = t.assemble("$dir/limits", r#"(module
+            (import "host" "big" (memory i64 0))
+            (import "host" "big" (memory i64 131073 150000))
+            (import "host" "big" (memory i64 0 140000)))"#)?
+        let made = t.translate(wasm, [])?
+        assert made.ok && made.out.contains("imports: 1 to provide")
+        let stubs = made.file("imports.blood")
+        assert count(stubs, "priv fn import_host_big") == 1 && stubs.contains("(131073i32, 140000i32)")
+    }
+}
+
+test "imports of one memory need matching widths, sharing and a common size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_memories")?
+        for (name, other) in [("width", "i64 1 2 shared"), ("shared", "1 2"), ("size", "3 4 shared")] {
+            let wat = "(module (import \"host\" \"bus\" (memory 1 2 shared)) (import \"host\" \"bus\" (memory $other)))"
+            let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
+            assert !made.ok && made.err.contains("host.bus has incompatible memory imports")
+        }
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
         let dir = t.scratch("shared_options")?
         for (name, wat) in [
             ("private", "(module (memory 1 2))")
-            ("several", "(module (memory 1 2 shared) (memory 1))")
             ("none", "(module)")
         ] {
             let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
-            assert !made.ok && made.err.contains("--shared needs exactly one memory")
+            assert !made.ok && made.err.contains("--shared needs a memory declared shared")
         }
         let memory = t.assemble("$dir/fast", "(module (memory 1 2 shared))")?
         for owner in ["../outside", "std", "duplicate"] {

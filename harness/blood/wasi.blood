@@ -44,7 +44,7 @@ fn Tools.wasi_tests(t: Tools, only: Vec<str>, shared: bool) -> bool needs { Mach
         make_dir("${one.dir}/app")?
         let input = one.wasm.clone()
         if shared {
-            let .Some(module) = share_memory(read_bytes(input)?, true)? else { fail Failure { message: "${one.name}: expected one local memory" } }
+            let .Some(module) = share_fixture(read_bytes(input)?)? else { fail Failure { message: "${one.name}: expected one local memory" } }
             input = "${one.dir}/shared.wasm"
             write_bytes(input, module)?
         }
