@@ -196,15 +196,17 @@ The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers
 
 Use `--shared` only when workers need to see the same bytes. Even with one worker, locking still costs time. For example, decompressing `words.zst` twice on a Neoverse N2 took 2.40 ms with private memory (`--strict --keep-malloc`).
 
-The converter now counts a conditional inside a group as part of the same lock. In a [counted run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52891393811/job/163743982405), this freed room for more groups in large functions and reduced lock acquisitions for the two decompressions from 1,325,491 to 966,155. The table gives medians over 21 runs of each version. On the N2, the instruction count fell from 204.64 to 166.19 million.
+A branch to a Wasm `block` exits it. The first unconditional accesses inside the block can therefore use the same lock as the accesses just before it. For the two decompressions, this reduced lock acquisitions from 966,155 to 876,424. Over 21 runs per version, median time fell from 23.08 to 21.38 ms on [Linux ARM64](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763335179) and from 13.62 to 12.54 ms on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763334856). On ARM64 the instruction count fell from 166.19 to 156.85 million.
+
+<details>
+<summary>Grouping conditional branches and borrowing the visible bytes</summary>
+
+The converter counts a conditional inside a group as part of the same lock. In a [counted run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52891393811/job/163743982405), this freed room for more groups in large functions and reduced lock acquisitions for the two decompressions from 1,325,491 to 966,155. The table gives medians over 21 runs of each version. On the N2, the instruction count fell from 204.64 to 166.19 million.
 
 | CPU | Time before | Time after | Peak before | Peak after |
 |---|---:|---:|---:|---:|
 | [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52892061914/job/163746217396) | 33.81 ms | 23.49 ms | 3.76 MB | 3.92 MB |
 | [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52892061914/job/163746217039) | 17.34 ms | 13.57 ms | 4.49 MB | 4.44 MB |
-
-<details>
-<summary>Grouping conditional branches and borrowing the visible bytes</summary>
 
 Allowing short conditional branches under the lock reduced the number of lock acquisitions in the same two decompressions from [4.21 million](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52879620202/job/163704860422) to 1.96 million. Each row below gives the medians of 21 alternating runs with one worker. All runs produced the same output hash and used 258 pages.
 

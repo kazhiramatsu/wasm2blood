@@ -1237,6 +1237,37 @@ test "a long run of stores still shares one lock after too many pairs to expand"
     }
 }
 
+test "a block entrance can share a lock but a branch must still bypass later writes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_entrance")?
+        let wasm = t.assemble("$dir/route", r#"(module
+            (memory 1 1)
+            (memory $bus 1 1 shared)
+            (func (export "send") (param i32) (result i32)
+                (local $old i32)
+                (i32.store $bus (i32.const 0) (i32.const 17))
+                (block $out
+                    (block $in
+                        (local.set $old (i32.atomic.rmw.add $bus (i32.const 0) (i32.const 3)))
+                        (br_table $in $out (local.get 0)))
+                    (i32.store $bus (i32.const 0) (i32.const 42)))
+                (local.get $old)))"#)?
+        let lib = Library { module: "route", options: ["--shared"] }
+        let code = t.translate(wasm, lib.options)?.file("code_0.blood")
+        assert count(code, "lock.visible_bytes()") == 1
+        assert count(code, "st32_held(") == 1 && count(code, "st32_in(") == 1
+        let body = r#"
+  let a = route.new()
+  assert route.send(mut a, 0) == 17 && route.read_bytes_1(a, 0, 1)[0] == 42
+  assert route.send(mut a, 1) == 17 && route.read_bytes_1(a, 0, 1)[0] == 20
+  assert route.bytes(a, 0, 1)[0] == 0
+  route.close_instance(move a)
+"#
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "the arms of a shared lock group use only their enclosing block" {
     provide { Machine } {
         let wat = "(module (memory 1 1 shared) (func (export \"write\") (param i32)\n"
