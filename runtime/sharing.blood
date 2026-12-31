@@ -3,7 +3,7 @@
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-pub linear struct SharedBytes { priv bytes: Box<Vec<u8>>, priv pages: i32, priv wide: bool, priv waiters: Vec<Registration> }
+pub linear struct SharedBytes { priv bytes: Box<Vec<u8>>, priv pages: i32, priv limit: i32, priv wide: bool, priv waiters: Vec<Registration> }
 // The lock order is fixed when we create the
 // memory. Keep it on the handle, outside the mutable bytes and queue.
 pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>>, priv order: u64 }
@@ -24,7 +24,7 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
-  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Box.new(std.Vec.zeroed_u8(length)), pages, wide, waiters: [] })
+  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Box.new(std.Vec.zeroed_u8(length)), pages, limit, wide, waiters: [] })
   SharedMemory { state, order: std.sync.next_unique_id() }
 }
 
@@ -44,12 +44,9 @@ pub fn SharedMemory.release(move m: SharedMemory) {
   }
 }
 
-// The byte vector always covers exactly this memory's maximum size.
-priv fn SharedBytes.maximum(ram: SharedBytes) -> i32 { (ram.bytes.view().len() >> 16u64).to_i32() }
-
 /// The current size, maximum size and address width used to check an import.
 pub fn SharedMemory.limits(m: SharedMemory) -> (i32, i32, bool) {
-  m.state.with_mutex { mut ram => (ram.pages, ram.maximum(), ram.wide) }
+  m.state.with_mutex { mut ram => (ram.pages, ram.limit, ram.wide) }
 }
 
 /// Stable across shares. A transfer always takes the earlier lock first.
@@ -60,7 +57,7 @@ pub fn SharedMemory.pages(m: SharedMemory) -> i32 { m.state.with_mutex { mut ram
 pub fn SharedMemory.grow(m: SharedMemory, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
     let old = ram.pages
-    if count.to_u32() > (ram.maximum() - old).to_u32() { -1i32 } else {
+    if count.to_u32() > (ram.limit - old).to_u32() { -1i32 } else {
       ram.pages = old + count
       old
     }
