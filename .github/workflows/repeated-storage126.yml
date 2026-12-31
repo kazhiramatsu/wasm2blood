@@ -1,0 +1,50 @@
+name: Check real repeated imports against Wasmtime and require all three mutations to fail
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Have both engines link the same module to a memory, table and counter
+        run: |
+          set -o pipefail
+          ./harness.sh fuzz --mode normal --seed 1 --count 288 | tee normal.log
+          grep -E '^[1-9][0-9]* modules with repeated memory, table and global imports' normal.log
+      - name: Require actual wrong answers with separate objects
+        if: runner.os == 'Linux'
+        run: |
+          for item in global-alias import-alias table-alias; do
+            patch=tests/mutants/$item.patch
+            git apply "$patch"
+            if test "$item" == global-alias; then
+              ./harness.sh spec --mode normal constants > wrong.log 2>&1 && exit 1
+              grep '^FAILED .* gave ' wrong.log | grep -v 'gave crash:' | head -8
+              test "$(grep '^FAILED .* gave ' wrong.log | grep -cv ' gave crash:')" -ge 1
+            fi
+            ./harness.sh fuzz --again --mode normal > mutant.log 2>&1 && exit 1
+            git apply -R "$patch"
+            bad=$(grep '^FAILED .* gave ' mutant.log | grep -cv ' gave crash:' || true)
+            echo "$item made $bad bad answers"
+            tail -4 mutant.log
+            test "$bad" -ge 10
+          done
+      - name: Replay with all aliases of the shared memory
+        run: |
+          set -o pipefail
+          ./harness.sh fuzz --again --mode shared | tee replay.log
+          test "$(awk '/ modules with repeated memory/{print $1}' normal.log)" -eq "$(awk '/ modules replayed with repeated imports/{print $1}' replay.log)"
+          grep -E '^shared: [1-9][0-9]* passed, 0 failed, 0 skipped' replay.log
+      - name: Check the converter and script linker
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Check linking, exceptions and imported bindings
+        if: ${{ !cancelled() }}
+        run: ./harness.sh spec imports imports1 imports2 instance linking exceptions exceptions_old constants
