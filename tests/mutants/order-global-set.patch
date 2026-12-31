@@ -5,6 +5,6 @@
                  let global = r.u32()?
                  let value = w.pop().id
 -                w.spill_memory(w.stack.len())
-                 let (at, group) = m.globals[global].position(global)
+                 let (at, group) = m.globals[global].position()
                  w.stmt(Node { kind: SET_GLOBAL, a: at, b: value.raw, c: group }, 0)
              }

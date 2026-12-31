@@ -23,7 +23,7 @@ fn FuncType.results_span(t: FuncType) -> Span { Span { at: t.at + t.params, len:
 pub struct Import { from: Span, name: Span }
 
 @derive(Copy)
-pub struct Global { ty: Ty, mutable: bool, init: Init, slot: u32 = 0 }
+pub struct Global { ty: Ty, mutable: bool, init: Init, storage: u32, slot: u32 = 0 }
 
 /// The raw bits of a value. Only a `v128` has more than `low`.
 @derive(Copy, Eq, Ord)
@@ -283,7 +283,7 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             }
             3 => {
                 let (ty, mutable) = m.global_type(mut r)?
-                m.globals.push(Global { ty, mutable, init: .Import })
+                m.globals.push(Global { ty, mutable, init: .Import, storage: m.globals.len().to_u32() })
                 .Global(m.globals.len().to_u32() - 1)
             }
             4 => {
@@ -298,10 +298,18 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             let same = match (h.item, item) {
                 (.Memory(_), .Memory(_)) => true
                 (.Table(_), .Table(_)) => true
-                (.Global(_), .Global(index)) => m.globals[index].mutable
+                (.Global(first), .Global(next)) => m.globals[first].mutable || m.globals[next].mutable
                 _ => false
             }
             if same && std.slice.eq<u8>(h.from.of(r.bytes), from.of(r.bytes)) && std.slice.eq<u8>(h.name.of(r.bytes), name.of(r.bytes)) {
+                if h.item is .Global(first) && item is .Global(next) {
+                    let (a, b) = (m.globals[first], m.globals[next])
+                    if a.ty != b.ty || a.mutable != b.mutable {
+                        fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} has incompatible global imports" }
+                    }
+                    m.globals[next].storage = first
+                    break
+                }
                 if h.item is .Memory(first) && item is .Memory(next) {
                     // One host supplies the memory. Its limits must fit every
                     // declaration, even when only the last index is used.
@@ -318,7 +326,8 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
                 fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is imported twice, but sharing it is not supported" }
             }
         }
-        // The first import already provides the size and the backing memory.
+        // The first import already provides the value or the memory.
+        if item is .Global(i) && m.globals[i].storage != i { continue }
         if item is .Memory(i) && m.memories[i].storage != i { continue }
         m.hosts.push(Host { from, name, item })
     }
@@ -445,7 +454,7 @@ fn Module.read_globals(mut m: Module, mut r: Reader) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let (ty, mutable) = m.global_type(mut r)?
         let init = m.constant(mut r, ty)?
-        m.globals.push(Global { ty, mutable, init })
+        m.globals.push(Global { ty, mutable, init, storage: m.globals.len().to_u32() })
     }
 }
 

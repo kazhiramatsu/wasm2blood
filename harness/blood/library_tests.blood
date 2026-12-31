@@ -985,10 +985,14 @@ test "batches of global initializers keep import order and references" {
             (type $box (struct (field i32)))
             (type $read (func (result i32)))
             (import "host" "first" (global $first i32))
+            (import "host" "sum" (global $sum (mut i64)))
 "#
         for _ in 0..600 { wat.push("  (import \"host\" \"text\" (global externref))\n") }
         wat.push(r#"
+            (import "host" "sum" (global $more (mut i64)))
             (import "host" "last" (global $last externref))
+            (export "sum" (global $sum))
+            (export "more" (global $more))
             (table $strings 2 externref (global.get $last))
             (global $next i32 (i32.add (global.get $first) (i32.const 1)))
 "#)
@@ -1019,6 +1023,7 @@ test "batches of global initializers keep import order and references" {
         make_dir("$dir/many")?
         write_text("$dir/many/imports.blood", r#"namespace many
 priv fn import_host_first() -> i32 { 41i32 }
+priv fn import_host_sum() -> i64 { 44i64 }
 priv fn import_host_text() -> i64 { 55i64 }
 priv fn import_host_last() -> i64 { 77i64 }
 pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
@@ -1027,6 +1032,9 @@ pub fn small(i: Instance) -> bool { i.g.high.to_u32() <= SMALL_HEAP }
   let i = many.new()
   // The initializers must leave forced collection active on the first call.
   assert many.small(i)
+  assert many.more(i) == 44i64
+  many.set_more(mut i, 111i64)
+  assert many.sum(i) == 111i64
   assert many.indirect(mut i) == 33i32
   assert many.single(i).to_bits() == 2147483648u32
   assert many.twice(i).to_bits() == 9223372036854775808u64
