@@ -1321,7 +1321,7 @@ fn Emit.infix(mut e: Emit, ir: Arena, a: NodeId, op: str, b: NodeId) {
 }
 
 priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
-    if e.x64 && op == 0x73 && ir.get(a).kind == 0x73 && ir.get(b).kind == 0x28 {
+    if e.x64 && op == 0x73 && ir.get(a).kind == 0x73 && ir.get(b).kind == 0x28 && ir.get(node_id(ir.get(a).a)).kind == 0x28 {
         e.put("std.i32.black_box(")
         e.infix(ir, a, " ^ ", b)
         e.put(")")
