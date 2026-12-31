@@ -88,6 +88,83 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-private" => {
+            t.build_converter()?
+            let dir = t.scratch("reserve_${rest[0]}")?
+            let _ = t.assemble("$dir/buffer", r#"(module
+                (import "host" "inbox" (memory $in 1 200))
+                (import "host" "add" (func $add (param i32) (result i32)))
+                (memory $bus 1 1 shared)
+                (memory $out i64 1 4)
+                (data (memory $in) (i32.const 65534) "ok")
+                (func (export "publish") (param $k i32) (result i32)
+                  (if (i32.ne (memory.grow $in (i32.const 1)) (i32.const 1)) (then unreachable))
+                  (if (i64.ne (memory.grow $out (i64.const 3)) (i64.const 1)) (then unreachable))
+                  (i32.store $in (i32.const 131068) (call $add (local.get $k)))
+                  (memory.copy $bus $in (i32.const 0) (i32.const 131068) (i32.const 4))
+                  (memory.copy $out $bus (i64.const 262140) (i32.const 0) (i32.const 4))
+                  (i32.load $out (i64.const 262140)))
+                (func (export "receive") (result i32)
+                  (i32.load $out (i64.const 262140))))"#)?
+            make_dir("$dir/buffer")?
+            write_text("$dir/buffer/imports.blood", r#"namespace buffer
+priv fn import_host_inbox() -> (i32, i32) { (1, 2) }
+priv fn import_host_add(mut m: [u8], mut g: G, k: i32) -> i32 {
+  assert m[65534..65536] == b"ok" && m[131071] == 0u8
+  m[0] = 1u8
+  k + 11
+}
+"#)?
+            let lib = Library { module: "buffer", options: ["--shared"] }
+            let body = r#"
+  let n = if std.sys.Env.arg(0u64).is_some() { 1u64 } else { 4u64 }
+  let handle = buffer.shared_memory(1, 1)
+  let sum = 0u64
+  let start = std.perf.now_ns()
+  for turn in 0u64..n {
+    let copies: Vec<buffer.Instance> = []
+    for k in 0u64..4u64 {
+      let i = buffer.new_in(handle)
+      assert buffer.publish(mut i, k.to_i32()) == k.to_i32() + 11
+      copies.push(move i)
+    }
+    for k in 0u64..4u64 {
+      let stored = buffer.receive(mut copies[k])
+      assert stored == k.to_i32() + 11
+      sum += stored.to_u64()
+    }
+    std.Vec.drain_with(move copies) { move i => buffer.close_instance(move i) }
+  }
+  let elapsed = std.perf.now_ns() - start
+  handle.release()
+  assert sum == n * 50u64
+  std.sys.Stdio.write_out("${elapsed} ${sum}\n")?
+"#
+            let _ = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        }
+        "compare-private" => {
+            t.build_usage()?
+            let versions = ["before", "forty", "sixtyfour", "onetwentyeight"]
+            for k in 0u64..7u64 {
+                for j in 0u64..versions.len() {
+                    let name = versions[(k + j) % versions.len()].clone()
+                    let app = t.bench("tests/reserve_$name/app/app")
+                    let u = t.measure(app)?
+                    let parts = u.out.trim().split(" ")
+                    assert parts[1] == "200"
+                    let ins = if u.minstr is .Some(n) { fixed(n, 6) } else { "unavailable" }
+                    say("reserve $name $k: ${parts[0]} ns $ins million instructions, ${fixed(u.peak_mb,3)} MB, answer ${parts[1]}")
+                }
+            }
+            if std.os.linux() {
+                for name in versions {
+                    let app = t.programs("tests/reserve_$name/app/app")
+                    let limited = finish(program("prlimit", ["--as=2147483648", "--", app.clone(), "small"]))?
+                    say("2GiB address space $name: ${limited.ok}")
+                    if name != "before" { assert limited.ok }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
