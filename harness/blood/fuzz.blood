@@ -115,8 +115,8 @@ priv fn choose(mut r: Random, wasm: str, asked: str) -> Option<Case> needs { std
     .Some(Case { wasm: wasm.clone(), asked: asked.clone(), calls, memories: if memories.is_empty() { "-" } else { memories }, places })
 }
 
-/// The steps of a module with its answers, or nothing if there is no instance.
-priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
+/// Keep a module only if there is at least one result or trap to check.
+fn Case.steps(c: Case, answers: str) -> Vec<Step> {
     let lines = answers.lines()
     let all: Vec<Step> = []
     let module = step("module", .None)
@@ -148,7 +148,9 @@ priv fn Case.steps(c: Case, answers: str) -> Vec<Step> {
             all.push(hash)
         }
     }
-    all
+    // If the first call exhausted Wasmtime's stack, all we have is
+    // the module declaration. Keep earlier replies on a later overflow.
+    if all.len() > 1 { all } else { [] }
 }
 
 /// Makes `count` modules with answers in `target/harness/fuzz`.
@@ -231,6 +233,9 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
         for n in 0..cases.len() {
             if !answered[n].ok { fail Failure { message: "${cases[n].wasm}: ${answered[n].err}" } }
             let more = cases[n].steps(answered[n].out)
+            if found < count && answered[n].out.starts_with("deep\n") {
+                say("Replacing ${file_name(cases[n].wasm)} because the first call exhausted Wasmtime's stack")
+            }
             if more.is_empty() || found == count {
                 remove(cases[n].wasm)?
                 continue
