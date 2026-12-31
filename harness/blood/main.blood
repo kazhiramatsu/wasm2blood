@@ -33,6 +33,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--wasi-threads]           compare one tsrs program using 1, 2 and 4 checkers on shared memory
        [--against CONVERTER]      use a previous converter as the single-threaded control
        [--native-release]          build a second native reference without PGO or BOLT on the CI runner
+       [--counters]                trace threads and profile both phases of the date-fns projects on one CPU
        [--trace-indirect]          count targets at each indirect call in a separate instrumented build
        [--reference EXECUTABLE]   compare with a previous tsrs host accepting the same flags
        [--match-build]            apply the same PGO and link options to both converters

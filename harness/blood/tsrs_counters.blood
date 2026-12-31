@@ -1,0 +1,111 @@
+namespace harness
+
+// Run perf and strace separately from timings. A program that creates a
+// helper thread can still spend all of its time on one logical processor.
+priv fn wrapped(tool: str, args: Vec<str>, p: Program) -> Program {
+    let cmd = program(tool, args).with(["--", p.path.clone()]).with(p.arguments).in_dir(p.dir)
+    cmd.environment = p.environment.clone()
+    cmd
+}
+
+priv fn tsrs_thread_trace(stem: str, perf: str, p: Program) needs { Machine } fails { Failure } {
+    let threads = wrapped("strace", [
+        "-f", "-qq", "-e", "trace=clone,clone3,fork,vfork,execve,sched_setaffinity", "-o", "$stem.threads.txt"
+    ], p)
+    if !output(threads)?.is_empty() { fail Failure { message: "unexpected output while tracing $stem" } }
+    let data = "$stem.data"
+    let record = wrapped(perf, [
+        "record", "-q", "--no-buildid-cache", "-e", "instructions:u", "-c", "50021", "-o", data.clone()
+    ], p)
+    let recorded = finish(record)?
+    if !recorded.ok { warn("instruction sampling unavailable: ${recorded.err}"); return }
+    for (key, order) in [("workers", "cpu,pid"), ("instructions", "symbol")] {
+        let detail = finish(program(perf, [
+            "report", "--stdio", "--no-children", "--percent-limit", "0.0", "--sort", order.clone(), "-i", data.clone()
+        ]))?
+        if detail.ok { write_text("$stem.$key.txt", detail.out)? } else { warn(detail.err) }
+    }
+    let sites = finish(program(perf, ["script", "-i", data.clone(), "-F", "cpu,pid,tid,sym,symoff"]))?
+    if sites.ok { write_text("$stem.offsets.txt", sites.out)? } else { warn(sites.err) }
+    remove(data)?
+}
+
+priv fn tsrs_count_group(dir: str, name: str, perf: str, programs: Vec<Engine>, events: Vec<str>, mut raw: str, mut table: str) needs { Machine } fails { Failure } {
+    let csv = "$dir/tsrs.stat"
+    let counters: Vec<Vec<f64>> = []
+    for _ in 0..programs.len() * events.len() { counters.push([]) }
+    let selector = std.text.join(events, ",")
+    for r in 0..programs.len() * 2 {
+        for j in 0..programs.len() {
+            let n = (r + if r < programs.len() { j } else { programs.len() - j }) % programs.len()
+            let e = programs[n]
+            let cmd = wrapped(perf, ["stat", "--no-big-num", "-x", ";", "-o", csv.clone(), "-e", selector.clone()], e.program)
+            let stat = finish(cmd)?
+            if !stat.ok || !stat.out.is_empty() {
+                warn("unavailable events $selector: ${stat.err}")
+                return
+            }
+            for line in read_text(csv)?.lines() {
+                if line.is_empty() || line.starts_with("#") { continue }
+                let cols = line.split(";")
+                if cols.len() < 5 { continue }
+                raw.push("$name\t${e.name}\t$r\t${cols[2]}\t${cols[0]}\t${cols[4]}\n")
+                let count = number(cols[0]) catch { _ => continue }
+                let fraction = number(cols[4]) catch { _ => continue }
+                if fraction < 95.0 { continue }
+                for k in 0..events.len() {
+                    if cols[2] == events[k] { counters[n * events.len() + k].push(count) }
+                }
+            }
+        }
+    }
+    for n in 0..programs.len() {
+        for k in 0..events.len() {
+            let pos = n * events.len() + k
+            let size = counters[pos].len()
+            if size == 0 { continue }
+            let value = fixed(tsrs_median(mut counters[pos]), 1)
+            table.push("$name\t${programs[n].name}\t${events[k]}\t$value\t$size\n")
+        }
+    }
+}
+
+fn tsrs_counters(dir: str, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    let .Some(perf) = std.sys.Env.var("TSRS_PERF") else { fail Failure { message: "perf required" } }
+    let cpu = tsrs_pin()?
+    let selected: Vec<Engine> = []
+    for e in engines {
+        let p = e.program.clone().set("TSRS_FAST", "0").set("RAYON_NUM_THREADS", "1").set("BLOOD_THREADS", "1")
+        if !p.arguments.contains("--singleThreaded") { p.arguments.push("--singleThreaded") }
+        selected.push(Engine { name: e.name.clone(), program: p })
+    }
+    let table = "project\tengine\tevent\tmedian\tsamples\n"
+    let raw = "project\tengine\tround\tevent\tvalue\trunning_percent\n"
+    let header = "CPU $cpu, TSRS_FAST=0, RAYON_NUM_THREADS=1, BLOOD_THREADS=1, --singleThreaded\n"
+    let groups: Vec<Vec<str>> = [
+        ["cycles:u", "instructions:u", "branches:u", "branch-misses:u"]
+        ["L1-icache-load-misses:u", "iTLB-load-misses:u", "L1-dcache-load-misses:u", "dTLB-load-misses:u"]
+        ["stalled-cycles-frontend:u", "stalled-cycles-backend:u", "cache-misses:u"]
+    ]
+    for (name, entry, minimum) in tsrs_projects(true) {
+        if name != "date-fns" && name != "locales" { continue }
+        for disabled in [false, true] {
+            let label = if disabled { "$name-front" } else { "$name-full" }
+            let flags = tsrs_task_flags(name, entry, disabled)
+            tsrs_verify(dir, name, entry, minimum, flags, selected)?
+            let programs: Vec<Engine> = []
+            for e in selected {
+                let p = e.program.clone().with(flags)
+                tsrs_thread_trace("$dir/$label.${e.name}", perf, p)?
+                programs.push(Engine { name: e.name.clone(), program: p })
+            }
+            for events in groups {
+                tsrs_count_group(dir, label, perf, programs, events, mut raw, mut table)?
+                write_text("$dir/counters.tsv", table)?
+                write_text("$dir/perf.tsv", raw)?
+                write_text("$dir/summary.md", "${header}\n    ${table.replace("\n", "\n    ")}\n")?
+            }
+        }
+    }
+    say(table)
+}

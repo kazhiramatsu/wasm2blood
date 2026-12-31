@@ -600,6 +600,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         tsrs_inputs(root, sources)?
         tsrs_smoke(root, version, native, engines)?
         if no_check { tsrs_check_front_end(root, engines)? }
+        if options.contains("--counters") { tsrs_counters(dir, engines)?; return }
         t.tsrs_variants(dir, engines, rounds, x64, sources, no_check, move report)?
         return
     }
@@ -655,6 +656,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if no_check { tsrs_check_front_end(root, engines)? }
     t.build_usage()?
     tsrs_inputs(root, sources)?
+    if options.contains("--counters") {
+        if pgo { tsrs_hot_code(dir, engines[2].program)? }
+        tsrs_counters(dir, engines)?
+        return
+    }
     let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
