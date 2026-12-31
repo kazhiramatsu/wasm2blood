@@ -2112,6 +2112,65 @@ test "lock groups stop at a change of memory even inside a conditional or a loop
     }
 }
 
+test "a notification races growth through an alias and the next wait uses the new page" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wake_grow")?
+        let _ = t.assemble("$dir/race", r#"(module
+            (memory $a 1 33 shared) (memory $b 1 33 shared)
+            (func (export "sleep_at") (param i32) (result i32)
+                (memory.atomic.wait64 $a (local.get 0) (i64.const 0) (i64.const 5000000000)))
+            (func (export "wake_at") (param i32 i32) (result i32)
+                (memory.atomic.notify $b (local.get 0) (local.get 1)))
+            (func (export "extend") (result i32) (memory.grow $b (i32.const 1))))"#)?
+        observe_waiters(dir, "race")?
+        let body = r#"
+  let memory = race.shared_memory(1, 33)
+  let root = race.new_in(memory, memory)
+  if (std.sys.Env.arg(0u64) ?? "") == "early" {
+    // A count of zero still needs an address in bounds.
+    let _ = race.wake_at(mut root, 65536, 0)
+  }
+  let ready = std.sync.Barrier.new(2)
+  let done = std.sync.Barrier.new(3)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(3) { worker =>
+      let i = race.new_in(memory, memory)
+      for pages in 1i32..33i32 {
+        let at = pages * 65536 - 8
+        if worker == 0 {
+          assert race.sleep_at(mut i, at) == 0
+        } else {
+          let start = std.sync.wait_clock_ns()
+          while race.pending(i) == 0 { assert std.sync.wait_clock_ns() - start < 5000000000u64 }
+          let _ = ready.wait()
+          if worker == 1 {
+            assert race.extend(mut i) == pages
+          } else {
+            assert race.wake_at(mut i, at, 1) == 1
+            assert race.wake_at(mut i, at, -1) == 0
+          }
+        }
+        let _ = done.wait()
+        assert race.memory_pages(i) == pages + 1 && race.memory_pages_1(i) == pages + 1
+      }
+      race.close_instance(move i)
+    }
+  }
+  memory.release()
+  assert race.pending(root) == 0 && race.extend(mut root) == -1
+  assert race.wake_at(mut root, 33 * 65536 - 4, 0) == 0
+  race.close_instance(move root)
+"#
+        let lib = Library { module: "race", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["early"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        assert !result[1].ok && !result[1].late
+    }
+}
+
 test "two shared memory64 handles keep the high bits of copy addresses and lengths" {
     provide { Machine } {
         let t = tools()
