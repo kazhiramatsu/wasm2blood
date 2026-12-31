@@ -638,7 +638,7 @@ fn Lower.indirect(mut w: Lower, m: Module, ty: u32, table: u32) -> Indirect {
 }
 
 /// A call of `callee`, or through a table. No handler here gets an exception of one that `is_last`, a tail call.
-fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<Indirect>, is_last: bool) fails { Unsupported } {
+fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<Indirect>, is_last: bool, origin: u32 = 0) fails { Unsupported } {
     let t = m.types[ty]
     if t.unsupported { fail Unsupported { why: .Signature } }
     let first = w.stack.len() - t.params.to_u64()
@@ -650,6 +650,7 @@ fn Lower.call(mut w: Lower, m: Module, ty: u32, callee: u32, indirect: Option<In
         .Some(by) => Node { kind: CALL_INDIRECT, a: by.way, b: by.index.raw, c: args.raw }
         .None => Node { kind: CALL, a: callee, b: args.raw }
     })
+    if w.ir.trace_calls && origin != 0 { w.ir.origins.push(CallOrigin { node: call, at: origin }) }
     let results = m.results(t)
     if results.len() == 0 { w.stmt(Node { kind: EVAL, a: call.raw }, 0) }
     if results.len() == 1 { w.set_slot(first.to_u32(), results[0], call) }
@@ -838,10 +839,11 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
                 w.call(m, m.funcs[callee], callee, .None, false)?
             }
             0x11 => {
+                let origin = (r.at - 1).to_u32()
                 let ty = m.canonical[r.u32()?]
                 let table = r.u32()?
                 let by = w.indirect(m, ty, table)
-                w.call(m, ty, 0, .Some(by), false)?
+                w.call(m, ty, 0, .Some(by), false, origin)?
             }
             0x12 => {
                 w.tail_call(m, r.bytes, r.u32()?)?

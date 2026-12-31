@@ -762,7 +762,7 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
     } else if op >= VECTOR {
         e.vector(ir, n)
     } else {
-        e.other_value(ir, n)
+        e.other_value(ir, id, n)
     }
 }
 
@@ -810,7 +810,7 @@ priv fn Emit.global_field(mut e: Emit, n: Node) {
     }
 }
 
-fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
+fn Emit.other_value(mut e: Emit, ir: Arena, id: NodeId, n: Node) {
     match n.kind {
         I64 => e.long(bits_of(n))
         F32 | F64 => e.float(n.kind, bits_of(n))
@@ -892,6 +892,11 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.context()
             let index = ir.get(node_id(n.b))
             if e.collects.way(n.a) { e.homes(if index.kind == HOMES { index.b } else { 0 }) }
+            if ir.trace_calls && n.a & 1 == 0 {
+                e.put(", ")
+                e.number(ir.source_of(id))
+                e.put("u32")
+            }
             e.put(", ")
             e.value(ir, node_id(if index.kind == HOMES { index.a } else { n.b }))
             e.args(ir, list_id(n.c), NO_FUNCTION)

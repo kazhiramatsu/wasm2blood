@@ -1,0 +1,180 @@
+namespace wasm2blood
+
+/// Only emitted in training packages. A profile belongs to one instance, and
+/// has exactly one row per (Wasm instruction offset, table index).
+const INDIRECT_LOG: str = r#"
+@inline(never)
+priv fn note_indirect(mut g: G, site: u32, index: i32) {
+  if site == 0 { return }
+  let key = (site.to_u64() << 32u64) | index.to_u32().to_u64()
+  g.hits.insert(key, (g.hits.lookup(key) ?? 0u64) + 1)
+}
+pub fn indirect_profile(i: Instance) -> str {
+  let lines = ""
+  for (k, n) in i.g.hits.entries() {
+    lines.push("${k >> 32u64}\t${k & 0xffff_ffffu64}\t$n\n")
+  }
+  lines
+}
+"#
+
+@derive(Copy)
+priv struct Prediction { index: u32 = 0, best: u64 = 0, total: u64 = 0 }
+
+priv fn predictions(profile: str) -> Map<u32, Prediction> fails { Error } {
+    let sites: Map<u32, Prediction> = Map.new()
+    for line in profile.lines() {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        let bad = "expected an instruction offset, index and call count separated by tabs"
+        if cols.len() != 3 { fail Error { message: bad } }
+        let at = std.num.parse_u32(cols[0]) catch { _ => fail Error { message: bad } }
+        let index = std.num.parse_u32(cols[1]) catch { _ => fail Error { message: bad } }
+        let n = std.num.parse_u64(cols[2]) catch { _ => fail Error { message: bad } }
+        let p = sites.lookup(at) ?? Prediction {}
+        p.total = p.total.checked_add(n) catch { _ => fail Error { message: "call count overflow" } }
+        if n > p.best { p.index = index; p.best = n }
+        sites.insert(at, p)
+    }
+    sites
+}
+
+/// Positive LEB128. A signed block type or constant needs a clear sign bit.
+priv fn leb(mut out: std.bytes.Bytes, value: u32, signed: bool = false) {
+    let n = value
+    while n >= (if signed { 64u32 } else { 128u32 }) {
+        out.push_byte(((n & 127) | 128).to_u8())
+        n >>= 7
+    }
+    out.push_byte(n.to_u8())
+}
+
+/// Only the observed index comes from the profile. Resolve it in this
+/// module after applying all active segments, including overlaps and nulls.
+priv fn direct_target(m: Module, index: u32, ty: u32) -> Option<u32> {
+    let lo = 0u64
+    let hi = m.table.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let e = m.table[mid]
+        if e.index < index { lo = mid + 1; continue }
+        if e.index > index { hi = mid; continue }
+        if m.funcs[e.func] == ty { return .Some(e.func) }
+        break
+    }
+    .None
+}
+
+/// The original operands have already been evaluated. A typed if consumes
+/// the same arguments and produces the same results as the indirect call.
+/// Only its index needs a scratch local, reusable by all sites in a body.
+priv fn guarded_call(mut out: std.bytes.Bytes, local: u32, index: u32, ty: u32, target: u32, fallback: [u8]) {
+    out.push_byte(0x22) // local.tee
+    leb(mut out, local)
+    out.push_byte(0x41) // i32.const
+    leb(mut out, index, true)
+    out.push_byte(0x46) // i32.eq
+    out.push_byte(0x04) // if
+    leb(mut out, ty, true)
+    out.push_byte(0x10) // call
+    leb(mut out, target)
+    out.push_byte(0x05) // else
+    out.push_byte(0x20) // local.get
+    leb(mut out, local)
+    out.push_bytes(fallback)
+    out.push_byte(0x0b) // end
+}
+
+priv fn specialize_body(m: Module, wasm: [u8], func: u32, sites: Map<u32, Prediction>, mut w: Lower, mut out: std.bytes.Bytes) -> u32 fails { Fault } {
+    let _ = w.function(m, wasm, func, .None) catch { _ => return 0 }
+    if w.locals.len() >= MAX_LOCALS { return 0 }
+    let r = m.body(wasm, func)
+    let groups = r.u32()?
+    let start = r.at
+    for _ in 0..groups { let _ = r.u32()?; let _ = m.value_type(mut r)? }
+    let count = 0u32
+    for site in w.ir.origins {
+        let .Some(p) = sites.lookup(site.at) else { continue }
+        if p.total < 500 || p.best < p.total - p.total / 10 || p.index > 0x7fff_ffff { continue }
+        let n = w.ir.get(site.node)
+        if n.kind != CALL_INDIRECT || n.a & 1 != 0 { continue }
+        let .Some(target) = direct_target(m, p.index, n.a >> 1) else { continue }
+        let at = site.at.to_u64()
+        if at < r.at || at >= r.end || wasm[at] != 0x11 { continue }
+        let call = Reader { bytes: wasm, at: at + 1, end: r.end }
+        let ty = call.u32()?
+        if call.u32()? != 0 || m.canonical[ty] != n.a >> 1 { continue }
+        if count == 0 {
+            leb(mut out, groups + 1)
+            out.push_bytes(wasm[start..r.at])
+            out.push_byte(1)
+            out.push_byte(0x7f) // one extra i32
+        }
+        out.push_bytes(wasm[r.at..at])
+        guarded_call(mut out, w.locals.len().to_u32(), p.index, ty, target, wasm[at..call.at])
+        r.at = call.at
+        count += 1
+    }
+    if count != 0 { out.push_bytes(wasm[r.at..r.end]) }
+    count
+}
+
+/// Only lower bodies containing candidate offsets. Copy untouched bodies,
+/// custom sections and all other sections verbatim, with stable indices.
+fn promote_calls(wasm: [u8], profile: str, mut out: std.bytes.Bytes) -> u32 fails { Fault, Error } {
+    let sites = predictions(profile)?
+    let m = checked_for_promotion(wasm)?
+    if !m.fixed || m.tables.is_empty() || m.tables[0].host || m.tables[0].wide || m.table_exported || m.heap {
+        out.push_bytes(wasm)
+        return 0
+    }
+    let offsets: Vec<u32> = []
+    for (at, p) in sites.entries() {
+        if p.total >= 500 && p.best >= p.total - p.total / 10 { offsets.push(at) }
+    }
+    offsets.sort_unstable()
+    let w = Lower { throws: Reached { funcs: [], ways: [] }, collects: Reached { funcs: [], ways: [] } }
+    w.ir.trace_calls = true
+    let code = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    let count = 0u32
+    let next = 0u64
+    let file = Reader { bytes: wasm, at: 8, end: wasm.len() }
+    while !file.is_empty() && !offsets.is_empty() {
+        let id = file.byte()?
+        let length = file.at
+        let section = file.span()?
+        if id != 10 { continue }
+        let header = Reader.over(wasm, section)
+        let _ = header.u32()?
+        let cursor = section.at.to_u64()
+        for i in 0..m.bodies.len() {
+            let span = m.bodies[i]
+            while next < offsets.len() && offsets[next] < span.at { next += 1 }
+            if next == offsets.len() { break }
+            if offsets[next].to_u64() >= span.end() { continue }
+            body.clear()
+            let changed = specialize_body(m, wasm, m.imported() + i.to_u32(), sites, mut w, mut body)?
+            if changed == 0 { continue }
+            if body.len() > 0xffff_ffff { fail Error { message: "rewritten body too large" } }
+            // Copy the header and any intervening functions up to the old length.
+            let gap = if i == 0 { header.at } else { m.bodies[i - 1].end() }
+            code.push_bytes(wasm[cursor..gap])
+            leb(mut code, body.len().to_u32())
+            code.push_bytes(body)
+            cursor = span.end()
+            count += changed
+        }
+        if count == 0 { break }
+        code.push_bytes(wasm[cursor..section.end()])
+        if code.len() > 0xffff_ffff { fail Error { message: "rewritten code too large" } }
+        out.push_bytes(wasm[0..length])
+        leb(mut out, code.len().to_u32())
+        out.push_bytes(code)
+        out.push_bytes(wasm[section.end()..wasm.len()])
+        let _ = checked_for_promotion(out)?
+        return count
+    }
+    out.push_bytes(wasm)
+    0
+}

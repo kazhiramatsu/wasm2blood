@@ -35,7 +35,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--against CONVERTER]      use a previous converter as the single-threaded control
        [--native-release]          build a second native reference without PGO or BOLT on the CI runner
        [--counters]                trace threads and profile both phases of the date-fns projects on one CPU
-       [--trace-indirect]          count targets at each indirect call in a separate instrumented build
+       [--trace-indirect]          train guarded direct calls on typescript.d.ts for --input promoted
        [--reference EXECUTABLE]   compare with a previous tsrs host accepting the same flags
        [--match-build]            apply the same PGO and link options to both converters
   tsrs-run [--input NAME] ROOT --noEmit ARGS   run tsrs from npm or a tsrs-wasm build on GitHub Actions

@@ -25,6 +25,7 @@ pub struct Options {
     restructure: bool
     /// Collect garbage as often as possible.
     collect_often: bool
+    trace_calls: bool = false
     threads: u64
 }
 
@@ -206,7 +207,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
-        shared_with: options.shared_with.clone()
+        shared_with: options.shared_with.clone(), trace_calls: options.trace_calls
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
@@ -273,6 +274,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let shift = if p.module.heap { 1u32 } else { 0 }
     let lower = Lower { strict: p.strict, shared: p.shared, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
+    lower.ir.trace_calls = p.trace_calls
     let emit = Emit {
         out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, x64: p.x64, state_machines: p.state_machines
         comparing: p.comparing.clone(), throws: p.asks.throws.clone()
@@ -305,7 +307,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     done
 }
 
-priv fn write_file(path: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn write_file(path: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     std.sys.Fs.write_all(file, bytes) catch {
         e => {
@@ -374,6 +376,18 @@ priv fn write_body(mut lower: Lower, mut emit: Emit, p: Plan, func: u32, body: L
         last = better
     }
     let _ = emit.function(lower.ir, p.module, func, lower.locals, last, true)
+}
+
+/// As for translation, validate *all* bodies before deciding whether a table can change.
+fn checked_for_promotion(wasm: [u8]) -> Module fails { Fault, Error } {
+    let m = Module.parse(wasm)?
+    let part = read(m, wasm, Span { at: 0, len: m.bodies.len().to_u32() })
+    invalid(m, wasm, [part.damaged])?
+    if m.bodies.is_empty() { part.calls.no_tables(m.tables.len()) }
+    m.group_globals()
+    m.settle_objects(part.calls)
+    m.settle_tables(part.calls)?
+    m
 }
 
 /// Translates `wasm` and writes the package into `dir`, which must be empty.

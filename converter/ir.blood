@@ -171,8 +171,23 @@ const TUPLE: u32 = 0xe8
 /// range of the table. Fewer cases are better off with comparisons.
 const MIN_BYTE_CASES: u32 = 64
 
+/// Only needed when collecting or applying an indirect call profile.
+/// The byte offset survives reordering and expression folding.
+@derive(Copy)
+pub struct CallOrigin { node: NodeId, at: u32 }
+
 /// Where nodes and lists live: a bump arena that is emptied after each function. Every thread has its own.
-pub struct Arena { priv nodes: Vec<Node> = [], priv lists: Vec<u32> = [] }
+pub struct Arena {
+    priv nodes: Vec<Node> = []
+    priv lists: Vec<u32> = []
+    trace_calls: bool = false
+    origins: Vec<CallOrigin> = []
+}
+
+fn Arena.source_of(ir: Arena, id: NodeId) -> u32 {
+    for site in ir.origins { if site.node == id { return site.at } }
+    0u32
+}
 
 @inline
 fn Arena.node(mut arena: Arena, node: Node) -> NodeId {
@@ -219,6 +234,7 @@ fn Arena.memory_of(arena: Arena, address: NodeId) -> u32 {
 fn Arena.reset(mut arena: Arena) {
     arena.nodes.clear()
     arena.lists.clear()
+    if arena.trace_calls { arena.origins.clear() }
 }
 
 fn last_node(arena: Arena, list: ListId) -> Option<Node> {

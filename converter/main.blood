@@ -7,8 +7,12 @@ namespace wasm2blood
 pub struct Arguments {
     @cli.Command(positional: true, value_name: "INPUT.wasm", help: "The module to translate")
     input: str
-    @cli.Command(short: "o", value_name: "DIR", help: "Output package directory")
+    @cli.Command(short: "o", value_name: "PATH", help: "Output package directory, or a new Wasm file with --promote-calls")
     out: str
+    @cli.Command(help: "Expose indirect_profile(instance) to count calls through the first fixed table")
+    trace_calls: bool
+    @cli.Command(value_name: "PROFILE", help: "Write a Wasm file with guarded direct calls trained by --trace-calls")
+    promote_calls: Option<str>
     @cli.Command(help: "Blood namespace (default: the directory name)")
     name: Option<str>
     @cli.Command(help: "Use the plain bump arena, see below")
@@ -57,6 +61,26 @@ priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    if a.promote_calls is .Some(path) {
+        if a.trace_calls || a.fast || a.keep_malloc || a.malloc_fns.is_some() || a.name.is_some() || a.allow_unsupported
+            || a.restructure || a.state_machines || a.collect_often || a.strict || a.shared || a.shared_with.is_some()
+            || a.x64 || a.threads.is_some() || a.allocations {
+            fail Error { message: "--promote-calls takes only INPUT.wasm, PROFILE and -o OUTPUT.wasm" }
+        }
+        let profile = std.sys.Fs.read_text(path) catch {
+            std.Malformed { .. } => fail Error { message: "$path is not text" }
+            e => fail e
+        }
+        let wasm = std.sys.Fs.read(a.input)?
+        let output = std.bytes.Bytes.new()
+        let count = promote_calls(wasm, profile, mut output) catch {
+            Error { message } => fail Error { message: message.clone() }
+            fault => fail Error { message: "invalid wasm: ${fault.text()}" }
+        }
+        write_file(a.out, output)?
+        std.sys.Stdio.write_out("${a.out}: $count guarded direct calls, ${output.len()} bytes\n")?
+        return
+    }
     if a.fast && a.keep_malloc { fail Error { message: "--fast and --keep-malloc exclude each other" } }
     let family: Option<Family> = .None
     if a.malloc_fns is .Some(text) {
@@ -88,7 +112,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
         allow_unsupported: a.allow_unsupported, strict: a.strict || shared, shared, shared_with: a.shared_with.clone(), x64: a.x64
         state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
-        threads: if threads == 0 { 1 } else { threads }
+        threads: if threads == 0 { 1 } else { threads }, trace_calls: a.trace_calls
     }
     let report = try {
         translate(wasm, options, staging)?

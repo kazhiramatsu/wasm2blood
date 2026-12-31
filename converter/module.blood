@@ -151,6 +151,8 @@ pub struct Module {
     targets: Vec<u32> = []
     /// Whether the first table stays as it is, so that calls through it can be a `match` over its entries.
     fixed: bool = true
+    /// An exported table in a rewritten Wasm file may change in another host.
+    table_exported: bool = false
     /// Tables that are needed while the module runs, and whether there are any.
     kept: Vec<bool> = []
     keeps: bool = false
@@ -449,6 +451,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             m.exports.push(Export { name, func: index })
             m.declare(index)
         }
+        if kind == 1 && index == 0 { m.table_exported = true }
         if kind == 2 && is_text(r.bytes, name, "memory") { m.main_memory = index }
         if kind == 4 { m.tag_exports.push(TagExport { name, tag: index }) }
         if kind == 3 { m.global_exports.push(GlobalExport { name, global: index }) }

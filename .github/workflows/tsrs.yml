@@ -16,15 +16,62 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
 
+  train:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      BLOOD_JOBS: '2'
+      BLOOD_KEEP_SYMS: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind strace
+          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
+            echo "TSRS_PERF=$(find -L /usr/lib/linux-tools -name perf -type f -print -quit)" >> "$GITHUB_ENV"
+          fi
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          lscpu
+          free -h
+      - uses: actions/checkout@v7
+        with:
+          ref: 08d29acfd690ad39aca31d8a5bde2eeea46cbba7
+          path: control
+          persist-credentials: false
+      - name: Check the uninstrumented translator
+        run: |
+          ./control/harness.sh converter
+          ./harness.sh tsrs --translate-only --identical --against "$PWD/control/target/converter/wasm2blood" --rounds 16
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-translation
+          path: |
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*tsv
+      - name: Train on typescript.d.ts and validate the rewritten Wasm
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs --trace-indirect
+          cat target/harness/tsrs-trace/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-promotion
+          path: |
+            target/harness/tsrs-trace/summary.md
+            target/harness/tsrs-trace/training.tsv
+            target/harness/tsrs-promoted/compiler.wasm
+
 
   tsrs:
-    needs: check
+    needs: [check, train]
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        os: [ubuntu-24.04-arm, ubuntu-24.04]
-        input: [3-3-simd128]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -37,69 +84,38 @@ jobs:
       - name: Prepare Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind strace
+          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
+            echo "TSRS_PERF=$(find -L /usr/lib/linux-tools -name perf -type f -print -quit)" >> "$GITHUB_ENV"
+          fi
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-
+      - uses: actions/download-artifact@v8
+        with:
+          name: tsrs-promotion
+          path: target/harness
       - uses: actions/cache/restore@v6
         with:
-          path: target/harness/tsrs-modules
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-inputs-v1
-          fail-on-cache-miss: true
-
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/harness/tsrs-simd128
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-feature-v1-simd128
-          fail-on-cache-miss: true
+          path: |
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-9e143e3a3347cbd9a8100a666adf2daa18dcaf5ac19c55d7da8dc90f08e86081
 
       - uses: actions/cache@v6
         with:
-          path: target/harness/tsrs-${{ matrix.input }}/app/pgo-thin
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-simd128-v1-${{ runner.arch }}-${{ matrix.input }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-simd128/*.wasm') }}
-      - name: Reserve swap for compiling the larger inputs
-        run: |
-          df -h "$RUNNER_TEMP"
-          if [ "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -gt 22020096 ]; then
-            sudo install -m 600 /dev/null "$RUNNER_TEMP/tsrs.swap"
-            sudo fallocate -l 12G "$RUNNER_TEMP/tsrs.swap"
-            sudo mkswap "$RUNNER_TEMP/tsrs.swap"
-            sudo swapon "$RUNNER_TEMP/tsrs.swap"
-          fi
-          free -h
-      - name: Build a single translated module
-        run: |
-          # Keep the compiler and all its children within the VM's budget.
-          # The runner stays in its own group and can report any failure.
-          group=/sys/fs/cgroup/tsrs-build
-          if [ -e /sys/fs/cgroup/cgroup.controllers ] && sudo mkdir "$group" && [ -f "$group/memory.high" ]; then
-            echo 12884901888 | sudo tee "$group/memory.high"
-            echo 13958643712 | sudo tee "$group/memory.max"
-            shell_pid=$BASHPID
-            echo "$shell_pid" | sudo tee "$group/cgroup.procs"
-          fi
-          ulimit -s 262144
-          ./harness.sh tsrs-run --input "${{ matrix.input }}" "$RUNNER_TEMP" --noEmit --version
-      - if: always()
-        run: |
-          free -h
-          cat /sys/fs/cgroup/tsrs-build/memory.{peak,swap.peak,events} || true
-          sudo dmesg | grep -iE 'memory|oom-kill|killed process' | tail -12 || true
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/harness/tsrs-3-3/app/pgo-thin
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-separate-v1-${{ runner.arch }}-3-3-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-modules/*.wasm') }}
-          fail-on-cache-miss: true
-      - name: Compare simd128 against scalar Wasm with identical compiler settings
+          path: target/harness/tsrs-promoted/app/pgo-thin
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-promoted-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-promoted/*.wasm') }}
+      - name: Compare a single check
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --input 3-3-simd128 --reference "$PWD/target/harness/tsrs-3-3/app/pgo-thin" --sources --rounds 36
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+          ./harness.sh tsrs --input promoted --sources --rounds 36
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
+        if: ${{ !cancelled() }}
         with:
           name: tsrs-${{ runner.arch }}
           if-no-files-found: ignore
@@ -113,10 +129,10 @@ jobs:
             target/harness/tsrs-bench/*.diagnostics.txt
             target/harness/tsrs-bench/*.profile.txt
 
-      - name: Repeat with semantic checking disabled
+      - name: Repeat with no semantic checks
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --input 3-3-simd128 --reference "$PWD/target/harness/tsrs-3-3/app/pgo-thin" --sources --noCheck --rounds 36
+          ./harness.sh tsrs --input promoted --sources --noCheck --rounds 36
       - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

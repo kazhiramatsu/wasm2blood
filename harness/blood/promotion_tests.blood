@@ -1,0 +1,90 @@
+namespace harness
+
+// Both the type and the index need the extra sign byte in a signed LEB.
+priv fn promotion_wat(extra: str) -> str {
+    let wat = "(module "
+    for _ in 0..64 { wat.push("(type (func)) ") }
+    wat.push(r#"
+        (type $t (func (param i32) (result i32 i32)))
+        (table 69 funcref)
+        (global $count (mut i32) (i32.const 0))
+        (func $a (type $t) local.get 0 i32.const 10)
+        (func $b (type $t) local.get 0 i32.const 20)
+        (func $wrong)
+        (elem (i32.const 65) $b $b $wrong)
+        (elem (i32.const 65) $a)
+        (func $once (param i32) (result i32)
+          global.get $count i32.const 1 i32.add global.set $count local.get 0)
+        (func (export "pick") (param i32) (result i32) (local i32)
+          i32.const 1 call $once local.get 0 call $once call_indirect (type $t)
+          i32.add local.set 1
+          global.get $count i32.const 100 i32.mul local.get 1 i32.add)
+        (func (export "tail") (result i32) i32.const 77)
+    "#)
+    wat.push(extra)
+    wat.push(")")
+    wat
+}
+
+priv fn call_offset(path: str) -> u64 needs { Machine } fails { Failure } {
+    let b = read_bytes(path)?
+    for j in 0..b.len() - 2 {
+        if b[j] == 0x11 && b[j + 1] == 64 && b[j + 2] == 0 { return j }
+    }
+    fail Failure { message: "missing call_indirect" }
+}
+
+test "typed direct call and fallback evaluate their arguments once and preserve traps" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("guarded_calls")?
+        let path = t.assemble("$dir/original", promotion_wat(""))?
+        let at = call_offset(path)?
+        write_text("$dir/train", "$at\t65\t450\n$at\t66\t50\n")?
+        let result = output(program(t.converter(), [path, "--promote-calls", "$dir/train", "-o", "$dir/guard.wasm"]))?
+        assert result.contains("1 guarded direct call")
+        run(t.wasm_tools(["validate", "$dir/guard.wasm"])?)?
+        let body = r#"
+  let i = guard.new()
+  assert guard.pick(mut i, 65) == 211
+  assert guard.pick(mut i, 66) == 421
+  assert guard.tail(mut i) == 77
+  std.sys.Stdio.write_out("ok\n")?
+  let args = std.os.args()
+  if !args.is_empty() {
+    let index = if args[0] == "wrong" { 67i32 } else if args[0] == "null" { 68i32 } else { 69i32 }
+    let _ = guard.pick(mut i, index)
+  }
+"#
+        let exe = t.build_app(dir, library("guard"), "", body, ", std.sys.Env")?
+        assert output(program(exe, []))? == "ok\n"
+        for why in ["wrong", "null", "outside"] {
+            let trapped = finish(program(exe, [why.clone()]))?
+            assert !trapped.ok && trapped.out == "ok\n"
+        }
+    }
+}
+
+test "mutable and exported tables, untrusted offsets and unsuitable targets keep the original bytes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("ignore_predictions")?
+        let cases: Vec<(str, str, u32, u32)> = [
+            ("mutable", "(func i32.const 65 ref.null func table.set)", 65, 500)
+            ("exported", "(export \"table\" (table 0))", 65, 500)
+            ("null", "", 68, 500)
+            ("wrong", "", 67, 500)
+            ("cold", "", 65, 499)
+            ("outside", "", 69, 900)
+            ("stale", "", 65, 500)
+        ]
+        for (name, extra, index, calls) in cases {
+            let path = t.assemble("$dir/$name", promotion_wat(extra))?
+            let at = call_offset(path)? + (if name == "stale" { 1u64 } else { 0 })
+            write_text("$dir/train", "$at\t$index\t$calls\n")?
+            let dest = "$dir/$name.out"
+            run(program(t.converter(), [path.clone(), "--promote-calls", "$dir/train", "-o", dest.clone()]))?
+            assert read_bytes(path)? == read_bytes(dest)?
+        }
+    }
+}

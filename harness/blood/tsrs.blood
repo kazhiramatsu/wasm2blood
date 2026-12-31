@@ -34,13 +34,14 @@ fn Tools.tsrs_wasmtime(t: Tools) needs { Machine } fails { Failure } {
     run(program(exe, ["--compile", "$dir/wasm/tsrs.wasm"]))?
 }
 
-priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs { Machine } fails { Failure } {
+priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, trace: bool = false) needs { Machine } fails { Failure } {
     make_dir(dir)?
     let package = "$dir/tsrs"
     remove(package)?
     // tsrs already allocates nodes and symbols in an arena. Retain its WASI
     // allocator for the backing chunks and transient vectors and tables.
     let convert = program(converter, [wasm.clone(), "-o", package.clone(), "--keep-malloc"])
+    if trace { convert = convert.with(["--trace-calls"]) }
     if !watch(convert)? { fail Failure { message: "tsrs.wasm translation failed" } }
     let stubs = read_text("$package/imports.blood")?
     say(stubs)
@@ -66,7 +67,9 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
     let globals = "pub linear struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv anchors: Map<str, str> = Map.new(), priv handles: Vec<std.os.Fd> = [], priv pages:"
     write_text("$package/lib.blood", lib.replace("pub struct G { priv pages:", globals).replace("pub struct Instance {", "pub linear struct Instance {"))?
     write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
-    let _ = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
+    let main = read_text(t.at("harness/tsrs/main.blood"))?
+    if trace { main = main.replace("tsrs.close(move i)", "std.sys.Stdio.eprintln(tsrs.indirect_profile(i))\n    tsrs.close(move i)") }
+    let _ = t.prepare_workspace(dir, ["tsrs"], main)?
 }
 
 // A tiny guest with the tsrs ABI. Echo the final argument to both streams
@@ -125,13 +128,16 @@ fn Tools.tsrs_calls_test(t: Tools) needs { Machine } fails { Failure } {
             (drop (call $write (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 16)))
             (if (i32.eqz (call $fs (i32.const 0) (i32.const 32) (i32.const 0))) (then (call $take (i32.const 0))))
             (call_indirect (type $t) (i32.const 1) (i32.load (i32.const 64)))))"#)?
-    t.tsrs_prepare(dir, wasm, t.converter())?
-    let kinds = tsrs_instrument_calls(dir)?
-    assert kinds.len() == 1
+    t.tsrs_prepare(dir, wasm, t.converter(), true)?
     run(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))?
     let p = tsrs_request("$dir/app/app", dir, ["--noEmit"])
-    let _ = tsrs_call_log(dir, "test", p, kinds, [])?
-    assert read_text("$dir/test.calls.tsv")?.ends_with("\t1\t1\n")
+    let got = finish(p)?
+    assert got.ok && got.out.is_empty() && got.err.trim().ends_with("\t1\t1")
+    let profile = "$dir/training.tsv"
+    write_text(profile, got.err.trim().replace("\t1\t1", "\t1\t500"))?
+    let result = output(program(t.converter(), [wasm, "--promote-calls", profile, "-o", "$dir/promoted.wasm"]))?
+    assert result.contains("1 guarded direct call")
+    run(t.wasm_tools(["validate", "$dir/promoted.wasm"])?)?
 }
 
 test "indirect call log records the chosen table index for each caller" {
@@ -388,6 +394,7 @@ fn tsrs_request(exe: str, root: str, args: Vec<str>) -> Program {
 
 priv fn Tools.tsrs_input(t: Tools, variant: str) -> str fails { Failure } {
     if variant == "npm" { return t.programs("tsrs-bench/wasm/tsrs.wasm") }
+    if variant == "promoted" { return t.programs("tsrs-promoted/compiler.wasm") }
     let levels = variant.split("-")
     let directory = match variant {
         "s-s" | "3-s" | "3-3" | "3-raw" => "tsrs-modules"
@@ -526,22 +533,24 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     if options.contains("--trace-indirect") {
+        t.fetch(false, ["wasm-tools"])?
         t.build_converter()?
         let trace = t.programs("tsrs-trace")
-        t.tsrs_prepare(trace, wasm, t.converter())?
-        let kinds = tsrs_instrument_calls(trace)?
+        t.tsrs_prepare(trace, wasm, t.converter(), true)?
         t.tsrs_compile(trace, "trace", [])?
-        let training = tsrs_call_log(trace, "training", tsrs_training(trace, "trace")?, kinds, [])?
-        tsrs_inputs(root, true)?
-        let tracing = tsrs_request("$trace/app/trace", root, [])
-        for (name, entry, _) in tsrs_projects(true) {
-            if entry.is_empty() { continue }
-            for disabled in [false, true] {
-                let suffix = if disabled { "-noCheck" } else { "" }
-                let p = tracing.clone().with(tsrs_task_flags(name, entry, disabled))
-                let _ = tsrs_call_log(trace, "$name$suffix", p, kinds, training)?
-            }
+        let training = finish(tsrs_training(trace, "trace")?)?
+        if !training.ok || !training.out.is_empty() || training.err.trim().is_empty() {
+            fail Failure { message: "training failed: ${training.out} ${training.err}" }
         }
+        let profile = "$trace/training.tsv"
+        write_text(profile, training.err)?
+        let optimized = t.tsrs_input("promoted")?
+        remove(t.programs("tsrs-promoted"))?
+        make_dir(t.programs("tsrs-promoted"))?
+        let summary = output(program(t.converter(), [wasm, "--promote-calls", profile, "-o", optimized.clone()]))?
+        say(summary)
+        run(t.wasm_tools(["validate", optimized.clone()])?)?
+        write_text("$trace/summary.md", "$summary\n${output(program("sha256sum", [optimized]))?}")?
         return
     }
     let diff = !against.is_empty()

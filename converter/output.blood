@@ -47,6 +47,7 @@ pub struct Plan {
     strict: bool
     shared: bool = false
     shared_with: Option<str> = .None
+    trace_calls: bool = false
     x64: bool
     /// The module has instructions for vectors.
     vectors: bool
@@ -303,6 +304,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 
     let linear = if p.shared { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
+    if p.trace_calls { out.push_str(", priv hits: Map<u64, u64> = Map.new()") }
     if p.shared { out.push_str(", priv shared: ${p.owner()}SharedMemory") }
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
@@ -600,12 +602,16 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
 /// get into one, and takes a reference in place of an index.
 priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let choices: Vec<Entry> = []
+    if p.trace_calls { out.push_str(INDIRECT_LOG) }
     for way in p.live.indirect {
         let t = p.module.types[way >> 1]
         if t.unsupported { continue }
         let asks = p.asks.way(way)
         out.push_str("@inline(always) ")
-        write_signature(mut out, p.module, if way & 1 == 0 { "ci" } else { "cr" }, .Some(way >> 1), "mut m", ", index: i32", "", t, asks)
+        let trace = p.trace_calls && way & 1 == 0
+        let index = if trace { ", site: u32, index: i32" } else { ", index: i32" }
+        write_signature(mut out, p.module, if way & 1 == 0 { "ci" } else { "cr" }, .Some(way >> 1), "mut m", index, "", t, asks)
+        if trace { out.push_str(" note_indirect(mut g, site, index);") }
         out.push_str(if way & 1 == 0 { " xci" } else { " xcr" })
         out.push_u64((way >> 1).to_u64())
         out.push_str(if asks.collects { "(move m, mut g, sp" } else { "(move m, mut g" })
@@ -872,6 +878,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
+    if p.trace_calls { reserve_after(mut names, INDIRECT_LOG, "fn ") }
     if p.module.wide { for name in ["RESERVED", "place"] { let _ = names.insert(hash_of(name)) } }
     if p.module.heap {
         for text in [OBJECTS, OBJECTS_SIMD, HOLDERS] {
