@@ -36,13 +36,17 @@ priv fn forget_wait(move line: Registration) {
   std.sync.Shared.release(move gate)
 }
 
+priv fn forget_queue(move waiters: Option<Box<Vec<Registration>>>) {
+  if move waiters is .Some(boxed) {
+    std.Vec.drain_with(std.Box.into_inner(move boxed)) { move w => forget_wait(move w) }
+  }
+}
+
 pub fn SharedMemory.release(move m: SharedMemory) {
   let SharedMemory { state, .. } = move m
   std.sync.Shared.release_mutex_with(move state) { move locked =>
     let SharedBytes { waiters, .. } = move locked
-    if move waiters is .Some(boxed) {
-      std.Vec.drain_with(std.Box.into_inner(move boxed)) { move w => forget_wait(move w) }
-    }
+    forget_queue(move waiters)
   }
 }
 
@@ -137,8 +141,14 @@ pub fn SharedMemory.wait64_at(m: SharedMemory, start: u64, offset: u64, expected
 // Keep the registration list out of the value copied by with_mutex on
 // every memory access. Only registration and removal need to change it.
 priv fn take_queue(mut ram: SharedBytes) -> Vec<Registration> {
-  let old = std.mem.replace(mut ram.waiters, .None)
+  let old = ram.waiters.take()
   match move old { .None => [], .Some(boxed) => std.Box.into_inner(move boxed) }
+}
+
+priv fn put_queue(mut ram: SharedBytes, move waiters: Vec<Registration>) {
+  let old = std.mem.replace(mut ram.waiters, .Some(std.Box.new(move waiters)))
+  assert old.is_none()
+  forget_queue(move old)
 }
 
 priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
@@ -155,7 +165,7 @@ priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, lim
       let line = Registration { at: key, id: std.sync.next_unique_id(), gate: std.sync.Shared.new(std.sync.Latch.new(1)) }
       let waiters = take_queue(mut ram)
       waiters.push(Registration { at: line.at, id: line.id, gate: line.gate.share() })
-      ram.waiters = .Some(std.Box.new(move waiters))
+      put_queue(mut ram, move waiters)
       .Ok(move line)
     }
   }
@@ -170,7 +180,7 @@ priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, lim
     let i = 0u64
     while i < waiters.len() && waiters[i].id != line.id { i += 1 }
     if waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
-    ram.waiters = .Some(std.Box.new(move waiters))
+    put_queue(mut ram, move waiters)
     if line.gate.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
   }
   forget_wait(move line)
