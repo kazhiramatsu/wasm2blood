@@ -151,6 +151,11 @@ fn literal(ty: Ty, bits: Bits) -> str {
 fn Module.group_globals(mut m: Module) {
     if m.globals.len() <= MAX_LETS { return }
     for i in 0..m.globals.len() {
+        let first = m.globals[i].storage
+        if first != i {
+            m.globals[i].slot = m.globals[first].slot
+            continue
+        }
         let place = m.globals[i].ty.place()
         if place == 4 || place == 5 { continue }
         m.grouped[place] += 1
@@ -159,14 +164,17 @@ fn Module.group_globals(mut m: Module) {
 }
 
 /// The field number, or a vector index and one plus the storage type of that vector.
-fn Global.position(g: Global, index: u32) -> (u32, u32) {
-    if g.slot == 0 { (index, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
+fn Global.position(g: Global) -> (u32, u32) {
+    if g.slot == 0 { (g.storage, 0) } else { (g.slot - 1, g.ty.place().to_u32() + 1) }
 }
+
+/// Repeated imports refer to the same field, also when globals are grouped.
+fn Global.has_field(g: Global, index: u64) -> bool { g.slot == 0 && g.storage == index }
 
 fn grouped_global(index: u32, group: u32) -> str { "g.values${group - 1}[${index}u64]" }
 
 fn Module.global_name(m: Module, index: u32) -> str {
-    let (at, group) = m.globals[index].position(index)
+    let (at, group) = m.globals[index].position()
     if group == 0 { "g.g$at" } else { grouped_global(at, group) }
 }
 
@@ -343,6 +351,7 @@ fn write_globals(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str
     let (h, start, parts) = (0u64, 0u64, 0u64)
     for i in 0..m.globals.len() {
         let g = m.globals[i]
+        if g.storage != i { continue }
         if g.init is .Known(bits) && (g.slot == 0 || bits.low == 0) { continue }
         if m.globals.len() > MAX_LETS && (parts == 0 || out.len() - start >= 32768) {
             if parts > 0 { out.push_str("}\n\n") }
