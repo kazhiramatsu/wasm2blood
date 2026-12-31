@@ -1,0 +1,45 @@
+name: Compare exception tag lookup and verify canonical import identities
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 33
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - run: ./harness.sh lint-only
+      - name: Build the converters and check every output byte for byte
+        run: |
+          base=https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads
+          curl -fsSL --retry 2 -o target/kotlin.wasm "$base/Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm"
+          for build in before:HEAD~2 after:HEAD; do
+            git restore --source="${build#*:}" -- converter
+            ./harness.sh converter
+            cp target/converter/wasm2blood "target/converter/${build%:*}"
+          done
+          ./harness.sh import-cost before after
+      - name: Compare the original converter using one thread with the new one using three
+        if: ${{ !cancelled() }}
+        run: |
+          ./harness.sh check-outputs
+      - name: Check the release files without any temporary test driver
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD -- converter
+          git restore --source=HEAD~1 -- harness/blood/main.blood
+          git diff --exit-code HEAD~1 -- converter harness runtime tests
+          ./harness.sh check
+      - name: Exercise tags and the linker
+        run: ./harness.sh spec exceptions exceptions_old try_table imports imports1 imports2 instance linking

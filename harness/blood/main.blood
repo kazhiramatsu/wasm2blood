@@ -88,6 +88,122 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "import-cost" => {
+            t.build_usage()?
+            let dir = t.scratch("measure_imports")?
+            let versions = rest
+            for label in ["tag_small", "tag_many", "tag_pair", "tag_types", "mixed", "box2d", "kotlin", "sqlite"] {
+                let wasm = ""
+                let opts: Vec<str> = []
+                if label == "box2d" || label == "sqlite" { wasm = t.sample(label) }
+                else if label == "dart" || label == "kotlin" { wasm = t.at("target/$label.wasm") }
+                else {
+                    let wat = "(module\n"
+                    if label.starts_with("tag_") {
+                        let size = if label == "tag_small" { 16u64 } else if label == "tag_many" { 4096u64 } else if label == "tag_pair" { 2048u64 } else { 1024u64 }
+                        for n in 0u64..size {
+                            let item = "  (import \"host\" \"tag$n\" (tag (param i32)))\n"
+                            wat.push(item.clone())
+                            if label == "tag_types" { wat.push("  (import \"host\" \"tag$n\" (tag (param i64)))\n") }
+                            if label == "tag_types" || label == "tag_pair" { wat.push(item) }
+                            if label == "tag_types" { wat.push("  (import \"host\" \"tag$n\" (tag (param i64)))\n") }
+                        }
+                    } else if label == "tables" || label == "buffers" {
+                        opts.push("--shared")
+                        let ty = if label == "tables" { "table 1 2 funcref" } else { "memory 1 2" }
+                        for n in 0u64..2048u64 {
+                            wat.push("  (import \"s\" \"state$n\" (global (mut i32)))\n")
+                            wat.push("  (import \"h\" \"item$n\" ($ty))\n")
+                        }
+                        wat.push("  (memory 1 1 shared)\n")
+                    } else if label == "mixed" {
+                        opts.push("--shared")
+                        for n in 0u64..1024u64 {
+                            wat.push("  (import \"bus\" \"channel$n\" (memory 1 4 shared))\n")
+                            wat.push("  (import \"s\" \"state$n\" (global (mut i32)))\n")
+                        }
+                        for n in 0u64..1024u64 {
+                            wat.push("  (import \"bus\" \"channel$n\" (memory 2 3 shared))\n")
+                            wat.push("  (import \"s\" \"state$n\" (global (mut i32)))\n")
+                        }
+                    } else {
+                        let ty = if label == "writable" { "(mut i32)" } else { "externref" }
+                        let size = if label == "small" { 16u64 } else { 4096u64 }
+                        for n in 0u64..size { wat.push("  (import \"host\" \"value$n\" (global $ty))\n") }
+                    }
+                    wat.push(")")
+                    wasm = t.assemble("$dir/$label", wat)?
+                }
+                for round in 0u64..22u64 {
+                    for i in 0u64..versions.len() {
+                        let version = versions[(round + i) % versions.len()].clone()
+                        let dest = "$dir/${label}_$version"
+                        let args: Vec<str> = [wasm.clone(), "-o", dest.clone(), "--name", "sample", "-j", "1"]
+                        let u = t.measure(program(t.at("target/converter/$version"), args).with(opts))?
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 4) } else { "na" }
+                        say("trans $label $version $round ${fixed(u.ms, 4)} $instructions ${fixed(u.peak_mb, 4)}")
+                    }
+                    if round == 0 || round == 21 {
+                        let first = "$dir/${label}_${versions[0]}"
+                        for i in 1u64..versions.len() {
+                            let other = "$dir/${label}_${versions[i]}"
+                            assert names(first) == names(other)
+                            for name in names(first) { assert read_bytes("$first/$name")? == read_bytes("$other/$name")? }
+                        }
+                        if round == 0 && exists("$first/imports.blood") {
+                            let text = read_text("$first/imports.blood")?
+                            say("imports $label ${count(text, "priv fn import_")} of which ${count(text, "The value of the global variable at the start")} globals")
+                        }
+                    }
+                }
+            }
+        }
+        "check-outputs" => {
+            let dir = t.scratch("outputs")?
+            let total = 0u64
+            let plus = 0u64
+            let modules: Vec<str> = [t.sample("box2d"), t.sample("sqlite"), t.sample("esbuild")]
+            for file in names(t.fixture("")) { if file.ends_with(".wasm") { modules.push(t.fixture(file)) } }
+            for module in modules {
+                let file = file_name(module)
+                for mode in ["normal", "strict", "x64", "shared"] {
+                    let source = module.clone()
+                    let options: Vec<str> = []
+                    if mode == "shared" {
+                        if !module.starts_with(t.fixture("")) { continue }
+                        let .Some(bytes) = share_fixture(read_bytes(source)?)? else { continue }
+                        source = "$dir/shared.wasm"
+                        write_bytes(source, bytes)?
+                        plus += 1
+                    }
+                    if mode != "normal" { options.push("--$mode") }
+                    for (version, jobs) in [("before", "1"), ("after", "3")] {
+                        let destination = "$dir/$version"
+                        remove(destination)?
+                        let args: Vec<str> = [source.clone(), "-o", destination, "--name", "sample", "-j", jobs.clone()]
+                        run(program(t.at("target/converter/$version"), args).with(options))?
+                    }
+                    let files = names("$dir/before")
+                    assert files == names("$dir/after") && !files.is_empty()
+                    for name in files {
+                        if read_bytes("$dir/before/$name")? != read_bytes("$dir/after/$name")? {
+                            fail Failure { message: "different $name for $file in $mode" }
+                        }
+                    }
+                    total += 1
+                    say("identical $mode $file")
+                }
+            }
+            say("identical versions for $total packages including $plus shared")
+        }
+        "lint-only" => {
+            for package in ["converter", "harness"] {
+                for verb in ["check", "lint"] {
+                    say("== $verb of $package")
+                    if !watch(t.blood([verb.clone(), "."]).in_dir(t.at(package)))? { return 1 }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
