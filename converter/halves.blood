@@ -114,9 +114,7 @@ fn Emit.set_halves(mut e: Emit, ir: Arena, local: u32, value: NodeId) {
     e.put("l")
     e.number(local)
     e.put(" = ")
-    e.put("std.i64.black_box(")
     e.half(ir, value, 0)
-    e.put(")")
     e.line()
     e.put("h")
     e.number(local)
@@ -187,8 +185,11 @@ priv fn Emit.half(mut e: Emit, ir: Arena, id: NodeId, high: u32) {
             e.put(if op == I64X2_SHR_U { "u64).to_i64()" } else { "i64)" })
         }
         _ => {
+            let scalar = op == I64X2_MUL && high == 0
             e.put("(")
+            if scalar { e.put("std.i64.black_box(") }
             e.half(ir, node_id(n.a), high)
+            if scalar { e.put(")") }
             e.put(match op { V128_AND => " & ", V128_ANDNOT => " & ~", V128_OR => " | ", V128_XOR => " ^ ", ADD_I64X2 => " + ", I64X2_SUB => " - ", _ => " * " })
             e.half(ir, node_id(n.b), high)
             e.put(")")
