@@ -1848,6 +1848,50 @@ pub fn main() {
     }
 }
 
+test "a mixed instance reserves each private buffer for its own growth" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_reservations")?
+        let _ = t.assemble("$dir/buffers", r#"(module
+            (type $cell (struct (field i32)))
+            (import "host" "buffer" (memory $p 1 4000))
+            (import "host" "touch" (func $touch))
+            (memory $bus 1 1 shared)
+            (memory $empty i64 0 0)
+            (memory $small 1 1)
+            (func (export "work") (result i32)
+                (local $x (ref $cell))
+                (local.set $x (struct.new $cell (i32.const 17)))
+                (if (i32.ne (memory.grow $p (i32.const 2048)) (i32.const 1)) (then unreachable))
+                (if (i32.ne (memory.grow $p (i32.const 1)) (i32.const -1)) (then unreachable))
+                (memory.copy $empty $p (i64.const 0) (i32.const 134283264) (i32.const 0))
+                (call $touch)
+                (memory.copy $bus $p (i32.const 0) (i32.const 134283262) (i32.const 2))
+                (memory.copy $small $bus (i32.const 65534) (i32.const 0) (i32.const 2))
+                (i32.add (struct.get $cell 0 (local.get $x)) (i32.load16_u $small (i32.const 65534)))))"#)?
+        make_dir("$dir/buffers")?
+        write_text("$dir/buffers/imports.blood", r#"namespace buffers
+priv fn import_host_buffer() -> (i32, i32) { (1, 2049) }
+priv fn import_host_touch(mut m: [u8], mut g: G) {
+  assert m.len() == 134283264u64 && g.m2.is_empty() && g.m3.len() == 134217728u64
+  assert m[134283262..] == [0u8, 0u8]
+  m[134283263] = 1u8
+}
+"#)?
+        let body = r#"
+  let i = buffers.new()
+  assert buffers.work(mut i) == 273
+  assert buffers.memory_pages(i) == 2049 && buffers.memory_pages_2(i) == 0
+  assert buffers.read_bytes(i, 134283262, 2) == [0u8, 1u8]
+  assert buffers.bytes_2(i, 0i64, 0i64).is_empty()
+  assert buffers.read_bytes_1(i, 0, 2) == [0u8, 1u8]
+  buffers.close_instance(move i)
+"#
+        let lib = Library { module: "buffers", options: ["--shared", "--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "repeated imports use one handle and intersect the declared memory limits" {
     provide { Machine } {
         let t = tools()
