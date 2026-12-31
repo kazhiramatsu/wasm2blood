@@ -76,6 +76,36 @@ priv fn Tools.sharing_counter(t: Tools) -> Program needs { Machine } fails { Fai
     program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
 }
 
+// Two shared memories of different widths. Keep initialization and the
+// byte comparison outside the timed loop, just as for decompression.
+priv fn Tools.sharing_copies(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_copies")?
+    let _ = t.assemble("$dir/bridge", r#"(module
+        (memory $src 2 2 shared)
+        (memory $dst i64 2 2 shared)
+        (func (export "transfer") (param $bytes i32) (param $left i32)
+            (loop $next
+                (memory.copy $dst $src (i64.const 0) (i32.const 0) (local.get $bytes))
+                (br_if $next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))"#)?
+    let body = r#"
+  let i = bridge.new()
+  let seed = pattern()
+  for k in 0i32..8i32 { bridge.write_bytes(mut i, k * 16384, seed) }
+  let small = !std.sys.Env.arg(0u64).is_some()
+  let size = if small { 4i32 } else { 131072i32 }
+  let count = if small { 200000i32 } else { 2048i32 }
+  let start = std.perf.now_ns()
+  bridge.transfer(mut i, size, count)
+  let elapsed = std.perf.now_ns() - start
+  let result = bridge.read_bytes_1(i, 0i64, size.to_i64())
+  assert result == bridge.read_bytes(i, 0, size)
+  bridge.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    let lib = Library { module: "bridge", options: ["--shared"] }
+    program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
+}
+
 /// The benchmark prints only the elapsed time of the operation, in ns.
 /// Instruction counts and memory cover the entire process and all workers.
 priv struct SharingRun {
@@ -100,11 +130,14 @@ priv fn median(mut samples: Vec<f64>) -> str {
 
 fn Tools.measure_sharing(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
     let counter = t.sharing_counter()?
+    let copies = t.sharing_copies()?
     let runs = [
         SharingRun { name: "zstd private", app: t.sharing_zstd(false)? }
         SharingRun { name: "zstd shared", app: t.sharing_zstd(true)? }
         SharingRun { name: "updates, one worker", app: counter.clone() }
         SharingRun { name: "updates, two workers", app: counter.with(["two"]) }
+        SharingRun { name: "shared copies, 4 bytes", app: copies.clone() }
+        SharingRun { name: "shared copies, 128 KiB", app: copies.with(["pages"]) }
     ]
     for round in 0..rounds {
         for i in 0..runs.len() {
