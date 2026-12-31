@@ -107,7 +107,8 @@ priv fn Tools.build_blood(t: Tools, objects: bool) needs { Machine } fails { Fai
     write_text("$dir/workspace.blood", "Workspace {\n    members: [$members\"app\"]\n}\n")?
     write_text("$dir/app/package.blood", "Package {\n    name: \"bench\"\n    version: \"0.1.0\"\n    entry: \"bench.main\"\n    deps: [$deps]\n}\n")?
     write_text("$dir/app/main.blood", bench_source(read_text(t.at("harness/programs/bench.blood"))?, objects))?
-    run(t.blood(["build", "bench.main", "--symbols", "-o", "bench"]).in_dir("$dir/app"))?
+    let build = t.blood(["build", "bench.main", "--symbols", "-o", "bench"]).in_dir("$dir/app")
+    run(if suited.is_empty() { build } else { build.set("BLOOD_CPU", "native") })?
 }
 
 /// What SQLite needs besides WASI for a database in memory: no files, and a clock that stands still.
