@@ -3,7 +3,7 @@
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
+pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Option<Box<Vec<Registration>>> }
 // The address width and the lock order are fixed when we create the
 // memory. Keep them on the handle, outside the mutable bytes and queue.
 pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>>, priv wide: bool, priv order: u64 }
@@ -24,7 +24,7 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
-  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: [] })
+  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: .None })
   SharedMemory { state, wide, order: std.sync.next_unique_id() }
 }
 
@@ -40,7 +40,9 @@ pub fn SharedMemory.release(move m: SharedMemory) {
   let SharedMemory { state, .. } = move m
   std.sync.Shared.release_mutex_with(move state) { move locked =>
     let SharedBytes { waiters, .. } = move locked
-    std.Vec.drain_with(move waiters) { move w => forget_wait(move w) }
+    if move waiters is .Some(boxed) {
+      std.Vec.drain_with(std.Box.into_inner(move boxed)) { move w => forget_wait(move w) }
+    }
   }
 }
 
@@ -100,14 +102,17 @@ pub fn SharedMemory.notify_at(m: SharedMemory, start: u64, offset: u64, count: i
   m.state.with_mutex { mut ram =>
     let key = wait_address(ram.pages, start, offset, 4u64)
     let n = 0u32
-    let i = 0u64
-    while i < ram.waiters.len() && n < count.to_u32() {
-      if ram.waiters[i].at == key {
-        if ram.waiters[i].gate.with({ gate =>
-          if gate.try_wait() { false } else { gate.count_down(); true }
-        }) { n += 1 }
+    if ram.waiters is .Some(boxed) {
+      let waiters = boxed.view()
+      let i = 0u64
+      while i < waiters.len() && n < count.to_u32() {
+        if waiters[i].at == key {
+          if waiters[i].gate.with({ gate =>
+            if gate.try_wait() { false } else { gate.count_down(); true }
+          }) { n += 1 }
+        }
+        i += 1
       }
-      i += 1
     }
     n.to_i32()
   }
@@ -129,6 +134,13 @@ pub fn SharedMemory.wait64_at(m: SharedMemory, start: u64, offset: u64, expected
   shared_wait(m, start, offset, expected, limit, true)
 }
 
+// Keep the registration list out of the value copied by with_mutex on
+// every memory access. Only registration and removal need to change it.
+priv fn take_queue(mut ram: SharedBytes) -> Vec<Registration> {
+  let old = std.mem.replace(mut ram.waiters, .None)
+  match move old { .None => [], .Some(boxed) => std.Box.into_inner(move boxed) }
+}
+
 priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
@@ -141,7 +153,9 @@ priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, lim
     else if limit == 0 { .Err(2i32) }
     else {
       let line = Registration { at: key, id: std.sync.next_unique_id(), gate: std.sync.Shared.new(std.sync.Latch.new(1)) }
-      ram.waiters.push(Registration { at: line.at, id: line.id, gate: line.gate.share() })
+      let waiters = take_queue(mut ram)
+      waiters.push(Registration { at: line.at, id: line.id, gate: line.gate.share() })
+      ram.waiters = .Some(std.Box.new(move waiters))
       .Ok(move line)
     }
   }
@@ -152,9 +166,11 @@ priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, lim
   }
   // Resolve a race with a notification under the same lock, then leave the queue.
   let status = m.state.with_mutex { mut ram =>
+    let waiters = take_queue(mut ram)
     let i = 0u64
-    while i < ram.waiters.len() && ram.waiters[i].id != line.id { i += 1 }
-    if ram.waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
+    while i < waiters.len() && waiters[i].id != line.id { i += 1 }
+    if waiters.try_remove(i) is .Some(w) { forget_wait(move w) } else { assert false }
+    ram.waiters = .Some(std.Box.new(move waiters))
     if line.gate.with({ gate => gate.try_wait() }) { 0i32 } else { 2i32 }
   }
   forget_wait(move line)
