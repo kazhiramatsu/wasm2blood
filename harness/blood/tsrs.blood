@@ -92,14 +92,17 @@ priv fn tsrs_training(dir: str, exe: str) -> Program needs { Machine } fails { F
     ]).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
 }
 
-priv fn Tools.tsrs_profile(t: Tools, dir: str) needs { Machine } fails { Failure } {
-    t.tsrs_compile(dir, "instrumented", ["--pgo", "generate"])?
-    let train = tsrs_training(dir, "instrumented")?.set("LLVM_PROFILE_FILE", "$dir/train.profraw")
+priv fn Tools.tsrs_profile(t: Tools, dir: str, prefix: str, options: Vec<str>) needs { Machine } fails { Failure } {
+    let flags = options.clone()
+    flags.push("--pgo")
+    flags.push("generate")
+    t.tsrs_compile(dir, "instrumented", flags)?
+    let train = tsrs_training(dir, "instrumented")?.set("LLVM_PROFILE_FILE", "$prefix.profraw")
     if !output(train)?.is_empty() { fail Failure { message: "unexpected diagnostics when recording tsrs profile" } }
-    run(program("llvm-profdata", ["merge", "-o", "$dir/train.profdata", "$dir/train.profraw"]))?
-    let summary = output(program("llvm-profdata", ["show", "--topn=40", "$dir/train.profdata"]))?
+    run(program("llvm-profdata", ["merge", "-o", "$prefix.profdata", "$prefix.profraw"]))?
+    let summary = output(program("llvm-profdata", ["show", "--topn=40", "$prefix.profdata"]))?
     say(summary)
-    write_text("$dir/train.profile.txt", summary)?
+    write_text("$prefix.profile.txt", summary)?
 }
 
 // Instrument a separate copy. Rewrite the original linked image from the
@@ -147,16 +150,14 @@ priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fa
         tsrs_bolt(dir, source.exe(), b.exe())?
         return
     }
-    let flags: Vec<str> = []
+    let flags: Vec<str> = if b.thin { ["--lto", "thin"] } else { [] }
     if b.pgo {
-        // Both sides of a ThinLTO comparison consume exactly the same profile.
-        if !exists("$dir/train.profdata") { t.tsrs_profile(dir)? }
+        // Changing the LTO mode changes LLVM's control-flow hashes. Repeat
+        // the same training command under each mode with matching flags.
+        let prefix = if b.thin { "$dir/train-thin" } else { "$dir/train" }
+        if !exists("$prefix.profdata") { t.tsrs_profile(dir, prefix, flags)? }
         flags.push("--pgo")
-        flags.push("use=$dir/train.profdata")
-    }
-    if b.thin {
-        flags.push("--lto")
-        flags.push("thin")
+        flags.push("use=$prefix.profdata")
     }
     t.tsrs_compile(dir, b.exe(), flags)?
 }
