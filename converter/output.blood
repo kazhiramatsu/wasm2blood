@@ -44,6 +44,7 @@ pub struct Plan {
     asks: Asks
     strict: bool
     shared: bool = false
+    shared_index: u32 = 0
     shared_with: Option<str> = .None
     x64: bool
     /// The module has instructions for vectors.
@@ -85,6 +86,11 @@ fn write_manifest(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str("    caps: []\n}\n")
 }
 
+fn Plan.shares(p: Plan, memory: u32) -> bool { p.shared && p.shared_index == memory }
+
+/// With a heap, even the first linear memory lives in G as a vector.
+priv fn Plan.shared_to_slice(p: Plan) -> bool { p.shared && p.shared_index != 0 && !p.module.heap }
+
 priv fn Plan.owner(p: Plan) -> str { if p.shared_with is .Some(name) { "$name." } else { "" } }
 
 fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
@@ -121,7 +127,7 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     if p.atomics { write_accesses(mut out, ATOMICS, wide) }
     if p.atomics && p.strict { p.write_checked(mut out, STRICT_ATOMICS, wide) }
     if p.shared {
-        let shared_wide = p.module.first_memory().wide
+        let shared_wide = p.module.memories[p.shared_index].wide
         if p.shared_with is .None {
             // A client can create a fresh memory with different limits. Check
             // each module's own limits when it actually attaches in new_in.
@@ -130,9 +136,15 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
             out.push_str("priv const SHARED_LIMIT: i32 = ${limit}i32\npriv const SHARED_GROW_LIMIT: i32 = ${grow}i32\npriv const SHARED_WIDE: bool = $shared_wide\n")
             write_copies(mut out, SHARING, shared_wide, ["address"])
         }
-        write_copies(mut out, ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory"), shared_wide, ["at", "len"])
+        let attach = ATTACHMENT.replace("SharedMemory", "${p.owner()}SharedMemory")
+        if p.shared_index != 0 {
+            attach = attach.replace("fn read_bytes(", "fn read_bytes_${p.shared_index}(")
+                .replace("fn write_bytes(", "fn write_bytes_${p.shared_index}(")
+        }
+        write_copies(mut out, attach, shared_wide, ["at", "len"])
         if p.module.memories.len() > 1 {
             write_copies(mut out, MIXED_MEMORIES.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"])
+            if p.shared_to_slice() { write_copies(mut out, SHARED_SLICE.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
         }
     }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
@@ -278,17 +290,18 @@ priv fn Module.first_memory(m: Module) -> Memory { if m.memories.is_empty() { Me
 /// new() supplies a fresh memory. new_in() borrows a handle from the host,
 /// checks the limits against the module and keeps its own share of the handle.
 priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files: bool) {
-    let mem = p.module.first_memory()
-    let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(0))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
+    let mem = p.module.memories[p.shared_index]
+    let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(p.shared_index))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
     out.push_str("  let (first, most): (i32, i32) = $limits\n  let h = ${p.owner()}shared_memory(first, most)\n")
     let args = if files { ", directories" } else { "" }
     out.push_str("  let i = new_in(h$args)\n  h.release()\n  i\n}\n\n")
     out.push_str("/// Creates an instance on the given shared memory, including active segments and the start function.\n")
     let params = if files { ", directories: Vec<Directory> = []" } else { "" }
     out.push_str("pub fn new_in(owner: ${p.owner()}SharedMemory$params) -> Instance${asks.clause()} {\n")
-    out.push_str("  let (pages, most_pages, wide) = owner.limits()\n")
-    out.push_str("  assert wide == ${mem.wide} && pages >= ${mem.pages}i32 && most_pages <= ${mem.max}i32\n")
-    if mem.data_end > mem.pages << 16 { out.push_str("  assert pages.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
+    let id = numbered(p.shared_index.to_u64())
+    out.push_str("  let (pages$id, most_pages$id, wide) = owner.limits()\n")
+    out.push_str("  assert wide == ${mem.wide} && pages$id >= ${mem.pages}i32 && most_pages$id <= ${mem.max}i32\n")
+    if mem.data_end > mem.pages << 16 { out.push_str("  assert pages$id.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
 }
 
 priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
@@ -306,7 +319,7 @@ priv fn write_offsets(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) -> bool {
         let d = p.module.data[i]
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
-            let size = if of.host || p.shared && d.memory == 0 { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
+            let size = if of.host || p.shares(d.memory) { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             let narrow = if of.wide { "" } else { ".to_u32()" }
             let place = p.module.code_text(wasm, code, mut out)
             let at = if many { "offsets[${i}u64]" } else { "b$i" }
@@ -353,7 +366,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let s = p.module.elements[i]
         out.push_str(if s.computed { ", priv l$i: Vec<${s.ty.name()}>" } else { ", priv e$i: i32" })
     }
-    for i in 1..p.module.memories.len() { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
+    for i in 1..p.module.memories.len() {
+        if !p.shares(i.to_u32()) { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
+    }
     if p.module.heap {
         out.push_str(", priv m0: Vec<u8>, priv open: Vec<i32>, priv held: Vec<i32>")
         for (name, _) in HEAP_FIELDS { out.push_str(", priv $name: i32") }
@@ -366,7 +381,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.module.globals[i].slot == 0 { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     }
     out.push_str(" }\n\n/// One instance of the module. ")
-    out.push_str(if p.shared { "Only memory 0 may be shared." } else { "Instances share nothing." })
+    out.push_str(if p.shared { "Only memory ${p.shared_index} may be shared." } else { "Instances share nothing." })
     out.push_str("\npub ${linear}struct Instance { mem: Vec<u8>, g: G }\n\n")
 
     let initializer = initializer_of(p.module, wasm)
@@ -380,10 +395,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str(asks.clause())
     out.push_str(" {\n")
     if p.shared { write_shared_start(mut out, p, asks, files) }
-    out.push_str(if p.shared && !p.module.heap { "  let mem: Vec<u8> = []\n" } else { "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n" })
+    out.push_str(if p.shares(0) && !p.module.heap { "  let mem: Vec<u8> = []\n" } else { "  let mem: Vec<u8> = std.Vec.zeroed_u8(LEN)\n" })
     write_sizes(mut out, p.module, p.imports, p.shared)
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
-    out.push_str(if memory.host || p.shared { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
+    out.push_str(if memory.host || p.shares(0) { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     if p.shared { out.push_str(", shared: owner.share()") }
     for f in fields { out.push_str(", ${f.name}: ${f.value}") }
     if wasi { out.push_str(", random: 0u64") }
@@ -402,6 +417,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if s.computed { ", l$i: []" } else { ", e$i: ${s.items.len}i32" })
     }
     for i in 1..p.module.memories.len() {
+        if p.shares(i.to_u32()) { continue }
         let other = p.module.memories[i]
         out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
         out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
@@ -418,7 +434,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(global.init.first_text(global.ty))
     }
     if p.module.heap {
-        out.push_str(if p.shared { ", m0: [], open: [], held: []" } else { ", m0: std.Vec.zeroed_u8(LEN), open: [], held: []" })
+        out.push_str(if p.shares(0) { ", m0: [], open: [], held: []" } else { ", m0: std.Vec.zeroed_u8(LEN), open: [], held: []" })
         for (name, value) in HEAP_FIELDS { out.push_str(", $name: ${value}i32") }
     }
     out.push_str(" }\n")
@@ -466,12 +482,17 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if first is .Some(func) { out.push_str("  f$func(mut mem, mut g${p.asks.func(func).stack()})${if p.asks.func(func).throws { " catch { _ => { assert false } }" } else { "" }}\n") }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
-    for i in 1..p.module.memories.len() { p.write_accessors(mut out, i.to_u32(), p.module.memories[i].wide) }
+    for i in 1..p.module.memories.len().to_u32() {
+        if p.shares(i) { out.push_str("pub fn memory_pages_$i(i: Instance) -> i32 { i.g.shared.pages() }\n\n") }
+        else { p.write_accessors(mut out, i, p.module.memories[i].wide) }
+    }
     if p.module.heap { out.push_str(HOLDERS) }
     if p.shared {
         out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
         out.push_str(if files { " needs { std.sys.Fs } { close_files(mut i); release_instance(move i) }\n" } else { " { release_instance(move i) }\n" })
-        // As for a private memory, the script harness reads the exports after memory_pages.
+    }
+    // The script harness reads the exports after memory_pages, whatever the layout.
+    if p.shares(0) {
         out.push_str("\n/// Current size of the shared memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { i.g.shared.pages() }\n")
     } else {
         p.write_accessors(mut out, 0, memory.wide)
@@ -484,7 +505,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 }
 
 priv fn Plan.shared_data(p: Plan, into: Into) -> bool {
-    match into { .Memory(i) => i == 0, .Segment(i) => p.module.data[i].memory == 0, .Passive => false }
+    match into { .Memory(i) => p.shares(i), .Segment(i) => p.shares(p.module.data[i].memory), .Passive => false }
 }
 
 /// What `new` calls a memory.
@@ -668,7 +689,7 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let t = p.module.func_type(i)
         out.push_str("@inline(always) ")
         write_signature(mut out, p.module, "f", .Some(i), "mut m", "", "", t, p.asks.func(i))
-        if p.shared {
+        if p.shares(0) {
             // The host may block or wake another worker. It locks only the bytes
             // it needs, and only while it accesses them.
             out.push_str(" ${p.imports[i]}(mut g")
@@ -701,6 +722,8 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
     if p.shared {
+        out.push_str("\n// Memory ${p.shared_index} is shared.")
+        if !p.shares(0) { out.push_str(" The argument m is the private memory 0.") }
         out.push_str("\n// Use g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }.\n")
         out.push_str("// Do not wait or call back into the module while holding the lock.\n")
     }
@@ -712,7 +735,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         write_real_name(mut out, wasm, p.module.imports[i], p.imports[i])
         let throws = p.asks.func(i).throws
         if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
-        write_signature(mut out, p.module, p.imports[i], .None, if p.shared { "" } else { "mut m" }, "", "", t, Needs { throws })
+        write_signature(mut out, p.module, p.imports[i], .None, if p.shares(0) { "" } else { "mut m" }, "", "", t, Needs { throws })
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
@@ -888,7 +911,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
     }
     for text in [WASI, WASI_FILES, CALLBACKS] { reserve_after(mut names, text, "priv fn ") }
     if wasi && p.module.has_files {
-        reserve_after(mut names, if p.shared { FILE_SHARING } else { FILE_MEMORY }, "priv fn ")
+        reserve_after(mut names, if p.shares(0) { FILE_SHARING } else { FILE_MEMORY }, "priv fn ")
     }
     if p.shared {
         if p.shared_with is .None {
@@ -899,7 +922,8 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         reserve_after(mut names, p.held_accesses(), "fn ")
         reserve_after(mut names, ATTACHMENT, "fn ")
         if p.module.memories.len() > 1 { reserve_after(mut names, MIXED_MEMORIES, "fn ") }
-        if wasi { reserve_after(mut names, WASI_SHARED, "priv fn ") }
+        if p.shared_to_slice() { reserve_after(mut names, SHARED_SLICE, "fn ") }
+        if wasi && p.shares(0) { reserve_after(mut names, WASI_SHARED, "priv fn ") }
         for name in ["new_in", "close_instance"] { let _ = names.insert(hash_of(name)) }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
@@ -974,7 +998,7 @@ fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Ve
                 if d.passive == passive && d.bytes.len != 0 {
                     let clear = false
                     if !passive {
-                        clear = shared && d.memory == 0 || d.at < written[d.memory]
+                        clear = shared && m.memories[d.memory].shared || d.at < written[d.memory]
                         let end = if d.base is .Some(_) { 0xffff_ffff_ffff_ffffu64 } else { d.at.saturating_add(d.bytes.len.to_u64()) }
                         written[d.memory] = std.num.max(written[d.memory], end)
                     }

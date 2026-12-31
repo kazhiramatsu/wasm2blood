@@ -4,7 +4,7 @@ namespace harness
 // sharing the memory has to take the lock while decompressing.
 priv fn Tools.sharing_zstd(t: Tools, shared: bool) -> Program needs { Machine } fails { Failure } {
     let dir = t.scratch("sharing_zstd_$shared")?
-    let .Some((module, _)) = share_memory(read_bytes(t.fixture("zstd.wasm"))?, true)? else {
+    let .Some(module) = share_fixture(read_bytes(t.fixture("zstd.wasm"))?)? else {
         fail Failure { message: "expected a single memory in zstd" }
     }
     write_bytes("$dir/zstd.wasm", module)?

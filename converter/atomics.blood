@@ -106,7 +106,7 @@ priv fn Lower.atomic_call(mut w: Lower, m: Module, op: u32, place: (u64, u32, u8
     let base = w.aligned(m, w.ir.item(operands, 0), place)
     // Wait and notify take the address width of the handle. The other
     // helpers use the widest address in the module.
-    let (address, near) = if w.shared && op < FIRST_ACCESS && memory == 0 && !m.memories[0].wide {
+    let (address, near) = if w.shared && op < FIRST_ACCESS && m.memories[memory].shared && !m.memories[memory].wide {
         (w.in_memory(base, memory), offset.to_u32())
     } else { w.place(m, base, memory, offset) }
     w.ir.set_item(operands, 0, address)
