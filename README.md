@@ -49,6 +49,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
+- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. The host supplies the implementation.
 - For an imported global variable, `imports.blood` has a function that returns its initial value, and for an imported memory or table one that returns its size at the start and the most that it may grow to.
 - Within one instance, repeated imports of a memory, a table or a mutable global with the same module and field names refer to one object. The host supplies the initial value or sizes once. The declarations must agree on type, address width and sharing. Their size limits must overlap. For example, `(memory 1 4)` and `(memory 2 3)` together require at least two pages and allow at most three.
 

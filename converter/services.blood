@@ -6,8 +6,11 @@ namespace wasm2blood
 @derive(Copy)
 pub struct Needs { callbacks: bool = false, wasi: bool = false, files: bool = false, throws: bool = false, collects: bool = false }
 
-/// The services, for the end of a signature. `files`: what comes to WASI may come to a file, too.
+/// A function can reach a file through WASI or through a host import.
 fn Needs.clause(n: Needs) -> str {
+    if !n.wasi && n.files {
+        return if n.callbacks { " needs { Callbacks, std.sys.Fs }" } else { " needs { std.sys.Fs }" }
+    }
     if !n.callbacks && !n.wasi { return "" }
     let wasi = if n.files { "Wasi, std.sys.Fs" } else { "Wasi" }
     if n.callbacks && n.wasi { " needs { Callbacks, $wasi }" } else if n.callbacks { " needs { Callbacks }" } else { " needs { $wasi }" }
@@ -25,15 +28,44 @@ fn Reached.func(r: Reached, func: u32) -> bool { func < r.funcs.len() && r.funcs
 fn Reached.way(r: Reached, way: u32) -> bool { way < r.ways.len() && r.ways[way] }
 
 /// What comes to each service, what comes to a `throw`, and what comes to a new object, so that others may be collected.
-pub struct Asks { callbacks: Reached, wasi: Reached, has_files: bool, throws: Reached, collects: Reached }
+pub struct Asks { callbacks: Reached, wasi: Reached, has_files: bool, host_files: Reached, throws: Reached, collects: Reached }
 
-fn Asks.func(a: Asks, func: u32) -> Needs { Needs { callbacks: a.callbacks.func(func), wasi: a.wasi.func(func), files: a.has_files && a.wasi.func(func), throws: a.throws.func(func), collects: a.collects.func(func) } }
+fn Asks.func(a: Asks, func: u32) -> Needs { Needs { callbacks: a.callbacks.func(func), wasi: a.wasi.func(func), files: a.host_files.func(func) || a.has_files && a.wasi.func(func), throws: a.throws.func(func), collects: a.collects.func(func) } }
 
 /// For a kind of indirect call; see [[Module.way]].
-fn Asks.way(a: Asks, way: u32) -> Needs { Needs { callbacks: a.callbacks.way(way), wasi: a.wasi.way(way), files: a.has_files && a.wasi.way(way), throws: a.throws.way(way), collects: a.collects.way(way) } }
+fn Asks.way(a: Asks, way: u32) -> Needs { Needs { callbacks: a.callbacks.way(way), wasi: a.wasi.way(way), files: a.host_files.way(way) || a.has_files && a.wasi.way(way), throws: a.throws.way(way), collects: a.collects.way(way) } }
+
+/// Only a host explicitly requested by the caller may ask for Fs on its own.
+priv fn file_imports(m: Module, wasm: [u8], spec: Option<str>) -> Vec<u32> fails { Error } {
+    let .Some(name) = spec else { return [] }
+    let parts = name.split(":")
+    if parts.len() != 2 { fail Error { message: "--fs-import expects MODULE:NAME" } }
+    let hosts: Vec<u32> = []
+    for i in 0..m.imported() {
+        let f = m.imports[i]
+        if is_text(wasm, f.from, parts[0]) && is_text(wasm, f.name, parts[1]) && !is_provided(m, wasm, i) && !is_notice(m, wasm, i) {
+            hosts.push(i)
+        }
+    }
+    if hosts.is_empty() { fail Error { message: "--fs-import: no host function $name" } }
+    hosts
+}
+
+/// An answer needs memory, which is a call that the module does not show.
+priv fn service_users(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>, answered: Vec<u32>, move targets: Vec<u32>) -> Reached {
+    if targets.is_empty() || answered.is_empty() { return leading_to(g, m, live, cut, [], move targets) }
+    let users = leading_to(g, m, live, cut, [], targets.clone())
+    for i in answered {
+        if answer_allocator(m, wasm, i) is .Some(func) && users.func(func) {
+            targets.append_copy(answered)
+            return leading_to(g, m, live, cut, [], move targets)
+        }
+    }
+    users
+}
 
 /// The calls of the functions in `cut` do not count.
-fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) -> Asks {
+fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>, fs_import: Option<str>) -> Asks fails { Error } {
     let answered: Vec<u32> = []
     let targets: Vec<u32> = []
     for i in 0..m.imported() {
@@ -41,14 +73,9 @@ fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) ->
         if answer_allocator(m, wasm, i) is .Some(_) { answered.push(i) }
         if wasi_call(m, wasm, i) is .Some(.Known { name, of_files }) && (of_files || !is_pure(name)) { targets.push(i) }
     }
-    let wasi = leading_to(g, m, live, cut, [], targets.clone())
-    // An answer needs memory, which is a call that the module does not show.
-    let hidden = false
-    for i in answered { if answer_allocator(m, wasm, i) is .Some(func) && wasi.func(func) { hidden = true } }
-    if hidden {
-        for i in answered { targets.push(i) }
-        wasi = leading_to(g, m, live, cut, [], move targets)
-    }
+    let wasi = service_users(g, m, wasm, live, cut, answered, move targets)
+    let hosts = file_imports(m, wasm, fs_import)?
+    let host_files = service_users(g, m, wasm, live, cut, answered, move hosts)
     let throwing: Vec<u32> = []
     for func in g.throwing { if live[func] && !cut.contains(func) { throwing.push(func) } }
     // A module without exceptions does not let any from the host through either.
@@ -56,7 +83,7 @@ fn find_asks(g: Calls, m: Module, wasm: [u8], live: Vec<bool>, cut: Vec<u32>) ->
     let allocating: Vec<u32> = []
     for func in g.allocating { if live[func] { allocating.push(func) } }
     Asks {
-        callbacks: leading_to(g, m, live, cut, [], move answered), wasi, has_files: m.has_files, throws: leading_to(g, m, live, cut, g.shields, move throwing)
+        callbacks: leading_to(g, m, live, cut, [], move answered), wasi, has_files: m.has_files, host_files, throws: leading_to(g, m, live, cut, g.shields, move throwing)
         collects: leading_to(g, m, live, cut, [], move allocating)
     }
 }

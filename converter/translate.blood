@@ -25,6 +25,7 @@ pub struct Options {
     restructure: bool
     /// Collect garbage as often as possible.
     collect_often: bool
+    fs_import: Option<str> = .None
     threads: u64
 }
 
@@ -179,7 +180,7 @@ priv fn has_vector(m: Module) -> bool {
     false
 }
 
-priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice, move shared_indices: Vec<u32>) -> Plan {
+priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice, move shared_indices: Vec<u32>) -> Plan fails { Error } {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
     let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
@@ -193,7 +194,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
         let all = group.functions()
         if std.slice.any<u32>(all, { func => comparing[func] }) { for func in all { comparing[func] = true } }
     }
-    let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs())
+    let asks = find_asks(g, m, wasm, live.funcs, choice.family.funcs(), options.fs_import)?
     // The same order and no repetitions, however many threads there were.
     let tests = g.tests.clone()
     tests.sort_unstable()
@@ -412,7 +413,7 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     }
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
-    let plan = make_plan(move m, wasm, calls, options, move choice, move shared_indices)
+    let plan = make_plan(move m, wasm, calls, options, move choice, move shared_indices)?
 
     let all = all_jobs(plan, wasm)
     let queue = Queue.new(all.jobs.len())

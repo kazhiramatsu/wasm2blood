@@ -852,7 +852,7 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         write_real_name(mut out, wasm, p.module.imports[i], p.imports[i])
         let throws = p.asks.func(i).throws
         if throws { out.push_str("// It may throw: `g.thrown = Exception { tag: TAG_..., x0: ..., ..NO_EXCEPTION }`, then `fail Thrown.Thrown`.\n") }
-        write_signature(mut out, p.module, p.imports[i], .None, if p.shares(0) { "" } else { "mut m" }, "", "", t, Needs { throws })
+        write_signature(mut out, p.module, p.imports[i], .None, if p.shares(0) { "" } else { "mut m" }, "", "", t, Needs { throws, files: p.asks.host_files.func(i) })
         if is_notice(p.module, wasm, i) {
             out.push_str("\n  // Only tells a JavaScript host that its views of memory are stale. Nothing to do here.\n}\n")
             continue
