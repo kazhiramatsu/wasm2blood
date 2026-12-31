@@ -1158,6 +1158,28 @@ test "a long run of stores still shares one lock after too many pairs to expand"
     }
 }
 
+test "the arms of a shared lock group use only their enclosing block" {
+    provide { Machine } {
+        let wat = "(module (memory 1 1 shared) (func (export \"write\") (param i32)\n"
+        // Counting each arm separately would spend 240 blocks on 80 locks.
+        for n in 0u64..80u64 {
+            wat.push("(i32.store8 (i32.const $n) (i32.const 1))
+                (if (local.get 0)
+                    (then (i32.store8 (i32.const 80) (i32.const 2))
+                          (i32.store8 (i32.const 81) (i32.const 3))
+                          (i32.store8 (i32.const 82) (i32.const 4)))
+                    (else (i32.store8 (i32.const 80) (i32.const 5))
+                          (i32.store8 (i32.const 81) (i32.const 6))
+                          (i32.store8 (i32.const 82) (i32.const 7))))
+                (drop (memory.size))\n")
+        }
+        wat.push("(i32.store16 (i32.const 84) (i32.const 8)) (i32.store16 (i32.const 86) (i32.const 9))))")
+        let code = tools().code("shared_arms", wat, ["--shared"])?
+        assert count(code, "lock.visible_bytes()") == 81
+        assert count(code, "st16_held(") == 2
+    }
+}
+
 test "hundreds of computed segment offsets fit in new_in and the lock is released before start" {
     provide { Machine } {
         let t = tools()
