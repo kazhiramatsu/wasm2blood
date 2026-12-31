@@ -28,7 +28,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
        [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
-       [--parallel]               check independent projects with 1, 2 and 4 Blood workers
+       [--parallel]               compare 1, 2 and 4 workers on independent native and translated checks
        [--wasi-threads]           compare one tsrs program using 1, 2 and 4 checkers on shared memory
        [--against CONVERTER]      use a previous converter as the single-threaded control
        [--match-build]            apply the same PGO and link options to both converters
@@ -45,7 +45,14 @@ The heavy commands are meant for GitHub Actions (.github/workflows/ci.yml).
 
 pub fn main() -> u8 {
     provide { Machine, std.os.Libc } {
-        try { dispatch(std.os.args())? } catch {
+        let words = std.os.args()
+        try {
+            // Timed native batch launches skip setup and the cache scan.
+            if !words.is_empty() && words[0] == "tsrs-native-batch" {
+                let t = Tools { root: std.sys.Env.var("HARNESS_ROOT") ?? ".", width: 1 }
+                provide { std.tasks.PoolTasks } { t.tsrs_native_batch(words[1..words.len()].to_vec())? }
+            } else { dispatch(words)? }
+        } catch {
             Failure { message } => { warn("error: $message"); 1 }
         }
     }

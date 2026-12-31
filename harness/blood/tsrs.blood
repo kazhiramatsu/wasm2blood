@@ -560,12 +560,12 @@ fn Tools.tsrs_times(t: Tools, name: str, engines: Vec<Engine>, flags: Vec<str>, 
 }
 
 priv fn tsrs_order(round: u64, pos: u64, count: u64, compare: bool) -> u64 {
-    if compare && count == 5 {
-        // A balanced Latin square and its reversal. Each engine appears
-        // twice in each position and follows each other engine twice.
-        let row: [u64; 5] = [0, 1, 4, 2, 3]
-        let index = if round / 5 % 2 == 0 { pos } else { 4 - pos }
-        return (round + row[index]) % 5
+    if compare && count >= 5 {
+        // Williams design. Rotate 0, 1, n-1, 2, n-2, ... through all
+        // engines and then reverse. Balance positions and predecessors.
+        let i = if round / count % 2 == 0 { pos } else { count - 1 - pos }
+        let offset = if i % 2 == 1 { (i + 1) / 2 } else { count - i / 2 }
+        return (round + offset) % count
     }
     if compare && count == 4 {
         let orders: [[u64; 4]; 6] = [
@@ -578,21 +578,23 @@ priv fn tsrs_order(round: u64, pos: u64, count: u64, compare: bool) -> u64 {
     (round + offset) % count
 }
 
-test "five engine input comparison balances positions and preceding engines" {
-    let positions = Vec.filled(25, 0u64)
-    let pairs = Vec.filled(25, 0u64)
-    for r in 0u64..10u64 {
-        let prev = 0u64
-        for pos in 0u64..5u64 {
-            let n = tsrs_order(r, pos, 5, true)
-            positions[n * 5 + pos] += 1
-            if pos != 0 { pairs[prev * 5 + n] += 1 }
-            prev = n
+test "input variants and native batch comparisons balance positions and predecessors" {
+    for size in [5u64, 6u64] {
+        let positions = Vec.filled(size * size, 0u64)
+        let pairs = Vec.filled(size * size, 0u64)
+        for r in 0u64..size * 2 {
+            let prev = 0u64
+            for pos in 0u64..size {
+                let n = tsrs_order(r, pos, size, true)
+                positions[n * size + pos] += 1
+                if pos != 0 { pairs[prev * size + n] += 1 }
+                prev = n
+            }
         }
-    }
-    for n in 0u64..25u64 {
-        assert positions[n] == 2
-        assert pairs[n] == (if n / 5 == n % 5 { 0u64 } else { 2u64 })
+        for n in 0u64..size * size {
+            assert positions[n] == 2
+            assert pairs[n] == (if n / size == n % size { 0u64 } else { 2u64 })
+        }
     }
 }
 
