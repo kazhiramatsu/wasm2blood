@@ -1,0 +1,38 @@
+name: Verify bounded host names and script getter lookup across packages
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 7
+      - uses: ./.github/actions/tools
+      - name: Check and lint the measurement code
+        run: ./harness.sh lint-only
+      - name: Compare the original converter using one thread with the new one using three
+        run: |
+          git restore --source=HEAD~6 -- converter
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/before
+          git restore --source=HEAD -- converter
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/after
+          ./harness.sh check-outputs
+      - name: Check the release files without any temporary test driver
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD -- converter
+          git restore --source=HEAD~1 -- harness/blood/main.blood
+          git diff --exit-code HEAD~1 -- converter harness runtime tests
+          ./harness.sh check
+
+      - name: Read exported functions, globals and tags in all modes
+        run: ./harness.sh spec imports imports1 imports2 constants exceptions instance
