@@ -74,6 +74,13 @@ pub fn close(move i: Instance) needs { std.sys.Fs } {
 priv fn anchor(mut g: G, parent: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
   if parent == g.root { return parent.clone() }
   if g.anchors.get_cloned_str(parent) is .Some(cached) { return cached }
+  // A full cache must not force every remaining lookup back to the root.
+  // Release between walks only, while no path uses any of these handles.
+  if g.handles.len() == 128 {
+    let stale: Vec<std.os.Fd> = std.mem.take(mut g.handles)
+    g.anchors = Map.new()
+    std.Vec.drain_with(move stale) { move fd => std.sys.Fs.close_quiet(move fd) }
+  }
   let here = g.root.clone()
   let prefix = g.root.clone()
   let suffix = parent[g.root.len()..parent.len()].clone()

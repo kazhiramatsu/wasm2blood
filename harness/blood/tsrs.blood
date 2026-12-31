@@ -155,7 +155,7 @@ fn Tools.tsrs_paths_test(t: Tools) needs { Machine } fails { Failure } {
         (func (export "tsrs_input") (param i32) (result i32) (i32.const 32))"#
     let checks = ""
     let at = 4096u64
-    for (path, op, byte) in [
+    let requests = [
         ("$root/lib/src/file.ts", 1i32, 102i32)
         ("$root/lib/src/file.ts", 0i32, 65i32)
         ("$root/lib/src/../src/file.ts", 0i32, -1i32)
@@ -164,7 +164,17 @@ fn Tools.tsrs_paths_test(t: Tools) needs { Machine } fails { Failure } {
         ("$dir/input/file.ts", 0i32, -1i32)
         ("$root/lib/src/file.ts\x00more", 1i32, -1i32)
         ("$root/lib/src/file.ts", 6i32, -2i32)
-    ] {
+    ]
+    // After rotating the directory cache, a recycled file descriptor must
+    // never make a stale directory name point at a different file.
+    for i in 0u64..130u64 {
+        make_dir("$root/other/$i")?
+        write_text("$root/other/$i/file.ts", "C")?
+        requests.push(("$root/other/$i/file.ts", 0i32, 67i32))
+    }
+    requests.push(("$root/lib/src/file.ts", 0i32, 65i32))
+    requests.push(("$root/lib/link/file.ts", 0i32, -1i32))
+    for (path, op, byte) in requests {
         wat.push("\n(data (i32.const $at) \"")
         for b in std.bytes.of_str(path) { wat.push("\\${std.enc.hex_str([b])}") }
         wat.push("\")")

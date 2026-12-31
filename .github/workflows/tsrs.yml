@@ -16,47 +16,12 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
 
-
-  trace:
+  tsrs:
     needs: check
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    env:
-      BLOOD_KEEP_SYMS: '1'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Prepare Linux
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          sudo sysctl -w kernel.perf_event_paranoid=2
-          lscpu
-          free -h
-
-      - name: Trace targets on training and source inputs without any timing
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --trace-indirect
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: tsrs-calls
-          path: |
-            target/harness/tsrs-trace/*.tsv
-
-  native:
-    needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -76,103 +41,49 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+
+
+      - name: Build the new host
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs-run "$RUNNER_TEMP" --noEmit --version
+      - uses: actions/checkout@v7
+        with:
+          ref: 33396770db7305c0dff1b6415b9b88b70f3fd695
+          path: control
+          persist-credentials: false
+      - name: Make room for the previous cache
+        run: mv target/harness/tsrs-bench target/harness/current
       - uses: actions/cache/restore@v6
         with:
           path: |
             target/harness/tsrs-bench/app/pgo-thin
             target/harness/tsrs-bench/train-thin.profdata
             target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-878f0fc4b627622ae805bd66b9c53971a0d72b763e1676291e2a7a4ac7a21f2d
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-common-v1-${{ runner.arch }}-${{ hashFiles('control/converter/**', 'control/runtime/**', 'control/harness/blood.txt', 'control/harness/tsrs/**') }}
 
           fail-on-cache-miss: true
-      - uses: actions/cache@v6
-        with:
-          path: target/harness/tsrs-bench/native/tsrs-plain
-          key: tsrs-7.1.0-a65767f-rust11001-release-noembed-v1-${{ runner.arch }}
-      - name: Compile, verify and time tsrs
+      - name: Keep both caches
+        run: |
+          mv target/harness/tsrs-bench target/harness/previous
+          mv target/harness/current target/harness/tsrs-bench
+      - name: Compare a single check
         run: |
           ulimit -s 262144
-          clang --version
-          llvm-profdata --version
-          valgrind --version
-
-          ./harness.sh tsrs --pgo --thin --sources --profile --native-release --rounds 36
+          ./harness.sh tsrs --pgo --thin --sources --profile --reference "$PWD/target/harness/previous/app/pgo-thin" --rounds 36
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: tsrs-plain-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-
-      - name: Repeat on the same CPU with semantic checking disabled
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --noCheck --profile --native-release --rounds 36
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
-        with:
-          name: tsrs-plain-frontend-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-
-  inputs:
-    needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    env:
-      BLOOD_KEEP_SYMS: '1'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Prepare Linux
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          sudo sysctl -w kernel.perf_event_paranoid=2
-          lscpu
-          free -h
-
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/harness/tsrs-modules
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-inputs-v1
-          fail-on-cache-miss: true
-
-      - run: ./harness.sh runtimes wasmtime
-      - name: Verify four Wasm inputs on the source suite
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --variants --wasmtime --sources --rounds 30
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
-        with:
-          name: tsrs-aot-${{ runner.arch }}
+          name: tsrs-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
@@ -184,16 +95,16 @@ jobs:
             target/harness/tsrs-bench/*.diagnostics.txt
             target/harness/tsrs-bench/*.profile.txt
 
-      - name: Repeat with semantic checking disabled
+      - name: Repeat with no semantic checks
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --variants --wasmtime --sources --noCheck --rounds 30
+          ./harness.sh tsrs --pgo --thin --sources --profile --noCheck --reference "$PWD/target/harness/previous/app/pgo-thin" --rounds 36
       - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ success() }}
         with:
-          name: tsrs-aot-frontend-${{ runner.arch }}
+          name: tsrs-frontend-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
