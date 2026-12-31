@@ -166,12 +166,13 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
         "-O2", "-I", "$wasmtime/include", t.at("harness/programs/answers.c"), "-o", answers.clone(), "-L", "$wasmtime/lib", "-lwasmtime"
         "-Wl,-rpath,$wasmtime/lib"
     ]))?
-    // The converter's memory and table stubs use the declared limits.
+    // The test host uses the declared sizes and a zeroed counter.
     // Let Wasmtime bind the exact same binary to one object per field.
     let provider = t.assemble("$work/spectest", r#"(module
         (memory (export "ram") 1 3)
         (memory (export "wide") i64 1 3)
-        (table (export "slots") 25 funcref))"#)?
+        (table (export "slots") 25 funcref)
+        (global (export "counter") (mut i32) (i32.const 0)))"#)?
     let repeated = 0u64
     let r = Random.new(seed)
     let (found, tried, steps): (u64, u64, Vec<Step>) = (0, 0, [])
@@ -264,7 +265,7 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
         }
     }
     say("$found modules from $tried")
-    say("$repeated modules with repeated memory and table imports")
+    say("$repeated modules with repeated memory, table and global imports")
     for (why, times) in refused.entries() { say("$times refused: $why") }
 }
 
