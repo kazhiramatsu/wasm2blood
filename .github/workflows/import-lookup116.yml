@@ -1,0 +1,33 @@
+name: Compare import lookup on generated packages and three JetStream applications
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Build the converters and check the first and last outputs byte for byte
+        run: |
+          base=https://raw.githubusercontent.com/WebKit/JetStream/3ed0cccc7602113e29229b7aba5a8c238522c03a/workloads
+          curl -fsSL --retry 2 -o target/dart.wasm "$base/Dart/build/flute.complex.dart2wasm.wasm"
+          curl -fsSL --retry 2 -o target/kotlin.wasm "$base/Kotlin-compose-wasm/build/compose-benchmarks-benchmarks.wasm"
+          git restore --source=HEAD~2 -- converter/module.blood
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/before
+          git restore --source=HEAD -- converter/module.blood
+          ./harness.sh converter
+          cp target/converter/wasm2blood target/converter/after
+          ./harness.sh import-cost before after

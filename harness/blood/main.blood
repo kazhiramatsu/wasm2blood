@@ -88,6 +88,59 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "import-cost" => {
+            t.build_usage()?
+            let dir = t.scratch("measure_imports")?
+            for label in ["small", "globals", "writable", "mixed", "box2d", "dart", "kotlin", "sqlite"] {
+                let wasm = ""
+                let opts: Vec<str> = []
+                if label == "box2d" || label == "sqlite" { wasm = t.sample(label) }
+                else if label == "dart" || label == "kotlin" { wasm = t.at("target/$label.wasm") }
+                else {
+                    let wat = "(module\n"
+                    if label == "mixed" {
+                        opts.push("--shared")
+                        for n in 0u64..1024u64 {
+                            wat.push("  (import \"bus\" \"channel$n\" (memory 1 4 shared))\n")
+                            wat.push("  (import \"s\" \"state$n\" (global (mut i32)))\n")
+                        }
+                        for n in 0u64..1024u64 {
+                            wat.push("  (import \"bus\" \"channel$n\" (memory 2 3 shared))\n")
+                            wat.push("  (import \"s\" \"state$n\" (global (mut i32)))\n")
+                        }
+                    } else {
+                        let ty = if label == "writable" { "(mut i32)" } else { "externref" }
+                        let size = if label == "small" { 16u64 } else { 4096u64 }
+                        for n in 0u64..size { wat.push("  (import \"host\" \"value$n\" (global $ty))\n") }
+                    }
+                    wat.push(")")
+                    wasm = t.assemble("$dir/$label", wat)?
+                }
+                let versions: Vec<str> = rest.clone()
+                for round in 0u64..22u64 {
+                    for i in 0u64..versions.len() {
+                        let version = versions[(round + i) % versions.len()].clone()
+                        let dest = "$dir/${label}_$version"
+                        let args: Vec<str> = [wasm.clone(), "-o", dest.clone(), "--name", "sample", "-j", "1"]
+                        let u = t.measure(program(t.at("target/converter/$version"), args).with(opts))?
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 4) } else { "na" }
+                        say("trans $label $version $round ${fixed(u.ms, 4)} $instructions ${fixed(u.peak_mb, 4)}")
+                    }
+                    if round == 0 || round == 21 {
+                        let first = "$dir/${label}_${versions[0]}"
+                        for i in 1u64..versions.len() {
+                            let other = "$dir/${label}_${versions[i]}"
+                            assert names(first) == names(other)
+                            for name in names(first) { assert read_bytes("$first/$name")? == read_bytes("$other/$name")? }
+                        }
+                        if round == 0 && exists("$first/imports.blood") {
+                            let text = read_text("$first/imports.blood")?
+                            say("imports $label ${count(text, "priv fn import_")} of which ${count(text, "The value of the global variable at the start")} globals")
+                        }
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
