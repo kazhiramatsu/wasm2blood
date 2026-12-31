@@ -1621,24 +1621,28 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     if count < 2 || count > GROUP_LENGTH / 2 || e.cost + GROUP_COST + WHILE_COST > MAX_COST { return false }
     let jump = ir.get(ir.item(body, count - 1))
     if jump.kind != BR_IF || jump.a != label || !local_operand(ir, node_id(jump.b)) { return false }
-    let (accesses, memory) = (0u32, 0u32)
+    // Reserve the branch at the end. Charge both arms of each if
+    // against the budget even though only one can run in an iteration.
+    let room = if e.state_machines { 0u32 } else { std.num.min((MAX_COST - e.cost - GROUP_COST - WHILE_COST) / IF_COST, GROUP_DEPTH) }
+    let range = LockRange { left: GROUP_LENGTH / 2 - 1, accesses: 0, memory: 0 }
     for i in 0..count - 1 {
-        match group_item(ir, ir.item(body, i)) {
-            .Access(index) => {
-                if accesses == 0 { memory = index }
-                if index != memory { return false }
-                accesses += 1
+        let id = ir.item(body, i)
+        if range.accesses == 0 {
+            match first_access(ir, id, room) {
+                .Local => { range.left -= 1; continue }
+                .Access(memory) => range.memory = memory
+                .Stop => return false
             }
-            .Local => ()
-            .Stop => return false
         }
+        if !range.include(ir, id, room) { return false }
     }
+    let (accesses, memory) = (range.accesses, range.memory)
     if accesses == 0 || !e.shares(memory) || e.groups[accesses] == 0 { return false }
     e.groups[accesses] -= 1
     e.open_group(memory, true)
     e.line()
     e.put("let left = ")
-    e.number(GROUP_LENGTH / count)
+    e.number(GROUP_LENGTH / (GROUP_LENGTH / 2 - range.left))
     e.put("u32")
     e.line()
     e.put("let again = true")
