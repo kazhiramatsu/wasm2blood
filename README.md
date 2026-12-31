@@ -529,6 +529,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh fuzz           # random modules, compared with Wasmtime
 ./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
 ./harness.sh converter      # build the converter into target/converter
+./harness.sh sharing        # zstd and atomic updates with one or two workers
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
 ./harness.sh extensions     # measure only what uses SIMD, exceptions, tail calls, 64-bit memory or objects
@@ -541,6 +542,8 @@ Run test suites, random tests, benchmarks and large builds on GitHub Actions. Lo
 The `fuzz --count N` command collects N modules with at least one result, exception or trap to check. If Wasmtime exhausts its stack on the first call, the harness replaces that module. If this happens later, the harness keeps the answers to the earlier calls.
 
 Use `./harness.sh fuzz --mode shared` to mark memory 0 as shared in each eligible random module. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
+
+On GitHub Actions, use `./harness.sh sharing --rounds 21` to reproduce the shared memory measurements. It rotates the order of four programs and reports medians. The two zstd runs use the same binary and allocator. One uses `--strict --keep-malloc` and the other uses `--shared`. Each times two decompressions of `words.zst` and checks the output hash and page count. The other two programs time 65,536 atomic updates in total with one and two workers, including worker startup. Instruction counts and peak memory cover the entire process, including all workers. A missing instruction counter is reported as `unavailable`.
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 

@@ -1,0 +1,125 @@
+namespace harness
+
+// The same Wasm binary and allocator in both runs. Only the worker
+// sharing the memory has to take the lock while decompressing.
+priv fn Tools.sharing_zstd(t: Tools, shared: bool) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_zstd_$shared")?
+    let .Some((module, _)) = share_memory(read_bytes(t.fixture("zstd.wasm"))?, true)? else {
+        fail Failure { message: "expected a single memory in zstd" }
+    }
+    write_bytes("$dir/zstd.wasm", module)?
+    let options: Vec<str> = if shared { ["--shared"] } else { ["--strict", "--keep-malloc"] }
+    let lib = Library { module: "zstd", options }
+    let body = r#"
+  let src = std.sys.Fs.read("FIXTURES/words.zst")?
+  let i = zstd.new()
+  let a = zstd.malloc(mut i, src.len().to_i32())
+  zstd.write_bytes(mut i, a, src)
+  let b = zstd.malloc(mut i, 400000i32)
+  let start = std.perf.now_ns()
+  for _ in 0u64..2u64 {
+    let n = zstd.ZSTD_decompress(mut i, b, 400000i32, a, src.len().to_i32())
+    assert n == 394954
+  }
+  let elapsed = std.perf.now_ns() - start
+  assert fnv(zstd.read_bytes(i, b, 394954)) == 12829312558434908914u64
+  zstd.free(mut i, b)
+  zstd.free(mut i, a)
+  assert zstd.memory_pages(i) == 258
+"#
+    if shared { body.push("  zstd.close_instance(move i)\n") }
+    body.push(r#"  std.sys.Stdio.write_out("${elapsed}\n")?"#)
+    program(t.build_app(dir, lib, "", body, "")?, [])
+}
+
+// Each worker writes to its own words and to a common atomic counter.
+priv fn Tools.sharing_counter(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_counter")?
+    let _ = t.assemble("$dir/counter", r#"(module
+        (memory 1 1 shared)
+        (func (export "update") (param $base i32) (param $left i32)
+            (loop $again
+                (i32.store (local.get $base) (i32.add (i32.load (local.get $base)) (i32.const 1)))
+                (i32.store offset=4 (local.get $base) (i32.add (i32.load (local.get $base)) (i32.const 7)))
+                (i32.store offset=8 (local.get $base) (i32.xor (i32.load offset=4 (local.get $base)) (i32.const 17)))
+                (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
+                (br_if $again (local.tee $left (i32.sub (local.get $left) (i32.const 1))))))
+        (func (export "value") (param i32) (result i32) (i32.atomic.load (local.get 0))))"#)?
+    let lib = Library { module: "counter", options: ["--shared"] }
+    let body = r#"
+  let workers = if std.sys.Env.arg(0u64).is_some() { 2u64 } else { 1u64 }
+  let each = 65536i32 / workers.to_i32()
+  let memory = counter.shared_memory(1, 1)
+  let ready = std.sync.Barrier.new(workers)
+  let start = std.perf.now_ns()
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(workers) { k =>
+      let i = counter.new_in(memory)
+      let _ = ready.wait()
+      counter.update(mut i, (k.to_i32() + 1) * 64, each)
+      counter.close_instance(move i)
+    }
+  }
+  let elapsed = std.perf.now_ns() - start
+  let i = counter.new_in(memory)
+  memory.release()
+  assert counter.value(mut i, 0) == 65536
+  for k in 0u64..workers {
+    let base = (k.to_i32() + 1) * 64
+    assert counter.value(mut i, base) == each
+    assert counter.value(mut i, base + 4) == each + 7
+    assert counter.value(mut i, base + 8) == ((each + 7) ^ 17i32)
+  }
+  counter.close_instance(move i)
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
+}
+
+/// The benchmark prints only the elapsed time of the operation, in ns.
+/// Instruction counts and memory cover the entire process and all workers.
+priv struct SharingRun {
+    name: str
+    app: Program
+    times: Vec<f64> = []
+    peaks: Vec<f64> = []
+    counts: Vec<f64> = []
+}
+
+priv fn SharingRun.take(mut r: SharingRun, u: Usage) fails { Failure } {
+    r.times.push(number(u.out.trim())? / 1e6)
+    r.peaks.push(u.peak_mb)
+    if u.minstr is .Some(n) { r.counts.push(n) }
+}
+
+priv fn median(mut samples: Vec<f64>) -> str {
+    let n = samples.len()
+    samples.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    fixed((samples[(n - 1) / 2] + samples[n / 2]) / 2.0, 3)
+}
+
+fn Tools.measure_sharing(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
+    let counter = t.sharing_counter()?
+    let runs = [
+        SharingRun { name: "zstd private", app: t.sharing_zstd(false)? }
+        SharingRun { name: "zstd shared", app: t.sharing_zstd(true)? }
+        SharingRun { name: "updates, one worker", app: counter.clone() }
+        SharingRun { name: "updates, two workers", app: counter.with(["two"]) }
+    ]
+    for round in 0..rounds {
+        for i in 0..runs.len() {
+            let k = (i + round) % runs.len()
+            let usage = t.measure(runs[k].app)?
+            runs[k].take(usage)?
+        }
+    }
+    say("Medians of $rounds runs per program")
+    say("| Work | Time (ms) | Instructions (millions) | Peak (MB) |")
+    say("|---|---:|---:|---:|")
+    for i in 0..runs.len() {
+        let ms = median(mut runs[i].times)
+        let count = if runs[i].counts.len() == rounds { median(mut runs[i].counts) } else { "unavailable" }
+        let peak = median(mut runs[i].peaks)
+        say("| ${runs[i].name} | $ms | $count | $peak |")
+    }
+}
