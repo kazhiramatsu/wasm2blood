@@ -2,6 +2,18 @@ namespace harness
 
 // Checks on the converter's output that do not need to build it.
 
+test "a module counts only when Wasmtime gives an outcome for at least one call" {
+    let call = Action { kind: "invoke", module: .None, field: "run" }
+    let c = Case { wasm: "sample.wasm", asked: "sample.wasm", calls: [call.clone(), call], memories: "=6d", places: " 0" }
+    assert c.steps("deep\n").is_empty()
+    let steps = c.steps("i32:5\n98\ndeep\n")
+    assert steps.len() == 3 && steps[0].kind == "module"
+    assert steps[1].kind == "assert_return" && steps[1].expected[0].text() == "5"
+    assert steps[2].kind == "assert_return" && steps[2].expected[0].text() == "98"
+    let trap = c.steps("trap\n")
+    assert trap.len() == 2 && trap[1].kind == "assert_trap"
+}
+
 test "an unavailable test mode or a misspelled script cannot succeed with zero runs" {
     let line = Line { words: ["--mode", "shared"] }
     assert line.test_mode("fuzz")? == "shared"

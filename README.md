@@ -538,6 +538,8 @@ The rule for every change: for both running and translating, wasm2blood **must b
 
 Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./harness.sh converter` to build the converter or `./harness.sh spec --mode strict NAME` to check a single script you just wrote.
 
+The `fuzz --count N` command collects N modules with at least one result, exception or trap to check. If Wasmtime exhausts its stack on the first call, the harness replaces that module. If this happens later, the harness keeps the answers to the earlier calls.
+
 Use `./harness.sh fuzz --mode shared` to mark memory 0 as shared in each eligible random module. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
