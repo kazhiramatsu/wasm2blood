@@ -1,0 +1,40 @@
+name: Group bounded conditionals inside a single memory lock
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check the output, peak memory, instructions and time on the same runner
+        run: |
+          for name in before after; do
+            if [ "$name" = before ]; then source=HEAD~2; else source=HEAD; fi
+            git restore --source="$source" -- converter/emit.blood
+            ./harness.sh converter
+            echo "Building $name"
+            ./harness.sh time "$PWD/harness.sh" build-shared-zstd "$name"
+          done
+          ./harness.sh compare-waits zstd before after
+      - name: Trace lock acquisitions during both decompressions
+        if: runner.arch == 'ARM64'
+        run: ./harness.sh count-locks
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: zstd-${{ runner.arch }}
+          path: target/harness/tests/handshake_zstd_after/zstd/code_*.blood
+          retention-days: 2
+
