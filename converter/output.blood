@@ -370,7 +370,7 @@ priv fn write_offsets(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) -> bool {
         let d = p.module.data[i]
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
-            let size = if of.host { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
+            let size = if of.host { "${p.module.import_limits(d.memory.to_u64()).1}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             let narrow = if of.wide { "" } else { ".to_u32()" }
             let place = p.module.code_text(wasm, code, mut out)
             let at = if many { "offsets[${i}u64]" } else { "b$i" }
@@ -394,7 +394,7 @@ priv fn Plan.private_storage(p: Plan, i: u32) -> str {
     if !p.shared { return "std.Vec.zeroed_u8(LEN)" }
     let memory = p.module.memories[i]
     if memory.shared || memory.max == 0 { return "[]" }
-    let bytes = if memory.host { "(most_pages${numbered(i.to_u64())}.to_u32().to_u64() << 16u64)" } else { "${memory.max << 16}u64" }
+    let bytes = if memory.host { "(${p.module.import_limits(i.to_u64()).2}.to_u32().to_u64() << 16u64)" } else { "${memory.max << 16}u64" }
     "std.Vec.zeroed_u8(std.num.max($bytes, ${128u64 << 20}u64))"
 }
 
@@ -477,7 +477,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let table = p.module.tables[i]
         if !p.module.kept[i] { continue }
         let first = table.init.first_text(table.ty)
-        out.push_str(if table.host { ", most$i: most$i, t$i: std.Vec.filled(n$i.to_u64(), $first)" } else { ", t$i: std.Vec.filled(${table.size}u64, $first)" })
+        if table.host {
+            let (_, size, most) = p.module.import_limits(i, true)
+            out.push_str(", most$i: $most, t$i: std.Vec.filled($size.to_u64(), $first)")
+        } else { out.push_str(", t$i: std.Vec.filled(${table.size}u64, $first)") }
     }
     for i in 0..p.module.elements.len() {
         if !p.module.is_kept(i) { continue }
@@ -488,7 +491,10 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         let other = p.module.memories[i]
         if p.shares(i.to_u32()) || other.storage != i { continue }
         out.push_str(", m$i: ${p.private_storage(i.to_u32())}, ")
-        out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
+        if other.host {
+            let (_, size, most) = p.module.import_limits(i)
+            out.push_str("pages$i: $size, max_pages$i: $most")
+        } else { out.push_str("pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32") }
     }
     if p.exceptions { out.push_str(", thrown: NO_EXCEPTION") }
     for place in 0..p.module.grouped.len() {
