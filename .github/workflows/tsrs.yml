@@ -40,13 +40,51 @@ jobs:
           lscpu
           free -h
 
-      - name: Trace targets on training and source inputs without any timing
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/harness/tsrs-modules
+          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-inputs-v1
+          fail-on-cache-miss: true
+
+      - run: ./harness.sh runtimes wasmtime
+      - name: Verify four Wasm inputs on the source suite
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --trace-indirect
+          ./harness.sh tsrs --variants --wasmtime --sources --rounds 30
+      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: ${{ success() }}
         with:
-          name: tsrs-calls
+          name: tsrs-${{ runner.arch }}
+          if-no-files-found: ignore
           path: |
-            target/harness/tsrs-trace/*.tsv
+            target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/workers.tsv
+            target/harness/tsrs-bench/phases.tsv
+            target/harness/tsrs-bench/*.phases.txt
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*.files.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
+            target/harness/tsrs-bench/*.profile.txt
+
+      - name: Repeat with semantic checking disabled
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs --variants --wasmtime --sources --noCheck --rounds 30
+      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ success() }}
+        with:
+          name: tsrs-frontend-${{ runner.arch }}
+          if-no-files-found: ignore
+          path: |
+            target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/workers.tsv
+            target/harness/tsrs-bench/phases.tsv
+            target/harness/tsrs-bench/*.phases.txt
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*.files.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
+            target/harness/tsrs-bench/*.profile.txt

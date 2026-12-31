@@ -28,6 +28,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
        [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
+       [--variants --wasmtime]    run the input comparison using precompiled Wasmtime modules
        [--parallel]               compare 1, 2 and 4 workers on independent native and translated checks
        [--wasi-threads]           compare one tsrs program using 1, 2 and 4 checkers on shared memory
        [--against CONVERTER]      use a previous converter as the single-threaded control

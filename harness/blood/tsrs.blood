@@ -507,12 +507,17 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let parallel = options.contains("--parallel")
     if options.contains("--variants") {
         if diff || parallel || presets { fail Failure { message: "--variants is a separate comparison" } }
+        let aot = options.contains("--wasmtime")
+        if aot && (thin || full || pgo) { fail Failure { message: "the Blood build flags do not apply to Wasmtime" } }
         let files = t.programs("tsrs-modules")
         let engines: Vec<Engine> = [
             Engine { name: "tsrs-1", program: native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1") }
         ]
-        let report = "## tsrs $TSRS_VERSION $arch, ${build.label()}, $rounds runs per input\n\n"
-        report.push("The input labels give the Rust opt-level followed by the Binaryen pass. Raw strips debug information and producers only. Every translation uses --keep-malloc. Each PGO profile uses the same held-out TypeScript declarations.\n\n")
+        let host = if aot { "Wasmtime AOT" } else { build.label() }
+        let report = "## tsrs $TSRS_VERSION $arch, $host, $rounds runs per input\n\n"
+        report.push("The input labels give the Rust opt-level followed by the Binaryen pass. Raw strips debug information and producers only. Each build retains the Wasm allocator.\n\n")
+        if pgo { report.push("Each PGO profile uses the same held-out TypeScript declarations.\n\n") }
+        if aot { report.push("The executable size is the serialized Wasmtime module only. The module was compiled before starting the timer.\n\n") }
         let original = read_bytes(wasm)?
         let rebuilt = "$files/rust-s-binaryen-s.wasm"
         let matches = read_bytes(rebuilt)? == original
@@ -522,10 +527,22 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
             report.push("The s / s rebuild differs from npm. These comparisons use only locally rebuilt inputs on the same CI toolchain.\n\n")
         }
         report.push("| Input | Wasm bytes | Executable bytes | SHA-256 of the input |\n|---|---:|---:|---|\n")
-        t.build_converter()?
+        if aot {
+            if !exists(t.programs("tsrs-wasmtime/runner")) { t.tsrs_wasmtime()? }
+        } else { t.build_converter()? }
         for variant in ["s-s", "3-s", "3-3", "3-raw"] {
             let levels = variant.split("-")
             let input = "$files/rust-${levels[0]}-binaryen-${levels[1]}.wasm"
+            if aot {
+                let exe = t.programs("tsrs-wasmtime/runner-$variant")
+                run(program("cp", [t.programs("tsrs-wasmtime/runner"), exe.clone()]))?
+                run(program(exe, ["--compile", input.clone()]))?
+                let digest = output(program("sha256sum", [input.clone()]))?.split(" ")[0]
+                let image = std.sys.Fs.stat("$exe.bin") catch { e => fail problem(e) }
+                report.push("| $variant | ${read_bytes(input)?.len()} | ${image.len} | $digest |\n")
+                engines.push(Engine { name: variant.clone(), program: tsrs_request(exe, root, []) })
+                continue
+            }
             let trial = t.programs("tsrs-$variant")
             let p = build.command(trial, root)
             let released = build.command(dir, root)
