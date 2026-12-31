@@ -80,7 +80,6 @@ pub struct Lower {
     ir: Arena = Arena {}
     strict: bool = false
     shared: bool = false
-    shared_memory: u32 = 0
     x64: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
@@ -475,7 +474,12 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
                 let first = frame.first_stmt.to_u64()
                 if w.shared && frame.kind == .Block {
                     let end = std.num.min(first + GROUP_LENGTH.to_u64(), w.stmts.len())
-                    while first < end && !(group_item(w.ir, w.stmts[first].id, w.shared_memory) is .Stop) { first += 1 }
+                    while first < end {
+                        let item = group_item(w.ir, w.stmts[first].id)
+                        if item is .Stop { break }
+                        if item is .Access(index) && (index < w.shift || !m.memories[index - w.shift].shared) { break }
+                        first += 1
+                    }
                 }
                 w.wrap(BLOCK, frame.label, first)
             }
