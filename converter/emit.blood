@@ -999,6 +999,21 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
     if s.count == 2 && e.compare_lanes(ir, n) { return }
     if op == V128_OR && e.turned(ir, n) { return }
+    if e.x64 && op == 16 {
+        let x = ir.get(node_id(n.a))
+        if x.kind == 0x6a && ir.get(node_id(x.b)).kind == I32 {
+            e.put(match op { 15 => "i8x16_add(", 16 => "i16x8_add(", _ => "i32x4_add(" })
+            for k in 0u32..2u32 {
+                e.put(VECTOR_NAMES[op])
+                e.put("(")
+                e.value(ir, node_id(if k == 0 { x.a } else { x.b }))
+                e.put(")")
+                if k == 0 { e.put(", ") }
+            }
+            e.put(")")
+            return
+        }
+    }
     // Promotion is exact, and both saturating conversions map NaN to zero.
     // Convert at the original precision and discard the two unused lanes.
     if op == TRUNC_F64X2_S_ZERO || op == TRUNC_F64X2_U_ZERO {
