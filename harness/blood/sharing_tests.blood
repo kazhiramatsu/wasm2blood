@@ -1025,6 +1025,38 @@ test "vectors share the lock and check only the bytes of an individual lane" {
     }
 }
 
+test "local scalar operands fit in one lock without delaying a shared read" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_operands")?
+        let wat = "(module (memory 1 1 shared) (func (export \"stores\") (param i32 i32)\n"
+        for n in 0u64..32u64 {
+            wat.push("(i32.store offset=${n * 4} (i32.add (local.get 0) (i32.const 3)) (i32.add (local.get 1) (i32.const $n)))\n")
+        }
+        wat.push(r#")
+            (func (export "order") (param $at i32)
+                (i32.store (local.get $at) (local.tee $at (i32.add (local.get $at) (i32.const 4))))
+                (i32.store (local.get $at) (i32.add
+                    (i32.load (i32.const 0))
+                    (i32.atomic.rmw.add (i32.const 0) (i32.const 9))))))"#)
+        let wasm = t.assemble("$dir/operands", wat)?
+        let code = t.translate(wasm, ["--shared"])?.file("code_0.blood")
+        assert count(code, "g.shared.state.with_mutex") == 2
+        let body = r#"
+  let i = operands.new()
+  operands.stores(mut i, 20, 100)
+  let data = operands.read_bytes(i, 23, 128)
+  for n in 0u64..32u64 { assert std.bytes.load_u32_le(data, n * 4) == 100 + n.to_u32() }
+  operands.order(mut i, 0)
+  let pair = operands.read_bytes(i, 0, 8)
+  assert std.bytes.load_u32_le(pair, 0) == 13 && std.bytes.load_u32_le(pair, 4) == 8
+  operands.close_instance(move i)
+"#
+        let lib = Library { module: "operands", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a long run of stores still shares one lock after too many pairs to expand" {
     provide { Machine } {
         let t = tools()
