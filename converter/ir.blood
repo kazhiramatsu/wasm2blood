@@ -185,7 +185,16 @@ pub struct Arena {
 }
 
 fn Arena.source_of(ir: Arena, id: NodeId) -> u32 {
-    for site in ir.origins { if site.node == id { return site.at } }
+    // Nodes are appended in order even when several functions share a body.
+    let lo = 0u64
+    let hi = ir.origins.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let site = ir.origins[mid]
+        if site.node.raw < id.raw { lo = mid + 1 }
+        else if site.node.raw > id.raw { hi = mid }
+        else { return site.at }
+    }
     0u32
 }
 

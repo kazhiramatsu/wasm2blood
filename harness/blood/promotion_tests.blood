@@ -72,6 +72,7 @@ test "mutable and exported tables, untrusted offsets and unsuitable targets keep
         let cases: Vec<(str, str, u32, u32)> = [
             ("mutable", "(func i32.const 65 ref.null func table.set)", 65, 500)
             ("exported", "(export \"table\" (table 0))", 65, 500)
+            ("ambiguous", "", 65, 449)
             ("null", "", 68, 500)
             ("wrong", "", 67, 500)
             ("cold", "", 65, 499)
@@ -81,10 +82,57 @@ test "mutable and exported tables, untrusted offsets and unsuitable targets keep
         for (name, extra, index, calls) in cases {
             let path = t.assemble("$dir/$name", promotion_wat(extra))?
             let at = call_offset(path)? + (if name == "stale" { 1u64 } else { 0 })
-            write_text("$dir/train", "$at\t$index\t$calls\n")?
+            let extra_rows = if name == "ambiguous" { "$at\t66\t51\n" } else { "" }
+            write_text("$dir/train", "$at\t$index\t$calls\n$extra_rows")?
             let dest = "$dir/$name.out"
             run(program(t.converter(), [path.clone(), "--promote-calls", "$dir/train", "-o", dest.clone()]))?
             assert read_bytes(path)? == read_bytes(dest)?
+        }
+    }
+}
+
+test "a real trace covers several sites in the first and last functions" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("multiple_guards")?
+        let path = t.assemble("$dir/guest", r#"(module
+            (type $t (func (param i32) (result i32)))
+            (table 2 funcref)
+            (elem (i32.const 0) $a $b)
+            (func $first (param i32) (result i32)
+                i32.const 10 local.get 0 call_indirect (type $t))
+            (func $a (type $t) local.get 0 i32.const 3 i32.add)
+            (func $b (type $t) local.get 0 i32.const 1 i32.sub)
+            (func (export "pick") (param i32) (result i32)
+                local.get 0 call $first local.get 0 call_indirect (type $t)
+                local.get 0 call_indirect (type $t)))"#)?
+        let train = r#"
+  let i = guest.new()
+  for _ in 0..500 { assert guest.pick(mut i, 1) == 7 }
+  std.sys.Stdio.write_out(guest.indirect_profile(i))?
+"#
+        let lib = Library { module: "guest", options: ["--trace-calls"] }
+        let log = output(program(t.build_app(dir, lib, "", train, "")?, []))?
+        assert count(log, "\t1\t500\n") == 3
+        let file = "$dir/table.tsv"
+        write_text(file, log)?
+        let p = program(t.converter(), [path, "--promote-calls", file.clone(), "-o", "$dir/optimized.wasm"])
+        assert output(p)?.contains("3 guarded direct calls")
+        run(t.wasm_tools(["validate", "$dir/optimized.wasm"])?)?
+        let body = r#"
+  let i = optimized.new()
+  assert optimized.pick(mut i, 1) == 7
+  assert optimized.pick(mut i, 0) == 19
+"#
+        run(program(t.build_app(dir, library("optimized"), "", body, "")?, []))?
+        let bytes = read_bytes("$dir/optimized.wasm")?
+        write_text(file, "")?
+        assert !finish(p)?.ok
+        assert read_bytes("$dir/optimized.wasm")? == bytes
+        remove("$dir/optimized.wasm")?
+        for bad in ["7\t-1\t1", "oops", "1\t0\t18446744073709551615\n1\t1\t1"] {
+            write_text(file, bad)?
+            assert !finish(p)?.ok && !exists("$dir/optimized.wasm")
         }
     }
 }

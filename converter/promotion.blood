@@ -21,6 +21,11 @@ pub fn indirect_profile(i: Instance) -> str {
 @derive(Copy)
 priv struct Prediction { index: u32 = 0, best: u64 = 0, total: u64 = 0 }
 
+/// Skip cold or mixed sites and indices that need a negative i32 constant.
+priv fn Prediction.eligible(p: Prediction) -> bool {
+    p.total >= 500 && p.best >= p.total - p.total / 10 && p.index <= 0x7fff_ffff
+}
+
 priv fn predictions(profile: str) -> Map<u32, Prediction> fails { Error } {
     let sites: Map<u32, Prediction> = Map.new()
     for line in profile.lines() {
@@ -95,7 +100,7 @@ priv fn specialize_body(m: Module, wasm: [u8], func: u32, sites: Map<u32, Predic
     let count = 0u32
     for site in w.ir.origins {
         let .Some(p) = sites.lookup(site.at) else { continue }
-        if p.total < 500 || p.best < p.total - p.total / 10 || p.index > 0x7fff_ffff { continue }
+        if !p.eligible() { continue }
         let n = w.ir.get(site.node)
         if n.kind != CALL_INDIRECT || n.a & 1 != 0 { continue }
         let .Some(target) = direct_target(m, p.index, n.a >> 1) else { continue }
@@ -129,9 +134,7 @@ fn promote_calls(wasm: [u8], profile: str, mut out: std.bytes.Bytes) -> u32 fail
         return 0
     }
     let offsets: Vec<u32> = []
-    for (at, p) in sites.entries() {
-        if p.total >= 500 && p.best >= p.total - p.total / 10 { offsets.push(at) }
-    }
+    for (at, p) in sites.entries() { if p.eligible() { offsets.push(at) } }
     offsets.sort_unstable()
     let w = Lower { throws: Reached { funcs: [], ways: [] }, collects: Reached { funcs: [], ways: [] } }
     w.ir.trace_calls = true

@@ -7,8 +7,8 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -16,11 +16,70 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
 
-  train:
+      - name: Validate official fixtures and scripts
+        run: ./harness.sh spec
+      - name: Check single-thread translation against current main
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: 2ac42d92561001f0ccc5ba86a1e59ed785c62968
+          path: control
+      - name: Measure translating the published tsrs module
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          ./control/harness.sh converter
+          ./harness.sh tsrs --translate-only --against "$PWD/control/target/converter/wasm2blood" --rounds 36
+          cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-translation
+          path: |
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*tsv
+
+  kpi:
+    name: KPI (read only)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # The history is kept in commit order.
+      - uses: ./.github/actions/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: .tools/wavm
+          key: wavm-4e82bb9fecf9c1bdb4d00f96fa89063ee4382d09-llvm21-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache@v6
+        with:
+          path: .tools/runtimes
+          key: runtimes-${{ hashFiles('harness/runtimes.txt') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: ./harness.sh runtimes
+      - name: Allow reading the CPU's instruction counter
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+
+      - run: ./harness.sh measure --out "$RUNNER_TEMP/kpi"
+      - if: always()
+        run: cat "$RUNNER_TEMP/kpi/KPI.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tsrs-kpi
+          path: |
+            ${{ runner.temp }}/kpi/KPI.md
+            ${{ runner.temp }}/kpi/results.tsv
+
+
+  counters:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     env:
-      BLOOD_JOBS: '2'
       BLOOD_KEEP_SYMS: '1'
     steps:
       - uses: actions/checkout@v7
@@ -37,45 +96,47 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
         with:
-          ref: 08d29acfd690ad39aca31d8a5bde2eeea46cbba7
-          path: control
-          persist-credentials: false
-      - name: Check the uninstrumented translator
-        run: |
-          ./control/harness.sh converter
-          ./harness.sh tsrs --translate-only --identical --against "$PWD/control/target/converter/wasm2blood" --rounds 16
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tsrs-translation
           path: |
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*tsv
-      - name: Train on typescript.d.ts and validate the rewritten Wasm
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-9e143e3a3347cbd9a8100a666adf2daa18dcaf5ac19c55d7da8dc90f08e86081
+
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/harness/tsrs-bench/native/tsrs-plain
+          key: tsrs-7.1.0-a65767f-rust11001-release-symbols-v1-${{ runner.arch }}
+      - name: Inspect the CPU and threads for native and Blood
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: 'none'
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --trace-indirect
-          cat target/harness/tsrs-trace/summary.md >> "$GITHUB_STEP_SUMMARY"
+          ./harness.sh tsrs --pgo --thin --sources --native-release --counters
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: tsrs-promotion
+          name: tsrs-counters
+          if-no-files-found: ignore
           path: |
-            target/harness/tsrs-trace/summary.md
-            target/harness/tsrs-trace/training.tsv
-            target/harness/tsrs-promoted/compiler.wasm
+            target/harness/tsrs-bench/*.txt
+            target/harness/tsrs-bench/*.tsv
+            target/harness/tsrs-bench/summary.md
 
-
-  tsrs:
-    needs: [check, train]
+  aot:
+    needs: check
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
-      BLOOD_JOBS: '2'
       BLOOD_KEEP_SYMS: '1'
     steps:
       - uses: actions/checkout@v7
@@ -94,30 +155,20 @@ jobs:
           free -h
       - uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: 52921631710
           name: tsrs-promotion
           path: target/harness
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-9e143e3a3347cbd9a8100a666adf2daa18dcaf5ac19c55d7da8dc90f08e86081
-
-      - uses: actions/cache@v6
-        with:
-          path: target/harness/tsrs-promoted/app/pgo-thin
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-promoted-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-promoted/*.wasm') }}
-      - name: Compare a single check
+      - name: Compare validated Wasm on a second engine
         run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --input promoted --sources --rounds 36
+          ./harness.sh runtimes wasmtime
+          ./harness.sh tsrs --wasmtime --sources --input promoted --rounds 36
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: tsrs-${{ runner.arch }}
+          name: tsrs-aot-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
@@ -129,16 +180,14 @@ jobs:
             target/harness/tsrs-bench/*.diagnostics.txt
             target/harness/tsrs-bench/*.profile.txt
 
-      - name: Repeat with no semantic checks
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --input promoted --sources --noCheck --rounds 36
+      - name: Repeat with semantic checks off
+        run: ./harness.sh tsrs --wasmtime --sources --input promoted --noCheck --rounds 36
       - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ success() }}
         with:
-          name: tsrs-frontend-${{ runner.arch }}
+          name: tsrs-aot-frontend-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv

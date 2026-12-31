@@ -34,6 +34,15 @@ fn Tools.tsrs_wasmtime(t: Tools) needs { Machine } fails { Failure } {
     run(program(exe, ["--compile", "$dir/wasm/tsrs.wasm"]))?
 }
 
+priv fn Tools.tsrs_aot(t: Tools, variant: str, input: str) -> str needs { Machine } fails { Failure } {
+    let runner = t.programs("tsrs-wasmtime/runner")
+    if !exists(runner) || !exists("$runner.bin") { t.tsrs_wasmtime()? }
+    let exe = "$runner-$variant"
+    run(program("cp", [runner, exe.clone()]))?
+    run(program(exe, ["--compile", input.clone()]))?
+    exe
+}
+
 priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, trace: bool = false) needs { Machine } fails { Failure } {
     make_dir(dir)?
     let package = "$dir/tsrs"
@@ -447,8 +456,14 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if custom && (!against.is_empty() || options.contains("--variants") || options.contains("--wasi-threads") || options.contains("--scheduling") || options.contains("--trace-indirect")) {
         fail Failure { message: "select one rebuilt tsrs input or a separate experiment" }
     }
-    let pgo = options.contains("--pgo") || custom
-    let thin = options.contains("--thin") || custom
+    let aot = options.contains("--wasmtime")
+    if aot && (!custom && !options.contains("--variants") || options.contains("--pgo") || options.contains("--thin")
+        || options.contains("--parallel") || options.contains("--tsrs-fast") || options.contains("--native-release")
+        || options.contains("--wasi-threads") || options.contains("--scheduling") || !reference.is_empty() || !against.is_empty()) {
+        fail Failure { message: "use --wasmtime with --input NAME or --variants and no Blood build flags" }
+    }
+    let pgo = options.contains("--pgo") || custom && !aot
+    let thin = options.contains("--thin") || custom && !aot
     let link: TsrsLink = if thin { .Thin } else { .Off }
     let build = TsrsBuild { pgo, link }
     if options.contains("--fast") || options.contains("--arena") {
@@ -556,8 +571,6 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let parallel = options.contains("--parallel")
     if options.contains("--variants") {
         if diff || parallel || presets { fail Failure { message: "--variants is a separate comparison" } }
-        let aot = options.contains("--wasmtime")
-        if aot && (thin || pgo) { fail Failure { message: "the Blood build flags do not apply to Wasmtime" } }
         let files = t.programs("tsrs-modules")
         let engines: Vec<Engine> = [
             Engine { name: "tsrs-1", program: native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1") }
@@ -576,15 +589,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
             report.push("The s / s rebuild differs from npm. These comparisons use only locally rebuilt inputs on the same CI toolchain.\n\n")
         }
         report.push("| Input | Wasm bytes | Executable bytes | SHA-256 of the input |\n|---|---:|---:|---|\n")
-        if aot {
-            if !exists(t.programs("tsrs-wasmtime/runner")) { t.tsrs_wasmtime()? }
-        } else { t.build_converter()? }
+        if !aot { t.build_converter()? }
         for variant in ["s-s", "3-s", "3-3", "3-raw"] {
             let input = t.tsrs_input(variant)?
             if aot {
-                let exe = t.programs("tsrs-wasmtime/runner-$variant")
-                run(program("cp", [t.programs("tsrs-wasmtime/runner"), exe.clone()]))?
-                run(program(exe, ["--compile", input.clone()]))?
+                let exe = t.tsrs_aot(variant, input)?
                 let digest = output(program("sha256sum", [input.clone()]))?.split(" ")[0]
                 let image = std.sys.Fs.stat("$exe.bin") catch { e => fail problem(e) }
                 report.push("| $variant | ${read_bytes(input)?.len()} | ${image.len} | $digest |\n")
@@ -617,7 +626,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     }
     let trial = if custom { t.programs("tsrs-$selected") } else { dir.clone() }
     let input = if custom { t.tsrs_input(selected)? } else { wasm.clone() }
-    let description = if custom { "$selected (${build.label()})" } else { build.label() }
+    let description = if aot { "$selected (Wasmtime AOT)" } else if custom { "$selected (${build.label()})" } else { build.label() }
     if custom { say(output(program("sha256sum", [input.clone()]))?) }
     if presets || parallel {
         if diff || (presets && parallel) { fail Failure { message: "choose one comparison, using --pgo and/or --thin to set the build" } }
@@ -636,22 +645,25 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         }
         return
     }
-    let compare = pgo || thin || diff || external
+    let compare = pgo || thin || diff || external || aot
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
     let before = if matched || custom { build } else if diff { TsrsBuild {} } else { TsrsBuild { pgo: thin && pgo } }
     let blood = if plain { t.tsrs_plain_native(dir)? } else if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
     let optimized = after.command(trial, root)
-    if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
-        t.build_converter()?
-    }
-    if !exists(blood.path) {
-        t.tsrs_prepare(base, wasm, if diff { against } else { t.converter() })?
-        t.tsrs_binary(base, before)?
-    }
-    if !exists(optimized.path) {
-        if diff || !exists("$trial/app/main.blood") { t.tsrs_prepare(trial, input, t.converter())? }
-        t.tsrs_binary(trial, after)?
+    if aot {
+        optimized = tsrs_request(t.tsrs_aot(selected, input)?, root, [])
+        blood = tsrs_request(t.programs("tsrs-wasmtime/runner"), root, [])
+    } else {
+        if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) { t.build_converter()? }
+        if !exists(blood.path) {
+            t.tsrs_prepare(base, wasm, if diff { against } else { t.converter() })?
+            t.tsrs_binary(base, before)?
+        }
+        if !exists(optimized.path) {
+            if diff || !exists("$trial/app/main.blood") { t.tsrs_prepare(trial, input, t.converter())? }
+            t.tsrs_binary(trial, after)?
+        }
     }
     let control = if plain { "native-release" } else if external {
         if reference == t.programs("tsrs-wasmtime/runner") { "wasmtime" } else { "reference" }
@@ -674,7 +686,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if options.contains("--counters") {
         tsrs_counters(dir, engines)?
         if pgo { tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")? }
-        if custom && !external { tsrs_hot_code(dir, engines[1], "$base/tsrs", "npm")? }
+        if custom && !external && !aot { tsrs_hot_code(dir, engines[1], "$base/tsrs", "npm")? }
         return
     }
     let pin = if compare { tsrs_pin()? } else { "" }
@@ -767,7 +779,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
                 if idx != 1 || external { tsrs_sample(dir, name, engines[idx], flags)? }
             }
         }
-        tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")?
+        if !aot { tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")? }
     }
 }
 
