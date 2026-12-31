@@ -54,6 +54,6 @@
 @inline(always) priv fn add_popcount(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
   let lut = std.simd.u8x16.from_array([0u8, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
   let low = i8x16_swizzle(lut, a & std.simd.u8x16.splat(15u8))
-  let high = i8x16_swizzle(lut, i8x16_shr_u(a, 4i32))
+  let high = i8x16_swizzle(lut, of_u64(u64s(a) >> std.simd.u64x2.splat(4u64)) & std.simd.u8x16.splat(15u8))
   i8x16_add(i8x16_add(low, b), high)
 }
