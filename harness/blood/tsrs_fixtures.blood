@@ -1,0 +1,196 @@
+namespace harness
+
+fn tsrs_projects(sources: bool) -> Vec<(str, str, u64)> {
+    if sources {
+        return [
+            ("startup", "", 0u64)
+            ("jsonc", "jsonc/src/main.ts", 5u64)
+            ("tsdoc", "tsdoc/tsdoc/src/index.ts", 40u64)
+            ("date-fns", "date-fns/src/index.ts", 200u64)
+            ("locales", "date-fns/src/locale/index.ts", 350u64)
+        ]
+    }
+    [
+        ("startup", "", 0u64)
+        ("type-fest", "type-fest/index.d.ts", 100u64)
+        ("zod", "zod/src/v4/index.ts", 40u64)
+        ("effect", "effect/src/index.ts", 200u64)
+    ]
+}
+
+fn tsrs_flags(name: str, entry: str) -> Vec<str> {
+    let flags: Vec<str> = ["--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022"]
+    if name == "startup" {
+        return ["--version"]
+    } else if name == "jsonc" || name == "tsdoc" || entry.starts_with("date-fns/") {
+        // Use actual .ts entry points and keep declaration checking out of the
+        // implementation benchmarks. Check every reachable source file.
+        // date-fns uses console.warn in protectedTokens and includes
+        // the DOM declarations in its own tsconfig.
+        let libs = if entry.starts_with("date-fns/") { "ES2022,ESNext.Intl,DOM" } else { "ES2022" }
+        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", libs, "--skipLibCheck", "true"] {
+            flags.push(flag.clone())
+        }
+    } else if name == "effect" {
+        // The environment from effect@3.19.4's tsconfig.base.json and
+        // packages/effect/tsconfig.src.json, with incremental output off.
+        for flag in [
+            "--module", "NodeNext", "--moduleResolution", "NodeNext", "--lib", "ES2022,DOM,DOM.Iterable",
+            "--types", "node", "--typeRoots", "effect/node_modules/@types", "--exactOptionalPropertyTypes",
+            "--skipLibCheck", "true", "--moduleDetection", "force"
+        ] { flags.push(flag.clone()) }
+    } else {
+        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", "--skipLibCheck", "false"] {
+            flags.push(flag.clone())
+        }
+    }
+    flags.push(entry.clone())
+    flags
+}
+
+fn tsrs_task_flags(name: str, entry: str, no_check: bool) -> Vec<str> {
+    let flags = tsrs_flags(name, entry)
+    if no_check && !entry.is_empty() { flags.push("--noCheck") }
+    flags
+}
+
+test "tsrs source benchmarks keep strict checks on .ts files and skip declaration checking" {
+    for (name, entry, _) in tsrs_projects(true) {
+        let flags = tsrs_task_flags(name, entry, false)
+        let disabled = tsrs_task_flags(name, entry, true)
+        if name == "startup" {
+            assert flags == disabled && flags.len() == 1 && flags[0] == "--version"
+            continue
+        }
+        assert entry.ends_with(".ts") && !entry.ends_with(".d.ts")
+        assert flags.contains("--strict") && !flags.contains("--noCheck")
+        assert disabled.len() == flags.len() + 1 && disabled[flags.len()] == "--noCheck"
+        assert flags == disabled[0..flags.len()].to_vec()
+        assert std.text.join(flags, " ").contains("--skipLibCheck true")
+        if entry.starts_with("date-fns/") { assert flags.contains("ES2022,ESNext.Intl,DOM") }
+    }
+}
+
+// The smoke test left a semantic error in check.ts. --noCheck suppresses
+// that error but must still reject invalid syntax on every engine.
+fn tsrs_check_front_end(root: str, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    write_text("$root/syntax.ts", "const value = ;\n")?
+    for e in engines {
+        let p = e.program.clone().with(["--noEmit", "--pretty", "false", "--noCheck", "--lib", "ES2022"])
+        let clean = finish(p.clone().with(["check.ts"]))?
+        let bad = finish(p.with(["syntax.ts"]))?
+        if !clean.ok || !clean.out.is_empty() || !clean.err.is_empty() || bad.code != .Some(2u8) || !bad.out.contains("TS1109") {
+            fail Failure { message: "unexpected --noCheck diagnostics for ${e.name}: ${clean.out}${clean.err} / ${bad.out}${bad.err}" }
+        }
+    }
+}
+
+fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>, small: bool = false) needs { Machine } fails { Failure } {
+    for e in engines {
+        let p = e.program
+        let actual = output(p.clone().with(["--version"]))?
+        if actual != version { fail Failure { message: "version mismatch: $actual" } }
+    }
+    write_text("$root/check.ts", "const value: string = 42;\n")?
+    let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
+    if small { args = ["--noEmit", "--pretty", "false", "--skipLibCheck", "true", "--lib", "ES2022", "check.ts"] }
+    let expected = finish(native.clone().with(args))?
+    for e in engines {
+        let p = e.program
+        let got = finish(p.clone().with(args))?
+        if expected.code != .Some(2u8) || !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
+            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}, got ${got.code}: ${got.out}${got.err}" }
+        }
+        say("${p.path}: matching version and TS2322 diagnostic, exit 2")
+    }
+}
+
+// Fetch the exact revisions into the CI scratch area. No package installation
+// or repository build scripts are needed for these source-only inputs.
+fn tsrs_checkout(dir: str, repo: str, revision: str) needs { Machine } fails { Failure } {
+    if !exists("$dir/.git") {
+        run(program("git", ["init", "-q", dir.clone()]))?
+        run(program("git", ["fetch", "--no-tags", "--depth", "1", "https://github.com/$repo.git", revision.clone()]).in_dir(dir))?
+        run(program("git", ["checkout", "-q", "--detach", "FETCH_HEAD"]).in_dir(dir))?
+    }
+    if output(program("git", ["rev-parse", "HEAD"]).in_dir(dir))?.trim() != revision {
+        fail Failure { message: "$repo source revision mismatch" }
+    }
+}
+
+fn tsrs_inputs(root: str, sources: bool) needs { Machine } fails { Failure } {
+    if sources {
+        tsrs_checkout("$root/jsonc", "microsoft/node-jsonc-parser", "3c9b4203d663061d87d4d34dd0004690aef94db5")?
+        tsrs_checkout("$root/tsdoc", "microsoft/tsdoc", "b6cf4d23d01bc4536985007a36eea9ba63972e01")?
+        tsrs_checkout("$root/date-fns", "date-fns/date-fns", "313b902b9a72c64501074db9bc2b9897d2db5140")?
+        return
+    }
+    npm_package("$root/type-fest", "type-fest", "4.41.0", "TeTSQ6H5YHvpqVwBRcnLDCBnDOHWYu7IvGbHT6N8AOymcr9PJGjc1GTtiWZTYg0NCgYwvnYWEkVChQAr9bjfwA==")?
+    npm_package("$root/zod", "zod", "4.1.12", "JInaHOamG8pt5+Ey8kGmdcAcg3OL9reK8ltczgHTAwNhMys/6ThXHityHxVV2p3fkw/c+MAvBHFVYHFZDmjMCQ==")?
+    npm_package("$root/effect", "effect", "3.19.4", "gApFffMwpDVgmw/FzCaYWt6zw4m0xAnQf5+cPS0+Sl85AxfeovJeEIsiEQVlk+ZvtBYcoPXxi65GIyruzanQ5g==")?
+    let deps = "$root/effect/node_modules"
+    npm_package("$deps/@types/node", "@types/node", "22.15.18", "v1DKRfUdyW+jJhZNEI1PYy29S2YRxMV5AOO/x/SjKmW0acCIOqmbj6Haf9eHAhsPmrhlHSxEhv/1WszcLWV4cg==")?
+    npm_package("$deps/undici-types", "undici-types", "6.21.0", "iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==")?
+    npm_package("$deps/fast-check", "fast-check", "3.23.2", "h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A==")?
+    npm_package("$deps/pure-rand", "pure-rand", "6.1.0", "bVWawvoZoBYpp6yIoQtQXHZjmz35RSVHnUOTefl8Vcjr8snTPY1wnpSPMWekcFwbxI6gtmT7rSYPFvz71ldiOA==")?
+    npm_package("$deps/@standard-schema/spec", "@standard-schema/spec", "1.0.0", "m2bOd0f2RT9k8QJx1JN85cZYyH1RqFBdlwtkSlf4tBDYLCiiZnv1fIIwacK6cqwXavOydf0NPToMQgpKq+dVlA==")?
+}
+
+// Only the prefix of the compiler's own lib.*.d.ts differs between hosts.
+priv fn tsrs_filename(dir: str, path: str) -> str {
+    let prefix = "$dir/native/"
+    if path.starts_with("${prefix}lib.") && path.ends_with(".d.ts") && !path[prefix.len()..path.len()].contains("/") {
+        return path.replace(prefix, "bundled:///libs/")
+    }
+    path.clone()
+}
+
+test "tsrs keeps project files and distinguishes different standard libraries" {
+    let a = tsrs_filename("/run", "/run/native/lib.es2024.d.ts")
+    assert a == "bundled:///libs/lib.es2024.d.ts"
+    assert a != tsrs_filename("/run", "/run/native/lib.es2023.d.ts")
+    for path in ["/run/inputs/lib.es2024.d.ts", "/run/native/lib.other/lib.es2024.d.ts", "/run/native/other.d.ts"] {
+        assert tsrs_filename("/run", path) == path
+    }
+}
+
+// Before timing, compare diagnostics as bytes and the entire list of files.
+// Keep an entry-point and a minimum file count as a guard against doing no work.
+fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    let root = "$dir/inputs"
+    let project = "$root/${entry.split("/")[0]}/"
+    say("$name: ${std.text.join(flags, " ")}")
+    let files: Vec<str> = []
+    for e in engines {
+        let p = e.program.clone().with(flags)
+        let got = finish(p)?
+        if !got.ok || !got.out.is_empty() || !got.err.is_empty() {
+            write_text("$dir/$name.diagnostics.txt", "${got.out}${got.err}")?
+            fail Failure { message: "$name ${e.name}: expected no diagnostics, got ${got.code} ${got.out}${got.err}" }
+        }
+        let listed = finish(p.with(["--listFiles"]))?
+        if !listed.ok || !listed.err.is_empty() {
+            fail Failure { message: "$name ${e.name}: --listFiles failed: ${listed.code} ${listed.err}" }
+        }
+        let paths: Vec<str> = []
+        let sources = 0u64
+        for line in listed.out.lines() {
+            if line.trim().is_empty() { continue }
+            if line.starts_with(project) && !line.contains("/node_modules/") { sources += 1 }
+            paths.push(tsrs_filename(dir, line))
+        }
+        paths.sort()
+        if files.is_empty() {
+            files = paths.clone()
+            if !files.contains("$root/$entry") || sources < minimum {
+                fail Failure { message: "$name: only $sources project files in ${listed.out}" }
+            }
+        } else if files != paths {
+            for f in files { if !paths.contains(f) { warn("missing ${e.name}: $f") } }
+            for f in paths { if !files.contains(f) { warn("extra ${e.name}: $f") } }
+            fail Failure { message: "$name ${e.name} source list differs" }
+        }
+        say("verified $name ${e.name}: $sources project files, ${files.len()} with libraries, exit ${got.code}, ${got.out.len()} bytes of diagnostics")
+    }
+    write_text("$dir/$name.files.txt", std.text.join(files, "\n"))?
+}

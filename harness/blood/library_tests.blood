@@ -1,5 +1,37 @@
 namespace harness
 
+fn Tools.fs_import_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("host_files")?
+    let path = t.assemble("$dir/bridge", r#"(module
+        (type $f (func (result i32)))
+        (import "tsrs_host" "fs" (func $fs (type $f)))
+        (table 1 funcref)
+        (elem (i32.const 0) $fs)
+        (func (export "direct") (result i32) call $fs)
+        (func (export "indirect") (param i32) (result i32)
+            local.get 0 call_indirect (type $f))
+        (func (export "pure") (result i32) i32.const 7))"#)?
+    let ordinary = t.translate(path, [])?
+    assert ordinary.ok && !ordinary.file("lib.blood").contains(" needs {")
+    let opts: Vec<str> = ["--fs-import", "tsrs_host:fs"]
+    let with = t.translate(path, opts)?
+    let text = with.file("lib.blood")
+    assert with.ok && !text.contains("Wasi")
+    assert with.file("imports.blood").contains("needs { std.sys.Fs }")
+    assert text.contains("pub fn direct(mut i: Instance) -> i32 needs { std.sys.Fs }")
+    assert text.contains("pub fn indirect(mut i: Instance, p0: i32) -> i32 needs { std.sys.Fs }")
+    assert text.contains("pub fn pure(mut i: Instance) -> i32 {")
+    let lib = Library { module: "bridge", options: opts }
+    let body = "  let i = bridge.new()\n  assert bridge.pure(mut i) == 7\n"
+    run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    let bad = finish(program(t.converter(), [path, "-o", "$dir/invalid", "--fs-import", "other:fs"]))?
+    assert !bad.ok && bad.err.contains("no host function")
+}
+
+test "a named host import can require Fs without inventing a WASI interface" {
+    provide { Machine } { tools().fs_import_test()? }
+}
+
 fn Tools.literal_test(t: Tools) needs { Machine } fails { Failure } {
     let dir = t.scratch("literal_data")?
     let expected = std.Vec.zeroed_u8(65536u64)

@@ -6,7 +6,7 @@ fn Tools.tsrs_threads_prepare(t: Tools, dir: str, wasm: str) needs { Machine } f
     let pkg = "$dir/tsrs"
     make_dir(dir)?
     remove(pkg)?
-    let convert = program(t.converter(), [wasm.clone(), "-o", pkg.clone(), "--shared"])
+    let convert = program(t.converter(), [wasm.clone(), "-o", pkg.clone(), "--shared", "--fs-import", "tsrs_host:fs"])
     if !watch(convert)? { fail Failure { message: "translation failed for $wasm" } }
     let imports = read_text("$pkg/imports.blood")?
     let limits = ""

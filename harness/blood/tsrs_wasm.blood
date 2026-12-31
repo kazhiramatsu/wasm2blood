@@ -134,7 +134,7 @@ fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failur
     if threads { rustflags.push(" -C link-arg=--max-memory=4294967296") }
     let report = "# tsrs $TSRS_VERSION $trial\n\n$TSRS_REVISION, $compiler, $optimizer, $target_name.\n\n| Module | Bytes | SHA-256 |\n|---|---:|---|\n"
     for level in ["s", "3"] {
-        if (threads || symbols) && level == "3" || simd && level == "s" { continue }
+        if (threads || symbols) && level == "3" { continue }
         let target = "$temp/target-tsrs-$trial-$level"
         let build = program("cargo", ["+$channel", "build", "--release", "-p", "tsrs_wasm", "--target", target_name.clone(), "--locked"])
             .in_dir(root).set("TSRS_TS_VERSION", "7.1.2").set("CARGO_TARGET_DIR", target)
@@ -171,7 +171,7 @@ priv fn Tools.thread_interface(t: Tools, out: str, wasm: str) needs { Machine } 
     t.build_converter()?
     let package = t.programs("tsrs-thread-probe/tsrs")
     make_dir(t.programs("tsrs-thread-probe"))?
-    upstream(program(t.converter(), [wasm.clone(), "--shared", "-o", package.clone()]))?
+    upstream(program(t.converter(), [wasm.clone(), "--shared", "--fs-import", "tsrs_host:fs", "-o", package.clone()]))?
     let text = read_text("$package/imports.blood")?
     for line in read_text("$package/lib.blood")?.lines() {
         if line.starts_with("pub fn ") || line.starts_with("pub linear struct G ") || line.contains("most_pages <=") {

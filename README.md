@@ -605,6 +605,8 @@ There is one known gap: the converter stops checking a function at the first ins
 
 ## Development
 
+See [Checking TypeScript projects with tsrs](harness/TSRS.md) for the Wasm build, the single-thread comparison with native tsrs and the parallel Blood host. This experiment runs separately from the KPIs.
+
 The rule for every change: for both running and translating, wasm2blood **must be faster than both modes of wasm2go and need less peak memory**, even in the worst workload. CI fails if that is not the case, or if a tracked value gets worse than in the previous commit. GitHub's hosts differ in speed, so run times are compared with the latest commit measured on the same processor. The time and memory for translation plus build are recorded but not judged, as they mostly depend on the Blood compiler. The long-term goal is to match WAVM everywhere.
 
 `harness.sh` downloads the pinned Blood compiler, builds the harness with it, and runs it. For the tests, you also need Go, clang and Git.
