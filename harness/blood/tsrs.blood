@@ -81,10 +81,10 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
     let expected = finish(native.clone().with(args))?
     for p in [node.clone(), blood.clone()] {
         let got = finish(p.clone().with(args))?
-        say("${p.path} exit ${got.code}: ${got.out}${got.err}")
-        if !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
-            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}" }
+        if expected.code != .Some(2u8) || !expected.out.contains("TS2322") || got.code != expected.code || got.out != expected.out || got.err != expected.err {
+            fail Failure { message: "expected ${expected.code}: ${expected.out}${expected.err}, got ${got.code}: ${got.out}${got.err}" }
         }
+        say("${p.path}: matching version and TS2322 diagnostic, exit 2")
     }
 
     let engines: Vec<Engine> = [
@@ -99,6 +99,9 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+    let ratios = "\nEach cell divides the two median elapsed times.\n\n| Project | wasm2blood / tsrs | wasm2blood / tsrs-1 | Node / wasm2blood |\n|---|---:|---:|---:|\n"
+    let sums: Vec<f64> = [0.0, 0.0, 0.0]
+    let completed = 0u64
     for (name, entry, minimum) in [
         ("type-fest", "type-fest/index.d.ts", 100u64)
         ("zod", "zod/src/v4/index.ts", 40u64)
@@ -109,7 +112,7 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
             "--skipLibCheck", "false", "--target", "ES2022", "--module", "ESNext",
             "--moduleResolution", "bundler", "--lib", "ESNext,DOM,DOM.Iterable", entry.clone()
         ]
-        let checked = tsrs_verify(root, name, entry, minimum, flags, engines)?
+        let checked = tsrs_verify(dir, name, entry, minimum, flags, engines)?
         let times: Vec<Vec<Usage>> = []
         for _ in engines { times.push([]) }
         for r in 0..rounds {
@@ -126,12 +129,26 @@ fn Tools.tsrs(t: Tools, rounds: u64) needs { Machine } fails { Failure } {
                 times[n].push(move u)
             }
         }
+        let medians: Vec<f64> = []
         for n in 0..engines.len() {
-            report.push(tsrs_row(name, engines[n].name, times[n]))
+            let (line, median) = tsrs_row(name, engines[n].name, times[n])
+            report.push(line)
+            medians.push(median)
         }
+        ratios.push("| $name |")
+        for (n, value) in [(0u64, medians[2] / medians[0]), (1u64, medians[2] / medians[1]), (2u64, medians[3] / medians[2])] {
+            ratios.push(" ${fixed(value, 3)}× |")
+            sums[n] += std.f64.ln(value)
+        }
+        ratios.push("\n")
+        completed += 1
         write_text("$dir/times.tsv", log)?
-        write_text("$dir/summary.md", report)?
+        write_text("$dir/summary.md", "$report$ratios")?
     }
+    report.push("${ratios}| Geometric mean |")
+    for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
+    report.push("\n")
+    write_text("$dir/summary.md", report)?
     say(report)
 }
 
@@ -145,9 +162,28 @@ priv fn tsrs_inputs(root: str) needs { Machine } fails { Failure } {
     npm_package("$deps/@standard-schema/spec", "@standard-schema/spec", "1.0.0", "m2bOd0f2RT9k8QJx1JN85cZYyH1RqFBdlwtkSlf4tBDYLCiiZnv1fIIwacK6cqwXavOydf0NPToMQgpKq+dVlA==")?
 }
 
+// Only the prefix of the compiler's own lib.*.d.ts differs between hosts.
+priv fn tsrs_filename(dir: str, path: str) -> str {
+    let prefix = "$dir/native/"
+    if path.starts_with("${prefix}lib.") && path.ends_with(".d.ts") && !path[prefix.len()..path.len()].contains("/") {
+        return path.replace(prefix, "bundled:///libs/")
+    }
+    path.clone()
+}
+
+test "tsrs keeps project files and distinguishes different standard libraries" {
+    let a = tsrs_filename("/run", "/run/native/lib.es2024.d.ts")
+    assert a == "bundled:///libs/lib.es2024.d.ts"
+    assert a != tsrs_filename("/run", "/run/native/lib.es2023.d.ts")
+    for path in ["/run/inputs/lib.es2024.d.ts", "/run/native/lib.other/lib.es2024.d.ts", "/run/native/other.d.ts"] {
+        assert tsrs_filename("/run", path) == path
+    }
+}
+
 // Before timing, compare diagnostics as bytes and the entire list of files.
 // Keep an entry-point and a minimum file count as a guard against doing no work.
-priv fn tsrs_verify(root: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) -> Finished needs { Machine } fails { Failure } {
+priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) -> Finished needs { Machine } fails { Failure } {
+    let root = "$dir/inputs"
     say("$name: ${std.text.join(flags, " ")}")
     let expected = finish(engines[0].program.clone().with(flags))?
     if !(expected.code == .Some(0u8) || ((expected.code == .Some(1u8) || expected.code == .Some(2u8)) && expected.out.contains("error TS"))) || !expected.err.is_empty()
@@ -170,7 +206,7 @@ priv fn tsrs_verify(root: str, name: str, entry: str, minimum: u64, flags: Vec<s
         for line in listed.out[expected.out.len()..listed.out.len()].lines() {
             if line.trim().is_empty() { continue }
             if line.starts_with("$root/$name/") && !line.contains("/node_modules/") { sources += 1 }
-            paths.push(line.clone())
+            paths.push(tsrs_filename(dir, line))
         }
         paths.sort()
         if files.is_empty() {
@@ -185,6 +221,8 @@ priv fn tsrs_verify(root: str, name: str, entry: str, minimum: u64, flags: Vec<s
         }
         say("verified $name ${e.name}: $sources project files, ${files.len()} with libraries, exit ${got.code}, ${got.out.len()} bytes of diagnostics")
     }
+    write_text("$dir/$name.files.txt", std.text.join(files, "\n"))?
+    if !expected.out.is_empty() { write_text("$dir/$name.diagnostics.txt", expected.out)? }
     expected
 }
 
@@ -193,7 +231,7 @@ priv fn tsrs_median(mut xs: Vec<f64>) -> f64 {
     (xs[(xs.len() - 1) / 2] + xs[xs.len() / 2]) * 0.5
 }
 
-priv fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> str {
+priv fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> (str, f64) {
     let ms: Vec<f64> = []
     let peaks: Vec<f64> = []
     let counts: Vec<f64> = []
@@ -205,5 +243,5 @@ priv fn tsrs_row(name: str, engine: str, runs: Vec<Usage>) -> str {
     let median = tsrs_median(mut ms)
     let peak = tsrs_median(mut peaks)
     let count = if counts.len() == runs.len() { fixed(tsrs_median(mut counts), 2) } else { "n/a" }
-    "| $name | $engine | ${fixed(median, 3)} | ${fixed(ms[0], 3)} | ${fixed(ms[ms.len() - 1], 3)} | ${fixed(peak, 2)} | $count |\n"
+    ("| $name | $engine | ${fixed(median, 3)} | ${fixed(ms[0], 3)} | ${fixed(ms[ms.len() - 1], 3)} | ${fixed(peak, 2)} | $count |\n", median)
 }

@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '24.22.3'
           package-manager-cache: false
       - name: Prepare Linux
         run: |
@@ -52,3 +52,5 @@ jobs:
           path: |
             target/harness/tsrs-bench/times.tsv
             target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*.files.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
