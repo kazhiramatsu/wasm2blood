@@ -121,3 +121,8 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
   forget_wait(move line)
   status
 }
+
+@inline(always)
+pub fn SharedMemory.lend<T>(m: SharedMemory, use: (mut [u8], i32) -> T) -> T {
+  m.state.with_mutex { mut lock => lock.access(use) }
+}
