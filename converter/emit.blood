@@ -68,7 +68,7 @@ pub struct Emit {
     /// This run of instructions already holds the shared memory lock.
     priv held: bool = false
     /// Groups available by number of accesses, up to GROUP_LENGTH.
-    priv groups: [u32; 65] = [0u32; 65]
+    priv groups: [u32; 129] = [0u32; 129]
     /// Write every function as a state machine, with states as small as they can be. For testing.
     state_machines: bool
     /// Do not let Blood inline the next function.
@@ -93,7 +93,8 @@ pub struct Emit {
     priv func: u32 = 0
     priv imported: u32 = 0
     /// Lists that `scan_all` still has to visit.
-    priv pending: Vec<ListId> = []
+    priv pending: Vec<(ListId, u32)> = []
+    priv depth_of_loops: u32 = 0
     priv regions: Vec<Region> = []
     priv states: Vec<State> = []
     priv tasks: Vec<Task> = []
@@ -336,12 +337,14 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
 
 /// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
 priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
-    if e.shared { e.groups = [0u32; 65] }
-    e.pending.push(body)
-    while (try e.pending.pop()) is .Ok(list) {
+    if e.shared { e.groups = [0u32; 129] }
+    e.pending.push((body, 0u32))
+    while (try e.pending.pop()) is .Ok((list, depth)) {
+        e.depth_of_loops = depth
         if e.shared { e.count_groups(ir, list) }
         e.scan_list(ir, list)
     }
+    e.depth_of_loops = 0
     if e.shared { e.limit_groups() }
 }
 
@@ -439,20 +442,21 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.calls += 1
             e.scan_list(ir, list_id(n.b))
         }
-        BLOCK | LOOP => e.pending.push(list_id(n.b))
-        SEQ => e.pending.push(list_id(n.a))
+        BLOCK => e.pending.push((list_id(n.b), e.depth_of_loops))
+        LOOP => e.pending.push((list_id(n.b), e.depth_of_loops + 1))
+        SEQ => e.pending.push((list_id(n.a), e.depth_of_loops))
         CALL_INDIRECT => {
             e.scan(ir, node_id(n.b))
             e.scan_list(ir, list_id(n.c))
         }
         BR_TABLE => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
+            e.pending.push((list_id(n.b), e.depth_of_loops))
         }
         IF => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
-            e.pending.push(list_id(n.c))
+            e.pending.push((list_id(n.b), e.depth_of_loops))
+            e.pending.push((list_id(n.c), e.depth_of_loops))
         }
         _ => ()
     }
@@ -1414,12 +1418,18 @@ priv const GROUP_LIMIT: u32 = 96
 priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_COST: u32 = 15 * IF_COST
 
+priv fn Emit.score(e: Emit, accesses: u32) -> u32 {
+    if accesses < 2 || e.give_up != MAX_COST { return accesses }
+    accesses + std.num.min(64u32, e.depth_of_loops * 4u32)
+}
+
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
     let i = 0u32
     while i < ir.count(list) {
         let (stop, accesses) = lock_until(ir, list, i)
         if accesses < 2 { i += 1; continue }
-        e.groups[accesses] += 1
+        let score = e.score(accesses)
+        e.groups[score] += 1
         i = stop
     }
 }
@@ -1428,7 +1438,7 @@ priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
 /// available blocks where one lock replaces the most individual acquisitions.
 priv fn Emit.limit_groups(mut e: Emit) {
     let remaining = GROUP_LIMIT
-    let size = GROUP_LENGTH
+    let size = GROUP_LENGTH + 64
     while size >= 2 {
         e.groups[size] = std.num.min(remaining, e.groups[size])
         remaining -= e.groups[size]
@@ -1510,9 +1520,10 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if e.cost + GROUP_COST > MAX_COST { return first }
     let (stop, accesses) = lock_until(ir, list, first)
     if accesses < 2 { return first }
-    let lock = e.groups[accesses] > 0
+    let score = e.score(accesses)
+    let lock = e.groups[score] > 0
     if lock {
-        e.groups[accesses] -= 1
+        e.groups[score] -= 1
         e.line()
         e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
         e.open(GROUP_COST)
@@ -1543,8 +1554,9 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
             .Stop => return false
         }
     }
-    if accesses == 0 || e.groups[accesses] == 0 { return false }
-    e.groups[accesses] -= 1
+    let score = e.score(accesses)
+    if accesses == 0 || e.groups[score] == 0 { return false }
+    e.groups[score] -= 1
     e.line()
     e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
     e.open(GROUP_COST)
@@ -1852,6 +1864,7 @@ priv fn Emit.steps(mut e: Emit, ir: Arena, n: Node) -> Option<u32> {
 priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: ListId) {
     e.regions.push(Region { label, is_loop })
     if is_loop {
+        e.depth_of_loops += 1
         e.steps = [Step {}; 4]
         e.round += 1
     }
@@ -1866,7 +1879,7 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
         }
     }
     e.close(WHILE_COST)
-    if is_loop { e.round += 1 }
+    if is_loop { e.round += 1; e.depth_of_loops -= 1 }
     let index = e.regions.len() - 1
     let outermost = e.regions[index].outermost
     e.regions.truncate(index)
