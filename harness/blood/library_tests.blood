@@ -423,6 +423,66 @@ test "strict host reads and writes stop at each memory's current size" {
     }
 }
 
+test "a repeated wide table keeps references alive but only in its own instance" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_wide_table")?
+        let wasm = t.assemble("$dir/boxes", r#"(module
+            (type $box (struct (field i32)))
+            (import "h" "empty" (table 0 0 funcref))
+            (import "h" "t" (table $a i64 1 7 (ref null $box)))
+            (import "h" "u" (table $u i64 2 5 (ref null $box)))
+            (import "h" "t" (table $b i64 2 6 (ref null $box)))
+            (import "h" "t" (table $c i64 1 4 (ref null $box)))
+            (memory 1 1 shared)
+            (func (export "put") (param i32)
+                (table.set $b (i64.const 0) (struct.new $box (local.get 0)))
+                (table.copy $c $a (i64.const 1) (i64.const 0) (i64.const 1))
+                (table.fill $a (i64.const 0) (ref.null $box) (i64.const 1)))
+            (func (export "get") (result i32)
+                (drop (struct.new $box (i32.const 99)))
+                (struct.get $box 0 (table.get $c (i64.const 1))))
+            (func (export "empty") (result i32)
+                (ref.is_null (table.get $a (i64.const 1))))
+            (func (export "other") (result i32)
+                (ref.is_null (table.get $u (i64.const 1))))
+            (func (export "extend_table") (param i64) (result i64)
+                (table.grow $b (ref.null $box) (local.get 0)))
+            (func (export "size") (result i64) (table.size $a)))"#)?
+        let made = t.translate(wasm, ["--shared"])?
+        assert made.ok && made.out.contains("imports: 3 to provide")
+        assert made.file("imports.blood").contains("(2i32, 4i32)")
+        let body = r#"
+  let a = boxes.new()
+  let memory = boxes.memory_handle(a)
+  let b = boxes.new_in(memory)
+  memory.release()
+  boxes.put(mut a, 42)
+  assert boxes.get(mut a) == 42 && boxes.empty(mut a) == 0
+  assert boxes.empty(mut b) == 1 && boxes.other(mut a) == 1
+  assert boxes.extend_table(mut a, 2i64) == 2i64
+  assert boxes.size(mut a) == 4i64 && boxes.size(mut b) == 2i64
+  assert boxes.extend_table(mut a, 1i64) == -1i64 && boxes.get(mut a) == 42
+  boxes.close_instance(move a)
+  boxes.close_instance(move b)
+"#
+        let lib = Library { module: "boxes", options: ["--shared", "--collect-often"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
+test "repeated tables need matching widths, element types and a common size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_tables")?
+        for other in ["i64 1 2 funcref", "1 2 externref", "3 4 funcref"] {
+            let wat = "(module (import \"h\" \"t\" (table 1 2 funcref)) (import \"h\" \"t\" (table $other)))"
+            let made = t.translate(t.assemble("$dir/bad", wat)?, [])?
+            assert !made.ok && made.err.contains("h.t has incompatible table imports")
+        }
+    }
+}
+
 test "many table imports leave the right bound for a computed data offset" {
     provide { Machine } {
         let t = tools()
