@@ -1,0 +1,28 @@
+name: Check bounded conditional loops with simultaneous workers and nine shared workloads
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check distinct tickets, barrier visibility and exact notification counts
+        run: ./harness.sh shared-epochs
+      - name: Check the limit and make progress with a polling worker
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Verify all nine shared workloads
+        if: ${{ !cancelled() }}
+        run: ./harness.sh sharing --rounds 21
+      - name: Compare all shared layouts with Wasmtime
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 122 --count 384
