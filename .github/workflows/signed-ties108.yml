@@ -1,0 +1,39 @@
+name: Check signed SIMD ties and compare only the x64 sign change
+on: [push]
+permissions:
+  contents: read
+jobs:
+  nearest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Check signed zeros, ties and the two official rounding scripts
+        run: ./harness.sh spec zeros simd_f32x4_rounding simd_f64x2_rounding
+      - name: Verify the result changes if the input sign is lost
+        run: |
+          git apply tests/mutants/x64-nearest.patch
+          if ./harness.sh spec --mode x64 zeros > wrong.log 2>&1; then
+            cat wrong.log
+            exit 1
+          fi
+          git apply -R tests/mutants/x64-nearest.patch
+          grep 'FAILED .* gave ' wrong.log | grep -v 'gave crash:'
+      - name: Compare time and instructions on the default target, using --x64 on x86 only
+        if: ${{ !cancelled() }}
+        run: |
+          grep -m1 'model name\|CPU part' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$(uname -m)" = "x86_64" ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+          git restore --source=HEAD~2 -- runtime converter
+          ./harness.sh build-mask before
+          git restore --source=HEAD -- runtime converter
+          ./harness.sh build-mask after
+          ./harness.sh compare-mask
