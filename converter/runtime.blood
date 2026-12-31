@@ -3402,17 +3402,26 @@ const SHARING: str = r##"
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
+pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv wide: bool, priv serial: u64, priv waiters: Vec<Registration> }
 pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
-  assert pages >= 0 && pages <= limit && limit <= SHARED_LIMIT
-  assert pages == limit || limit <= SHARED_GROW_LIMIT
+  shared_memory_for(pages, limit, SHARED_WIDE)
+}
+
+/// Make a handle for a particular address width, even in a package that
+/// declares a different first memory.
+pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
+  assert pages >= 0 && pages <= limit
+  if wide {
+    assert limit <= SHARED_LIMIT
+    assert pages == limit || limit <= SHARED_GROW_LIMIT
+  } else { assert limit <= 65536 }
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
-  SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: [] }) }
+  SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, wide, serial: std.sync.next_unique_id(), waiters: [] }) }
 }
 
 /// Another handle to the same bytes and page count.
@@ -3426,14 +3435,19 @@ priv fn forget_wait(move line: Registration) {
 pub fn SharedMemory.release(move m: SharedMemory) {
   let SharedMemory { state } = move m
   std.sync.Shared.release_mutex_with(move state) { move locked =>
-    let SharedBytes { bytes: _, pages: _, limit: _, waiters } = move locked
+    let SharedBytes { waiters, .. } = move locked
     std.Vec.drain_with(move waiters) { move w => forget_wait(move w) }
   }
 }
 
 /// The current size, maximum size and address width used to check an import.
 pub fn SharedMemory.limits(m: SharedMemory) -> (i32, i32, bool) {
-  m.state.with_mutex { mut ram => (ram.pages, ram.limit, SHARED_WIDE) }
+  m.state.with_mutex { mut ram => (ram.pages, ram.limit, ram.wide) }
+}
+
+/// Stable across shares. A transfer always takes the earlier lock first.
+pub fn SharedMemory.serial(m: SharedMemory) -> u64 {
+  m.state.with_mutex { mut ram => ram.serial }
 }
 
 pub fn SharedMemory.pages(m: SharedMemory) -> i32 { m.state.with_mutex { mut ram => ram.pages } }
@@ -3463,11 +3477,10 @@ pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) ->
   use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
-// The handle keeps its own address width, even if a client uses wider
-// addresses internally for another memory.
-priv fn wait_address(pages: i32, address: i32, offset: u64, width: u64) -> u64 {
+// The caller has already extended the address to 64 bits, even for
+// memory32. The offset must fit before we add it.
+priv fn wait_address(pages: i32, start: u64, offset: u64, width: u64) -> u64 {
   let end = pages.to_u32().to_u64() << 16u64
-  let start = address.to_u32().to_u64()
   assert start <= end && offset <= end - start && width <= end - start - offset
   let key = start + offset
   assert key & (width - 1) == 0
@@ -3477,8 +3490,12 @@ priv fn wait_address(pages: i32, address: i32, offset: u64, width: u64) -> u64 {
 // A notification may wake either width of wait at this byte address. Leave
 // removal to the waiter, and never count an already signalled latch twice.
 pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
+  m.notify_at(address.to_u32().to_u64(), offset, count)
+}
+
+pub fn SharedMemory.notify_at(m: SharedMemory, start: u64, offset: u64, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
-    let key = wait_address(ram.pages, address, offset, 4u64)
+    let key = wait_address(ram.pages, start, offset, 4u64)
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
@@ -3494,19 +3511,27 @@ pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i3
 }
 
 pub fn SharedMemory.wait32(m: SharedMemory, address: i32, offset: u64, expected: i32, limit: i64) -> i32 {
-  shared_wait(m, address, offset, expected.to_i64(), limit, false)
+  m.wait32_at(address.to_u32().to_u64(), offset, expected, limit)
+}
+
+pub fn SharedMemory.wait32_at(m: SharedMemory, start: u64, offset: u64, expected: i32, limit: i64) -> i32 {
+  shared_wait(m, start, offset, expected.to_i64(), limit, false)
 }
 
 pub fn SharedMemory.wait64(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64) -> i32 {
-  shared_wait(m, address, offset, expected, limit, true)
+  m.wait64_at(address.to_u32().to_u64(), offset, expected, limit)
 }
 
-priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
+pub fn SharedMemory.wait64_at(m: SharedMemory, start: u64, offset: u64, expected: i64, limit: i64) -> i32 {
+  shared_wait(m, start, offset, expected, limit, true)
+}
+
+priv fn shared_wait(m: SharedMemory, start: u64, offset: u64, expected: i64, limit: i64, wide: bool) -> i32 {
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
   let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
     let width = if wide { 8u64 } else { 4u64 }
-    let key = wait_address(ram.pages, address, offset, width)
+    let key = wait_address(ram.pages, start, offset, width)
     // A client's address may exceed this package's own RESERVED.
     let found = if wide { std.bytes.load_u64_le(ram.bytes, key).to_i64() } else { std.bytes.load_u32_le(ram.bytes, key).to_i32().to_i64() }
     if found != expected { .Err(1i32) }
@@ -3535,21 +3560,6 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
 "##
 
 const ATTACHMENT: str = r##"
-/// Keep the memory for another instance, even after this one has been closed.
-pub fn memory_handle(i: Instance) -> SharedMemory { i.g.shared.share() }
-
-/// Releases this instance's handle. The last one frees the memory.
-priv fn release_instance(move i: Instance) {
-  let Instance { mem: _, g } = move i
-  let G { shared, .. } = move g
-  shared.release()
-}
-
-/// A borrowed slice could outlive the lock. Return a copy instead.
-pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
-  shared_read(i.g.shared, at.to_u32().to_u64(), len.to_u32().to_u64())
-}
-
 priv fn shared_read(m: SharedMemory, from: u64, size: u64) -> Vec<u8> {
   m.state.with_mutex { mut lock => lock.access { mut ram, extent =>
     assert from <= ram.len() && size <= ram.len() - from
@@ -3557,12 +3567,17 @@ priv fn shared_read(m: SharedMemory, from: u64, size: u64) -> Vec<u8> {
   } }
 }
 
-pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
-  let from = at.to_u32().to_u64()
-  i.g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+priv fn shared_write(m: SharedMemory, from: u64, bytes: [u8]) {
+  m.state.with_mutex { mut lock => lock.access { mut ram, extent =>
     assert from <= ram.len() && bytes.len() <= ram.len() - from
     let _n = std.slice.copy_from(mut ram[from..from + bytes.len()], bytes)
   } }
+}
+
+// Keep the block expansion here. Many active data segments can target
+// different indices, and those indices might refer to the same memory.
+priv fn shared_data(m: SharedMemory, apply: (mut [u8]) -> ()) {
+  m.state.with_mutex { mut lock => lock.access { mut ram, extent => apply(mut ram) } }
 }
 "##
 
@@ -3597,6 +3612,30 @@ priv fn read_shared_pages(handle: SharedMemory, use: ([u8], i32) -> ()) {
 priv fn copy_to_slice(mut m: [u8], handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
   read_shared_pages(handle) { ram, from_pages =>
     copy_between_in(mut m, ram, d, s, n, pages, from_pages)
+  }
+}
+"##
+
+const SHARED_COPY: str = r##"
+// The serial numbers captured at attachment put the locks in the same
+// order for both directions of a transfer.
+// A second index can also refer to the same memory. Then use a single
+// lock and the normal overlap-safe copy within one memory.
+priv fn copy_shared(to: SharedMemory, from: SharedMemory, d: i32, s: i32, n: i32, dst: u64, src: u64) {
+  if dst == src { copy_in(to, d, s, n) }
+  else if dst < src { copy_ordered(to, from, d, s, n, true) }
+  else { copy_ordered(from, to, d, s, n, false) }
+}
+
+priv fn copy_ordered(first: SharedMemory, second: SharedMemory, d: i32, s: i32, n: i32, first_writes: bool) {
+  first.state.with_mutex { mut a =>
+    second.state.with_mutex { mut b =>
+      let x: [u8] = a.visible_bytes()
+      let y: [u8] = b.visible_bytes()
+      let (xp, yp) = ((x.len() >> 16u64).to_i32(), (y.len() >> 16u64).to_i32())
+      if first_writes { copy_between_in(mut x, y, d, s, n, xp, yp) }
+      else { copy_between_in(mut y, x, d, s, n, yp, xp) }
+    }
   }
 }
 "##

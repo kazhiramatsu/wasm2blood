@@ -1,7 +1,7 @@
 --- a/converter/atomics.blood
 +++ b/converter/atomics.blood
 @@ -109,7 +109,6 @@ priv fn Lower.atomic_call(mut w: Lower, m: Module, op: u32, place: (u64, u32, u8
-         (w.in_memory(base, memory), offset.to_u32())
+         (w.in_memory(extended, memory), offset.to_u32())
      } else { w.place(m, base, memory, offset) }
      w.ir.set_item(operands, 0, address)
 -    w.spill_memory(w.stack.len())

@@ -141,7 +141,7 @@ The first three also agree with their [C versions](tests/fixtures/src/objects.c)
 
 ### Threads
 
-Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. Exactly one memory must be declared or imported as `shared`. It can have any index and either 32-bit or [64-bit addresses](#memory). The host starts the workers and creates one instance per worker. Each instance has its own globals, tables, object heap and all the other memories.
+Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. Declare or import at least one memory as `shared`. Shared memories can have any index and use 32-bit or [64-bit addresses](#memory) in the same module. The host starts the workers and creates one instance per worker. Each instance has its own globals, tables, object heap and all the other memories.
 
 Here is the complete module in WebAssembly text format. Assemble it as `bank.wasm` and translate it with the command above. The exported function atomically adds one to a counter at byte zero and returns the old value.
 
@@ -178,25 +178,70 @@ wasm2blood writer.wasm --shared-with vault -o writer
 
 Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)` and `writer.new_in(memory)`. A notification from either module can now wake a waiter in the other, even if the modules use different indices for the same memory. When upgrading, regenerate the package that owns the memory along with the clients so it provides the same lock and slice methods. The address width must match, the memory must have at least the requested initial size, and its maximum must fit each module's limit. `--shared-with` adds the dependency to a new `package.blood`. In an existing manifest, add `Dep { name: "vault", caps: [] }` to `deps` yourself.
 
-- `new()` creates a fresh memory with the module's own limits, even in a package generated with `--shared-with`. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
-- For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
+#### Sharing several memories
+
+`new()` creates a fresh handle for each shared memory. To attach a second instance, pass one handle per shared memory to `new_in`, in increasing memory-index order. Omit the private memories. The first handle is `memory_handle(i)`. The others use their Wasm memory index as a suffix. Call `release()` once on each handle you obtain. Each instance keeps its own shares until you call `close_instance(move i)`.
+
+For example, translate this module with `wasm2blood router.wasm --shared -o router`. Memory 0 is private. Memory 1 is a 32-bit inbox and memory 2 is a 64-bit outbox.
+
+```wat
+(module
+  (memory 1 2)
+  (memory $inbox 1 2 shared)
+  (memory $outbox i64 1 3 shared)
+  (func (export "relay")
+    (memory.copy $outbox $inbox (i64.const 12) (i32.const 0) (i32.const 4))))
+```
+
+```blood
+let sender = router.new()
+let inbox = router.memory_handle(sender)
+let outbox = router.memory_handle_2(sender)
+let worker = router.new_in(inbox, outbox)
+inbox.release()
+outbox.release()
+router.write_bytes_1(mut sender, 0, b"ping")
+router.relay(mut worker)
+router.close_instance(move worker)
+assert router.read_bytes_2(sender, 12i64, 4i64) == b"ping"
+router.close_instance(move sender)
+```
+
+The package that owns the handle type also offers `shared_memory_for(initial, maximum, wide)`. Set `wide` to `true` for memory64. The two-argument `shared_memory` uses the address width of that package's first shared memory. All handles passed to `new_in` must have the same owner package. Name that common owner in each client's `--shared-with` option.
+
+Two indices can name the same memory if the handle meets both declarations. In that case growth and notifications are shared, active segments run in module order and overlapping copies use a single lock. For distinct handles a copy takes both locks in a fixed order, even when another worker copies in the opposite direction. The two wait queues stay independent.
+
+#### Access and synchronization
+
+- For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address. The handle methods `wait32_at`, `wait64_at` and `notify_at` take a `u64` byte address for either memory width.
 - A module can mix address widths. For example, `(memory $bus 1 3 shared) (memory $scratch i64 1 2)` gives every worker access to the same 32-bit memory and a separate 64-bit buffer. Use `bytes_1`, `read_bytes_1`, `write_bytes_1` and `memory_pages_1` for this buffer. Growing it affects only the current instance.
 - To keep WASI buffers private, use `(memory (export "memory") 1 2) (memory $bus i64 1 3 shared)`. Each worker gets its own memory 0 with the usual `bytes` view. Use `read_bytes_1`, `write_bytes_1` and `memory_pages_1` for the shared memory. There is no `bytes_1` view.
 - `memory.copy` between memories checks both ranges before writing. A copy between shared and private memory holds the shared lock once for the whole transfer, in either direction. The private buffer belongs to the caller throughout.
 - Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
-- A mutex protects the bytes and page count. Consecutive scalar and SIMD loads, stores and atomic updates can share one lock. Each access still checks its bounds, including the width of a single SIMD lane. Atomic instructions also check alignment.
-- A group ends before a call, wait, notification or change to the page count. It can include a local choice (`select` or `if`) if both arms can run to completion under the same lock. Only the chosen arm of an `if` runs. With `--state-machines` the lock is always released before changing states.
+- Each shared memory has a mutex protecting its bytes and page count. Consecutive scalar and SIMD loads, stores and atomic updates can share one lock. Each access still checks its bounds, including the width of a single SIMD lane. Atomic instructions also check alignment.
+- A group ends before switching memories, calling a function, waiting, notifying or changing the page count. It can include a local choice (`select` or `if`) if both arms can run to completion under the same lock. Only the chosen arm of an `if` runs. With `--state-machines` the lock is always released before changing states.
 - The [converter](converter/emit.blood) limits each group to 64 statements of intermediate code, counting both arms of a conditional. A short loop with a single branch back to its start can share a lock across iterations. It still checks the branch on every iteration and releases the lock within the same limit, even when polling a value that another worker will change.
 - `memory.atomic.wait32` and `wait64` release the mutex while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
-- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view of shared memory. Host functions receive `mut g: G`. When memory 0 is private, they also receive it as the first argument, `mut m: [u8]`. For the shared memory at any index, use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
+- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view of shared memory. Host functions receive `mut g: G`. When memory 0 is private, they also receive it as the first argument, `mut m: [u8]`. For the first shared memory, use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Use the memory index for later handles, for example `g.shared2` in the router above. Release the lock before waiting, locking another memory or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
 - `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
 - [WASI](#wasi) calls and `wasmify.callback_invoke` always use memory 0. If it is shared, they release the memory lock before calling the host. For example, one worker can read the memory while another waits for input. The higher-level `protoc` plugin still expects ordinary instances.
 
-The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers that each grow the same memory by one page. They wait at the same address with both widths, check each other's ordinary stores across 256 rounds, and verify that all 65,536 tickets on the first new page are issued exactly once.
+#### Concurrency tests and performance
+
+The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers that each grow the same memory by one page. They wait at the same address with both widths, check each other's ordinary stores across 256 rounds, and verify that all 65,536 tickets on the first new page are issued exactly once. In another test, two workers take the same pair of handles in opposite orders, transfer messages across 256 rounds and check that notifying a different memory at the same address wakes nobody.
 
 Use `--shared` only when workers need to see the same bytes. Even with one worker, locking still costs time. For example, decompressing `words.zst` twice on a Neoverse N2 took 2.40 ms with private memory (`--strict --keep-malloc`).
 
 A branch to a Wasm `block` exits it. The first unconditional accesses inside the block can therefore use the same lock as the accesses just before it. For the two decompressions, this reduced lock acquisitions from 966,155 to 876,424. Over 21 runs per version, median time fell from 23.08 to 21.38 ms on [Linux ARM64](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763335179) and from 13.62 to 12.54 ms on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763334856). On ARM64 the instruction count fell from 166.19 to 156.85 million.
+
+<details>
+<summary>Copying between shared memories and updating a second counter</summary>
+
+The converter records the order in which to take the locks when attaching the memories. For 200,000 copies of four bytes from a shared memory32 to a shared memory64, median time over 21 runs fell from 19.01 to 9.68 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899746963/job/163771372918) and from 14.47 to 6.61 ms on an [EPYC 7763](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899746963/job/163771373018). The N2 retired 101.18 and 58.98 million instructions respectively. The effect on 2,048 copies of 128 KiB was smaller, from 4.56 to 4.46 ms on the N2.
+
+In a separate test with two shared memories, the workers ran the counter in memory 1. Grouping consecutive accesses to that memory reduced the median for 65,536 updates by two workers from 66.64 to 2.28 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768974297), with 117.94 and 4.67 million instructions. On an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768973979) the median fell from 20.36 to 1.16 ms. Each version ran 21 times on the same runner.
+
+</details>
 
 <details>
 <summary>Grouping conditional branches and borrowing the visible bytes</summary>
@@ -445,7 +490,7 @@ The table covers WebAssembly 3.0 and several proposals. The [known limits](#know
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but other exceptions |
-| Threads | own proposal | 🟡 partly | all atomic instructions. With `--shared`, workers can share one memory (32 or 64 bits) at any index and keep the others private. See [Threads](#threads) |
+| Threads | own proposal | 🟡 partly | all atomic instructions. With `--shared`, workers can share several 32-bit and 64-bit memories and keep others private. See [Threads](#threads) |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
@@ -477,7 +522,7 @@ The [shared memory tests](harness/blood/sharing_tests.blood) also replay 486 loa
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **Floating-point comparisons on ARM** can give a wrong answer when LLVM turns `if x > C { x } else { C }` into `fmaxnm` and `x` is a signaling NaN or the operands are zeros of opposite signs. The converter rewrites comparisons with literal constants. When only LLVM sees the constant, for example after inlining, `--strict` protects scalar comparisons. In every mode, `pmin` and `pmax` select the bits of the first operand on ties and unordered comparisons. The converter also protects ordered SIMD comparisons when a [single lane of their mask selects a scalar](tests/scripts/zeros.wast), including when a different lane contains infinity.
-- **Sharing** is limited to one memory per module. Use [`--shared` and `--shared-with`](#threads) to share it across instances and packages. Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
+- **Sharing** across instances and packages applies to linear memories declared `shared` when using [`--shared` or `--shared-with`](#threads). Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
 - **Exception references** can keep objects alive, including references in the payload of a caught exception. The converter does not support `exnref` as a structure field or an array element.
@@ -504,7 +549,7 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 By default each 32-bit linear memory reserves 4 GiB + 16 MiB of address space. The generated functions pass it on as a slice in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
-With [`--shared`](#threads), the shared memory reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
+With [`--shared`](#threads), each shared memory reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
 
 A module may have several memories. When all addresses are 32 bits wide, each additional private memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Use `write_bytes_1`, `read_bytes_1` and `memory_pages_1` for memory 1, and so on. Only a private memory 1 also offers `bytes_1`. Such a module keeps its own `malloc`.
 
@@ -523,7 +568,7 @@ The collector has to know which objects the functions still use that wait for a 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
 - **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). The [Mutants workflow](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/mutants.yml?query=branch%3Amain) checks that the unmodified converter passes, then applies the [known mistakes](tests/mutants/) one at a time. Each must produce a wrong answer in at least one fixed test or ten random cases. A timeout or compiler crash does not count.
-- **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, addresses 4 GiB apart, page growth, message passing and host calls. For each memory with a declared maximum in a random module, CI marks just that memory as shared and reruns the same calls on one worker. Each return value and the hash of every exported memory must still agree with Wasmtime.
+- **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, addresses 4 GiB apart, page growth, message passing and host calls. CI replays random modules on one worker, first sharing each eligible memory separately and then sharing all eligible memories together. Each return value and the hash of every exported memory must still agree with Wasmtime.
 - **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
@@ -556,9 +601,9 @@ Run test suites, random tests, benchmarks and large builds on GitHub Actions. Lo
 
 The `fuzz --count N` command collects N modules with at least one result, exception or trap to check. If Wasmtime exhausts its stack on the first call, the harness replaces that module. If this happens later, the harness keeps the answers to the earlier calls.
 
-Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each memory with a declared maximum. Each replay shares a single memory and leaves the original binary intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
+Use `./harness.sh fuzz --mode shared` to replay each eligible random module once for each memory with a declared maximum. If several memories have a maximum, the harness also shares them all in one more replay. The original binary stays intact. The harness compares the results and the contents of all exported memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
-On GitHub Actions, use `./harness.sh sharing --rounds 21` to reproduce the shared memory measurements. It rotates the order of four programs and reports medians. The two zstd runs use the same binary and allocator. One uses `--strict --keep-malloc` and the other uses `--shared`. Each times two decompressions of `words.zst` and checks the output hash and page count. The other two programs time 65,536 atomic updates in total with one and two workers, including worker startup. Instruction counts and peak memory cover the entire process, including all workers. A missing instruction counter is reported as `unavailable`.
+On GitHub Actions, use `./harness.sh sharing --rounds 21` to reproduce the shared memory measurements. It rotates the order of six workloads and reports medians. The two zstd runs use the same binary and allocator. One uses `--strict --keep-malloc` and the other uses `--shared`. Each times two decompressions of `words.zst` and checks the output hash and page count. Two counter runs time 65,536 atomic updates in total with one and two workers, including worker startup. The copy runs transfer 4 bytes 200,000 times or 128 KiB 2,048 times from a shared memory32 to a shared memory64. Each checks the destination against the source after timing. Instruction counts and peak memory cover the entire process, including all workers. A missing instruction counter is reported as `unavailable`.
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 
