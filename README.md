@@ -44,7 +44,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 }
 ```
 
-- `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. See [Threads](#threads) to share memory between instances.
+- `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. With `--strict`, all three functions check the range against the current size of the selected memory. A zero-length range can start at the very end. See [Threads](#threads) to share memory between instances.
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
