@@ -238,13 +238,13 @@ priv fn Tools.tsrs_profile(t: Tools, dir: str, prefix: str, options: Vec<str>) n
 }
 
 @derive(Copy, Eq)
-priv enum TsrsLink { Off, Thin, Full }
+priv enum TsrsLink { Off, Thin }
 
 @derive(Copy)
 priv struct TsrsBuild { pgo: bool = false, link: TsrsLink = .Off }
 
 priv fn TsrsLink.mode(link: TsrsLink) -> str {
-    match link { .Off => "off", .Thin => "thin", .Full => "full" }
+    match link { .Off => "off", .Thin => "thin" }
 }
 
 priv fn TsrsBuild.label(b: TsrsBuild) -> str {
@@ -257,7 +257,7 @@ priv fn TsrsBuild.training_prefix(b: TsrsBuild, dir: str) -> str {
 }
 
 test "each tsrs PGO profile belongs to the link mode used for training" {
-    for (link, suffix) in [(TsrsLink.Off, ""), (.Thin, "-thin"), (.Full, "-full")] {
+    for (link, suffix) in [(TsrsLink.Off, ""), (.Thin, "-thin")] {
         let build = TsrsBuild { pgo: true, link }
         assert build.label() == "pgo$suffix"
         assert build.training_prefix("out") == "out/train$suffix"
@@ -449,9 +449,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     }
     let pgo = options.contains("--pgo") || custom
     let thin = options.contains("--thin") || custom
-    let full = options.contains("--full")
-    if thin && full { fail Failure { message: "select only one link mode" } }
-    let link: TsrsLink = if full { .Full } else if thin { .Thin } else { .Off }
+    let link: TsrsLink = if thin { .Thin } else { .Off }
     let build = TsrsBuild { pgo, link }
     if options.contains("--fast") || options.contains("--arena") {
         fail Failure { message: "the tsrs preset comparison is --tsrs-fast. tsrs always keeps the Wasm allocator" }
@@ -559,7 +557,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if options.contains("--variants") {
         if diff || parallel || presets { fail Failure { message: "--variants is a separate comparison" } }
         let aot = options.contains("--wasmtime")
-        if aot && (thin || full || pgo) { fail Failure { message: "the Blood build flags do not apply to Wasmtime" } }
+        if aot && (thin || pgo) { fail Failure { message: "the Blood build flags do not apply to Wasmtime" } }
         let files = t.programs("tsrs-modules")
         let engines: Vec<Engine> = [
             Engine { name: "tsrs-1", program: native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1") }
@@ -638,10 +636,10 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         }
         return
     }
-    let compare = pgo || thin || full || diff || external
+    let compare = pgo || thin || diff || external
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
-    let before = if matched || custom { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
+    let before = if matched || custom { build } else if diff { TsrsBuild {} } else { TsrsBuild { pgo: thin && pgo } }
     let blood = if plain { t.tsrs_plain_native(dir)? } else if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
     let optimized = after.command(trial, root)
     if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
@@ -658,7 +656,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let control = if plain { "native-release" } else if external {
         if reference == t.programs("tsrs-wasmtime/runner") { "wasmtime" } else { "reference" }
     } else if custom { "npm" } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
-    let label = if custom { selected.clone() } else if pgo || thin || full { after.label() } else { "candidate" }
+    let label = if custom { selected.clone() } else if pgo || thin { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
@@ -674,8 +672,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     t.build_usage()?
     tsrs_inputs(root, sources)?
     if options.contains("--counters") {
-        if pgo { tsrs_hot_code(dir, engines[2].program)? }
         tsrs_counters(dir, engines)?
+        if pgo { tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")? }
+        if custom && !external { tsrs_hot_code(dir, engines[1], "$base/tsrs", "npm")? }
         return
     }
     let pin = if compare { tsrs_pin()? } else { "" }
@@ -761,7 +760,6 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     write_text("$dir/summary.md", report)?
     say(report)
     if compare && options.contains("--profile") {
-        tsrs_hot_code(dir, engines[2].program)?
         for (name, entry, _) in tsrs_projects(sources) {
             if entry.is_empty() { continue }
             let flags = tsrs_task_flags(name, entry, no_check)
@@ -769,6 +767,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
                 if idx != 1 || external { tsrs_sample(dir, name, engines[idx], flags)? }
             }
         }
+        tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")?
     }
 }
 

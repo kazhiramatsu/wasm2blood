@@ -15,7 +15,7 @@ priv fn tsrs_thread_trace(stem: str, perf: str, p: Program) needs { Machine } fa
     if !output(threads)?.is_empty() { fail Failure { message: "unexpected output while tracing $stem" } }
     let data = "$stem.data"
     let record = wrapped(perf, [
-        "record", "-q", "--no-buildid-cache", "-e", "instructions:u", "-c", "50021", "-o", data.clone()
+        "record", "-q", "--sample-cpu", "--no-buildid-cache", "-e", "instructions:u", "-c", "50021", "-o", data.clone()
     ], p)
     let recorded = finish(record)?
     if !recorded.ok { warn("instruction sampling unavailable: ${recorded.err}"); return }
@@ -25,7 +25,7 @@ priv fn tsrs_thread_trace(stem: str, perf: str, p: Program) needs { Machine } fa
         ]))?
         if detail.ok { write_text("$stem.$key.txt", detail.out)? } else { warn(detail.err) }
     }
-    let sites = finish(program(perf, ["script", "-i", data.clone(), "-F", "cpu,pid,tid,sym,symoff"]))?
+    let sites = finish(program(perf, ["script", "-i", data.clone(), "-F", "pid,tid,ip,sym,symoff"]))?
     if sites.ok { write_text("$stem.offsets.txt", sites.out)? } else { warn(sites.err) }
     remove(data)?
 }

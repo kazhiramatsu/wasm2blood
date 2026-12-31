@@ -102,15 +102,39 @@ fn tsrs_sample(dir: str, name: str, e: Engine, flags: Vec<str>) needs { Machine 
     }
 }
 
-// Guest functions that ranked highest in Cachegrind for each of the three
-// projects. Use the Wasm indices strictly for inspection.
-fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
-    let hot: Vec<u32> = [
-        2599, 2979, 2577, 1429, 2363, 1963, 2644, 2338, 3255, 2955, 2389, 1990, 2457, 2866, 4135
-        1405, 2373, 2152, 7874, 2115, 2293, 1503, 3638, 3631, 3070, 2693, 2724, 4202, 3632, 3226
-        2278, 2990, 2718, 2723, 2292, 3024, 3056, 2704, 1962, 2500, 3677, 7109, 7834, 8677, 2157
-    ]
-    let package = "$dir/tsrs"
+// Profiles refer to the executable just measured. A different Rust build
+// can assign entirely different Wasm function indices to the same code.
+priv fn sampled_function(line: str) -> str {
+    let .Some((_, suffix)) = cut(line, "tsrs_tsrs.") else { return "" }
+    let name = suffix.split("_")[0].split("$")[0]
+    if !name.starts_with("x") { return "" }
+    let start = if name.starts_with("xci") { 3u64 } else { 1u64 }
+    let _ = std.num.parse_u32(name[start..name.len()]) catch { _ => return "" }
+    name.clone()
+}
+
+test "symbol samples pick out translated functions and dispatcher types" {
+    assert sampled_function(r#" 1% [.] blood$tsrs_tsrs.x112_abcd$abcd"#) == "x112"
+    assert sampled_function(r#" 2% [.] blood$tsrs_tsrs.xci2$abcd"#) == "xci2"
+    assert sampled_function(r#" 3% [.] blood$tsrs_tsrs.unpack$abcd"#).is_empty()
+    assert sampled_function("native").is_empty()
+}
+
+fn tsrs_hot_code(dir: str, e: Engine, package: str, label: str) needs { Machine } fails { Failure } {
+    let p = e.program
+    let hot: Vec<str> = []
+    for file in names(dir) {
+        if !file.ends_with(".${e.name}.cpu.profile.txt") && !file.ends_with(".${e.name}.instructions.txt") { continue }
+        let used = 0u32
+        for line in read_text("$dir/$file")?.lines() {
+            let name = sampled_function(line)
+            if name.is_empty() { continue }
+            if !hot.contains(name) { hot.push(name.clone()) }
+            used += 1
+            if used == 12 { break }
+        }
+    }
+    let prefix = if label.is_empty() { "$dir/" } else { "$dir/$label." }
     if exists(package) {
         let text = ""
         for file in names(package) {
@@ -119,28 +143,24 @@ fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
             for line in read_text("$package/$file")?.lines() {
                 if line.contains("priv fn ") {
                     keep = false
-                    if cut(line, "priv fn x") is .Some((_, tail)) && cut(tail, "(") is .Some((n, _)) {
-                        let index = std.num.parse_u32(n) catch { _ => 0u32 }
-                        keep = hot.contains(index)
+                    if cut(line, "priv fn ") is .Some((_, tail)) && cut(tail, "(") is .Some((n, _)) {
+                        keep = hot.contains(n)
                     }
                 }
                 if keep { text.push("$line\n") }
             }
         }
-        write_text("$dir/hot.profile.txt", text)?
+        write_text("${prefix}hot.profile.txt", text)?
     }
     let symbols = output(program("llvm-nm", ["--defined-only", "--print-size", p.path.clone()]))?
     let dispatchers = ""
     for line in symbols.lines() {
         if line.contains("tsrs_tsrs.xci") { dispatchers.push("$line\n") }
     }
-    write_text("$dir/dispatchers.profile.txt", dispatchers)?
+    write_text("${prefix}dispatchers.profile.txt", dispatchers)?
     let wanted: Vec<str> = []
     for line in symbols.lines() {
-        if cut(line, "tsrs_tsrs.x") is .Some((_, suffix)) {
-            let n = suffix.split("_")[0].split("$")[0]
-            let index = std.num.parse_u32(n) catch { _ => 0u32 }
-            if !hot.contains(index) { continue }
+        if hot.contains(sampled_function(line)) {
             let fields = line.split(" ")
             wanted.push(fields[fields.len()-1].clone())
         }
@@ -148,6 +168,6 @@ fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
     say("retained ${wanted.len()} hot symbols")
     if !wanted.is_empty() {
         let dump = output(program("llvm-objdump", ["-d", "--no-show-raw-insn", "--disassemble-symbols=${std.text.join(wanted, ",")}", p.path.clone()]))?
-        write_text("$dir/assembly.profile.txt", dump)?
+        write_text("${prefix}assembly.profile.txt", dump)?
     }
 }

@@ -24,7 +24,6 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--noCheck]                time the same source compilation with semantic checking disabled
        [--profile]                collect phase timings and CPU and file profiles after timing
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
-       [--full]                   compare full LTO with ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
        [--input NAME]             run a speed build from tsrs-wasm using PGO and ThinLTO
