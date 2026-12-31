@@ -1,0 +1,44 @@
+name: Apply active segments in order and check the complete shared configuration
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 53
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - run: git restore --source=HEAD~2 -- harness/blood/names.blood
+      - uses: ./.github/actions/tools
+      - name: Check types, lints and tests
+        run: ./harness.sh check
+      - name: Verify table and memory initialization against the fixed and official scripts
+        if: ${{ !cancelled() }}
+        run: ./harness.sh spec constants memories wide data elem
+      - name: Confirm that the old constructor accepted the out-of-range empty element
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04-arm' }}
+        run: |
+          git restore --source=HEAD~4 -- converter/output.blood
+          result=0
+          ./harness.sh spec --mode strict constants > previous.log 2>&1 || result=$?
+          git restore --source=HEAD~2 -- converter/output.blood
+          tail -14 previous.log
+          test "$result" != 0
+          grep 'FAILED .*creating the instance: no trap' previous.log
+      - name: Keep all 72 WASI examples working with a shared first memory
+        if: ${{ !cancelled() }}
+        run: ./harness.sh wasi --shared
+      - name: Compare shared modules including their memory hashes
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --count 384 --seed 119
+      - name: Compare the same memory hashes using x64 state machines
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          git restore --source=HEAD -- harness/blood/names.blood
+          ./harness.sh fuzz --again --mode shared
