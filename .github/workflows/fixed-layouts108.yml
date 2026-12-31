@@ -1,0 +1,23 @@
+name: Replay the fixed multi-memory scripts across the shared layouts
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check reads, growth, traps and copies with both kinds of control flow
+        run: ./harness.sh check-layouts
+      - name: Check that an earlier memory64 mistake changes an answer
+        run: |
+          git apply tests/mutants/wide-parameter.patch
+          if ./harness.sh check-layouts > old.log 2>&1; then
+            echo "A page count was compared at the wrong width but passed"
+            exit 1
+          fi
+          tail -30 old.log
+          grep 'gave ' old.log | grep 'expected' | grep -v 'gave crash:'
+

@@ -88,6 +88,11 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "check-layouts" => {
+            t.require()?
+            t.build_converter()?
+            run(t.blood(["test", "harness.fixed memory32 and memory64 scripts agree in every shared layout", "--engine", "native", "--timeout", "120"]).in_dir(t.at("harness")))?
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
