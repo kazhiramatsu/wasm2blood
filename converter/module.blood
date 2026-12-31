@@ -67,9 +67,9 @@ pub struct Entry { index: u32, func: u32 }
 pub struct Data { at: u64, bytes: Span, passive: bool = false, base: Option<Span> = .None, memory: u32 = 0 }
 
 /// If it is an import (`host`), it may have more than `pages` at the start. `data_end` is where the last one of the active segments ends
-/// whose place is known. A `wide` one has addresses of 64 bits.
+/// whose place is known. A `wide` one has addresses of 64 bits. `storage` is the first index of the same import, or the memory's own index.
 @derive(Copy)
-pub struct Memory { pages: u64, max: u64, host: bool, data_end: u64 = 0, wide: bool = false, shared: bool = false }
+pub struct Memory { pages: u64, max: u64, host: bool, storage: u32 = 0, data_end: u64 = 0, wide: bool = false, shared: bool = false }
 
 /// The most pages that a wide memory gets, unless it has more from the start: 16 GiB, as in browsers.
 const MAX_PAGES: u64 = 0x4_0000
@@ -252,6 +252,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
         }
         if !r.is_empty() { fail Fault.SectionSize }
     }
+    m.finish_memories()
     m.write_singles()
     if m.bodies.len() != declared { fail Fault.Count }
     if m.data_count is .Some(count) && count.to_u64() != m.data.len() { fail Fault.DataCount }
@@ -301,9 +302,24 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
                 _ => false
             }
             if same && std.slice.eq<u8>(h.from.of(r.bytes), from.of(r.bytes)) && std.slice.eq<u8>(h.name.of(r.bytes), name.of(r.bytes)) {
+                if h.item is .Memory(first) && item is .Memory(next) {
+                    // One host supplies the memory. Its limits must fit every
+                    // declaration, even when only the last index is used.
+                    let (a, b) = (m.memories[first], m.memories[next])
+                    let (pages, max) = (std.num.max(a.pages, b.pages), std.num.min(a.max, b.max))
+                    if pages > max || a.wide != b.wide || a.shared != b.shared {
+                        fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} has incompatible memory imports" }
+                    }
+                    m.memories[first].pages = pages
+                    m.memories[first].max = max
+                    m.memories[next].storage = first
+                    break
+                }
                 fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is imported twice, but sharing it is not supported" }
             }
         }
+        // The first import already provides the size and the backing memory.
+        if item is .Memory(i) && m.memories[i].storage != i { continue }
         m.hosts.push(Host { from, name, item })
     }
 }
@@ -399,9 +415,23 @@ priv fn Module.read_memory(mut m: Module, mut r: Reader, host: bool) fails { Fau
     if shared && flags & 1 == 0 { fail Fault.Limits }
     let (min, max) = r.limits(flags & 1 != 0, if wide { 0x1_0000_0000_0000 } else { 65536 })?
     if min > TOO_MANY_PAGES { fail Error { message: "a memory is too large" } }
-    let most = if wide { std.num.max(min, least(max ?? DEFAULT_PAGES, MAX_PAGES)) } else { max ?? 65536 }
-    m.memories.push(Memory { pages: min, max: most, host, wide, shared })
+    let most = max ?? (if wide { std.u64.MAX } else { 65536u64 })
+    m.memories.push(Memory { pages: min, max: most, host, storage: m.memories.len().to_u32(), wide, shared })
     if wide { m.wide = true }
+}
+
+/// Choose reservations only after intersecting all the import declarations.
+/// A second import can set a minimum above the default for an unbounded memory.
+priv fn Module.finish_memories(mut m: Module) {
+    for i in 0..m.memories.len() {
+        let memory = m.memories[i]
+        if memory.storage != i {
+            m.memories[i] = m.memories[memory.storage]
+        } else if memory.wide {
+            let limit = if memory.max == std.u64.MAX { DEFAULT_PAGES } else { least(memory.max, MAX_PAGES) }
+            m.memories[i].max = std.num.max(memory.pages, limit)
+        }
+    }
 }
 
 /// How much address space each memory takes if any is wide, without what comes on top for offsets.
@@ -449,7 +479,7 @@ fn Module.read_exports(mut m: Module, mut r: Reader) fails { Fault } {
             m.exports.push(Export { name, func: index })
             m.declare(index)
         }
-        if kind == 2 && is_text(r.bytes, name, "memory") { m.main_memory = index }
+        if kind == 2 && is_text(r.bytes, name, "memory") { m.main_memory = m.memories[index].storage }
         if kind == 4 { m.tag_exports.push(TagExport { name, tag: index }) }
         if kind == 3 { m.global_exports.push(GlobalExport { name, global: index }) }
     }
@@ -625,6 +655,7 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
         }
         let memory = if flags == 2 { r.u32()? } else { 0u32 }
         if memory >= m.memories.len() { fail Fault.NoMemory }
+        memory = m.memories[memory].storage
         let init = m.constant(mut r, index_type(m.memories[memory].wide))?
         let bytes = r.span()?
         match init {

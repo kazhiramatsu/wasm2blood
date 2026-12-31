@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -312,7 +312,7 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
+                     }
+                     m.memories[first].pages = pages
+                     m.memories[first].max = max
+-                    m.memories[next].storage = first
++                    m.memories[next].storage = next
+                     break
+                 }
+                 fail Error { message: "${text_of(r.bytes, from)}.${text_of(r.bytes, name)} is imported twice, but sharing it is not supported" }

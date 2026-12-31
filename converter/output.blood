@@ -313,29 +313,40 @@ priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files
     let (args, params) = ("", "")
     let many = p.many_handles()
     if many { out.push_str("  let handles: Vec<${p.owner()}SharedMemory> = []\n") }
-    for i in 0..p.shared_indices.len() {
-        let memory = p.shared_indices[i]
+    let slots = Vec.filled(p.module.memories.len(), 0u64)
+    let count = 0u64
+    for memory in p.shared_indices {
         let id = p.handle_suffix(memory)
         let mem = p.module.memories[memory]
+        if !args.is_empty() { args.push(", "); params.push(", ") }
+        params.push("owner$id: ${p.owner()}SharedMemory")
+        if mem.storage == memory { slots[memory] = count; count += 1 }
+        args.push(if many { "handles[${slots[mem.storage]}u64]" } else { "h${p.handle_suffix(mem.storage)}" })
+        if mem.storage != memory { continue }
         let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(memory))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
         if many { out.push_str("  {\n") }
         out.push_str("  let (first$id, most$id): (i32, i32) = $limits\n")
         let make = "${p.owner()}shared_memory_for(first$id, most$id, ${mem.wide})"
         if many { out.push_str("  handles.push($make)\n  }\n") }
         else { out.push_str("  let h$id = $make\n") }
-        if !args.is_empty() { args.push(", "); params.push(", ") }
-        args.push(if many { "handles[${i}u64]" } else { "h$id" })
-        params.push("owner$id: ${p.owner()}SharedMemory")
     }
     if files { args.push(", directories"); params.push(", directories: Vec<Directory> = []") }
     out.push_str("  let i = new_in($args)\n")
     if many { out.push_str("  std.Vec.drain_with(move handles) { move h => h.release() }\n") }
-    else { for memory in p.shared_indices { out.push_str("  h${p.handle_suffix(memory)}.release()\n") } }
+    else {
+        for memory in p.shared_indices {
+            if p.module.memories[memory].storage == memory { out.push_str("  h${p.handle_suffix(memory)}.release()\n") }
+        }
+    }
     out.push_str("  i\n}\n\n")
     out.push_str("/// Pass a handle for each shared memory in increasing memory-index order.\n")
     out.push_str("pub fn new_in($params) -> Instance${asks.clause()} {\n")
     for memory in p.shared_indices {
         let mem = p.module.memories[memory]
+        if mem.storage != memory {
+            out.push_str("  assert owner${p.handle_suffix(memory)}.serial() == owner${p.handle_suffix(mem.storage)}.serial()\n")
+            continue
+        }
         let id = numbered(memory.to_u64())
         if many && memory != 0 { out.push_str("  {\n") }
         out.push_str("  let (pages$id, most_pages$id, wide$id) = owner${p.handle_suffix(memory)}.limits()\n")
@@ -407,7 +418,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if s.computed { ", priv l$i: Vec<${s.ty.name()}>" } else { ", priv e$i: i32" })
     }
     for i in 1..p.module.memories.len() {
-        if !p.shares(i.to_u32()) { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
+        if !p.shares(i.to_u32()) && p.module.memories[i].storage == i { out.push_str(", priv m$i: Vec<u8>, priv pages$i: i32, priv max_pages$i: i32") }
     }
     if p.module.heap {
         out.push_str(", priv m0: Vec<u8>, priv open: Vec<i32>, priv held: Vec<i32>")
@@ -460,8 +471,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if s.computed { ", l$i: []" } else { ", e$i: ${s.items.len}i32" })
     }
     for i in 1..p.module.memories.len() {
-        if p.shares(i.to_u32()) { continue }
         let other = p.module.memories[i]
+        if p.shares(i.to_u32()) || other.storage != i { continue }
         out.push_str(", m$i: std.Vec.zeroed_u8(LEN), ")
         out.push_str(if other.host { "pages$i: pages$i, max_pages$i: most_pages$i" } else { "pages$i: ${other.pages}i32, max_pages$i: ${other.max}i32" })
     }
@@ -636,8 +647,9 @@ priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
 /// accesses in strict mode. Check before adding a possibly 64-bit length.
 priv fn Plan.write_accessors(p: Plan, mut out: std.bytes.Bytes, memory: u32, wide: bool) {
     let suffix = if memory == 0 { "" } else { "_$memory" }
-    let pages = if memory == 0 { "i.g.pages" } else { "i.g.pages$memory" }
-    let data = "i.${p.module.memory_name(memory)}"
+    let storage = if memory == 0 { 0u32 } else { p.module.memories[memory].storage }
+    let pages = "i.g.pages${numbered(storage.to_u64())}"
+    let data = "i.${p.module.memory_name(storage)}"
     let (ty, narrow) = if wide { ("i64", "") } else { ("i32", ".to_u32()") }
     let check = if p.strict { "  let end = $pages.to_u32().to_u64() << 16u64\n  assert from <= end && " } else { "" }
     out.push_str("/// Copies bytes into memory $memory.\npub fn write_bytes$suffix(mut i: Instance, at: $ty, bytes: [u8]) {\n  let from: u64 = at$narrow.to_u64()\n")
