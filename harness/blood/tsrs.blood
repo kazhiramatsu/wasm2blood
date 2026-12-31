@@ -68,6 +68,42 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str, heap: 
     let _ = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
 }
 
+// A tiny guest with the tsrs ABI. Echo the final argument to both streams
+// and return it as an exit status, without building the compiler fixture.
+priv fn Tools.tsrs_host_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("tsrs_host")?
+    let wasm = t.assemble("$dir/echo", r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs" (func $fs (param i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs_take" (func $take (param i32)))
+        (memory 1)
+        (func (export "tsrs_input") (param i32) (result i32)
+            (i32.store (i32.const 0) (i32.add (i32.const 31) (local.get 0)))
+            (i32.store (i32.const 4) (i32.const 1))
+            (i32.const 32))
+        (func (export "tsrs_run") (result i32)
+            (if (i32.eqz (call $fs (i32.const 0) (i32.const 32) (i32.const 0))) (then (call $take (i32.const 0))))
+            (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+            (drop (call $write (i32.const 2) (i32.const 0) (i32.const 1) (i32.const 8)))
+            (i32.sub (i32.load8_u (i32.load (i32.const 0))) (i32.const 48))))"#)?
+    t.tsrs_prepare(dir, wasm, t.converter(), .Original)?
+    run(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))?
+    let p = program("$dir/app/app", ["--blood-batch", "--noEmit", "0", "--blood-next", "--noEmit", "2", "--blood-next", "--noEmit", "5"])
+        .set("TSRS_BENCH_ROOT", dir).set("BLOOD_THREADS", "2")
+    let got = finish(p)?
+    if got.code != .Some(2u8) || got.out != "025" || got.err != "025" {
+        fail Failure { message: "mixed tsrs replies: ${got.code} ${got.out} / ${got.err}" }
+    }
+    let invalid = finish(p.with(["--blood-next"]))?
+    if invalid.code != .Some(1u8) || !invalid.out.is_empty() || !invalid.err.contains("--noEmit") {
+        fail Failure { message: "empty batch item must fail before any work" }
+    }
+}
+
+test "tsrs host isolates batch requests, preserves both streams and returns the first error" {
+    provide { Machine } { tools().tsrs_host_test()? }
+}
+
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
     let build = t.blood(["build", "app.main", "--release", "-o", exe.clone()]).with(flags).in_dir("$dir/app")
     say(build.shown())
@@ -201,9 +237,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()
-    if options.contains("--tsrs-fast") {
-        if arena || diff || thin { fail Failure { message: "--tsrs-fast keeps the translation and allocator fixed" } }
-        let build = TsrsBuild { pgo }
+    let presets = options.contains("--tsrs-fast")
+    let parallel = options.contains("--parallel")
+    if presets || parallel {
+        if arena || diff || (presets && parallel) { fail Failure { message: "choose one comparison, using --pgo and/or --thin to set the build" } }
+        let build = TsrsBuild { pgo, thin }
         let translated = build.command(dir, root)
         if !exists(translated.path) {
             t.build_converter()?
@@ -212,7 +250,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         }
         t.build_usage()?
         tsrs_inputs(root)?
-        t.tsrs_presets(dir, arch, rounds, native, node, translated, version, pgo)?
+        if parallel {
+            t.tsrs_parallel(dir, arch, rounds, native, translated, version, build.label())?
+        } else {
+            t.tsrs_presets(dir, arch, rounds, native, node, translated, version, build.label())?
+        }
         return
     }
     let compare = pgo || thin || diff || arena

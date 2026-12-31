@@ -22,6 +22,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
+       [--parallel]               check independent projects with 1, 2 and 4 Blood workers
        [--arena]                  compare with wasm2blood's reclaiming allocator
        [--fast]                   compare both arenas and the original allocator, with phase times
        [--against CONVERTER]      use a previous converter as the single-threaded control
