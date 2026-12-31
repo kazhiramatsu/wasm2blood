@@ -1,0 +1,28 @@
+name: Verify shared and private aliases across eight simultaneous workers
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/tools
+      - name: Check distinct tickets, barrier visibility and exact notification counts
+        run: ./harness.sh shared-epochs
+      - name: Check the release tree including the two worker relay
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD~1 -- harness/blood/main.blood
+          git diff --exit-code HEAD~1 -- converter harness runtime tests
+          ./harness.sh check
+      - name: Compare all repeated imports with Wasmtime on a new seed
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 128 --count 384
