@@ -47,9 +47,9 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. With `--strict`, all three functions check the range against the current size of the selected memory. A zero-length range can start at the very end. See [Threads](#threads) to share memory between instances.
 - If an export's name is a Blood keyword or already taken, it gets a trailing `_`: `buf` becomes `buf_`.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
+- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. The host supplies the implementation.
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
-- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. The host supplies the implementation.
 - For an imported global variable, `imports.blood` has a function that returns its initial value, and for an imported memory or table one that returns its size at the start and the most that it may grow to.
 - Within one instance, repeated imports of a memory, a table or a mutable global with the same module and field names refer to one object. The host supplies the initial value or sizes once. The declarations must agree on type, address width and sharing. Their size limits must overlap. For example, `(memory 1 4)` and `(memory 2 3)` together require at least two pages and allow at most three.
 
@@ -606,7 +606,7 @@ There is one known gap: the converter stops checking a function at the first ins
 
 ### Checking TypeScript projects with tsrs
 
-On Linux in GitHub Actions, use a clean checkout with Clang, LLD, the Clang profile runtime and a matching `llvm-profdata` on PATH. The first invocation [builds the pinned tsrs 7.1.0 Wasm module](harness/blood/tsrs.blood) with Blood. It uses ThinLTO for both PGO training on TypeScript 5.9.3 declarations and the final build. The job reuses that executable for later invocations.
+The manual [Build tsrs workflow](.github/workflows/tsrs.yml) packages [tsrs 7.1.0](https://github.com/oxc-project/tsrs/tree/v7.1.0) for Linux ARM64 and x64. In a GitHub Actions job, `./harness.sh tsrs-build` produces the package and `tsrs-run` builds on first use. Both use ThinLTO and PGO trained on TypeScript 5.9.3 declarations. See the [build instructions and measurements](harness/TSRS.md) for the native comparison and the effect of Rust and Wasm compiler options.
 
 ```sh
 ./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
@@ -633,6 +633,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh fuzz           # random modules, compared with Wasmtime
 ./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
 ./harness.sh converter      # build the converter into target/converter
+./harness.sh tsrs-build     # package the tsrs executable and Wasm module on Linux in GitHub Actions
 ./harness.sh sharing        # zstd and atomic updates with one or two workers
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
