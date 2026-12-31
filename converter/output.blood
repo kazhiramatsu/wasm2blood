@@ -1024,6 +1024,14 @@ fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], file: u32) {
     out.push_str("}\n")
 }
 
+/// Find bytes outside printable ASCII, plus quotes, dollars and backslashes.
+@inline(always) @overflow(wrap)
+priv fn literal_escapes(chars: simd<u8, 16>) -> u32 {
+    let outside = (chars - std.simd.u8x16.splat(32u8)) > std.simd.u8x16.splat(94u8)
+    let special = (chars == std.simd.u8x16.splat(34u8)) | (chars == std.simd.u8x16.splat(36u8)) | (chars == std.simd.u8x16.splat(92u8))
+    (outside | special).bitmask()
+}
+
 /// Source files and other text often fit directly in a byte literal. A
 /// straight copy then initializes that part of memory. Fall back to packing
 /// as soon as escaping would cost more than four characters per three bytes.
@@ -1036,19 +1044,27 @@ priv fn write_literal(mut out: std.bytes.Bytes, at: u64, bytes: [u8]) -> bool {
     out.push_str("u64], b\"")
     let budget = bytes.len() / 3
     let from = 0u64
-    for i in 0..bytes.len() {
-        let b = bytes[i]
-        if b >= 32 && b < 127 && b != 34 && b != 36 && b != 92 { continue }
-        let cost: u64 = if b == 10 { 1 } else { 3 }
-        if cost > budget { out.truncate(start); return false }
-        budget -= cost
-        out.push_bytes(bytes[from..i])
-        if b == 10 { out.push_str("\\n") }
-        else {
-            out.push_str("\\x")
-            out.push_hex(b.to_u64(), 2, .Lower)
+    let next = 0u64
+    while next < bytes.len() {
+        // Keep the last load inside the literal and mask its overlap.
+        let base = std.num.min(next, bytes.len() - 16)
+        let mask = literal_escapes(std.simd.u8x16.load_slice(bytes, base)) & (65535u32 << (next - base).to_u32())
+        while mask != 0 {
+            let i = base + mask.trailing_zeros().to_u64()
+            mask &= mask - 1
+            let b = bytes[i]
+            let cost: u64 = if b == 10 { 1 } else { 3 }
+            if cost > budget { out.truncate(start); return false }
+            budget -= cost
+            out.push_bytes(bytes[from..i])
+            if b == 10 { out.push_str("\\n") }
+            else {
+                out.push_str("\\x")
+                out.push_hex(b.to_u64(), 2, .Lower)
+            }
+            from = i + 1
         }
-        from = i + 1
+        next += 16
     }
     out.push_bytes(bytes[from..bytes.len()])
     out.push_str("\")\n")

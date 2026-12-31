@@ -393,6 +393,28 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let x64 = std.os.host_cpu() is .X86_64
     npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)?
     let arch = if x64 { "x64" } else { "arm64" }
+    if options.contains("--translate-only") {
+        if against.is_empty() { fail Failure { message: "--translate-only requires --against" } }
+        t.build_converter()?
+        t.build_usage()?
+        let cpu = tsrs_pin()?
+        let wasm = "$dir/wasm/tsrs.wasm"
+        let comparison = t.tsrs_conversion(against, dir, wasm, rounds)?
+        let report = "## Translation on $arch CPU $cpu, $rounds rounds\n$comparison"
+        if options.contains("--identical") {
+            make_dir("$dir/compare")?
+            remove("$dir/compare/tsrs")?
+            run(program(against, [wasm.clone(), "-j", "1", "--keep-malloc", "-o", "$dir/compare/tsrs"]))?
+            remove("$dir/translate/tsrs")?
+            run(program(t.converter(), [wasm, "-j", "1", "--keep-malloc", "-o", "$dir/translate/tsrs"]))?
+            run(program("diff", ["-rq", "$dir/compare/tsrs", "$dir/translate/tsrs"]))?
+            report.push("\nBoth converters emitted identical files.\n")
+        }
+        write_text("$dir/summary.md", report)?
+        say(report)
+        if options.contains("--profile") { tsrs_dispatch_profile(dir)? }
+        return
+    }
     npm_package("$dir/native", "@tsrs/linux-$arch-gnu", TSRS_VERSION, if x64 {
         "V7kG7ZCcySzxBL5pGMbUhJjCkKvWqWLsnLijMHaaXMxTRl233RS2uezDWQEQPfn+fBtPSXDMCDmifLVh9G0Tvg=="
     } else {

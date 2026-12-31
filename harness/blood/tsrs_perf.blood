@@ -1,5 +1,40 @@
 namespace harness
 
+// Capture dispatchers separately. Small table targets can disappear into
+// the dispatcher's body, so its whole sample count is not dispatch overhead.
+fn tsrs_dispatch_profile(dir: str) needs { Machine } fails { Failure } {
+    let exe = "$dir/app/pgo-thin"
+    let sizes = output(program("llvm-nm", ["--defined-only", "--print-size", exe.clone()]))?
+    let wanted: Vec<str> = []
+    let indices: Vec<str> = ["1", "5", "6", "10"]
+    let table = ""
+    for line in sizes.lines() {
+        if cut(line, "tsrs_tsrs.xci") is .Some((_, suffix)) {
+            let index = suffix.split("_")[0].split("$")[0]
+            if !indices.contains(index) { continue }
+            let fields = line.split(" ")
+            wanted.push(fields[fields.len()-1].clone())
+            table.push("$line\n")
+        }
+    }
+    if !wanted.is_empty() {
+        let dump = output(program("llvm-objdump", ["-d", "--no-show-raw-insn", "--disassemble-symbols=${std.text.join(wanted, ",")}", exe]))?
+        write_text("$dir/dispatch.profile.txt", "$table\n$dump")?
+    }
+    let counts = output(program("llvm-profdata", ["show", "--counts", "--function=tsrs_tsrs.xci", "$dir/train-thin.profdata"]))?
+    write_text("$dir/targets.profile.txt", counts)?
+    let text = ""
+    let keep = false
+    for line in read_text("$dir/translate/tsrs/lib.blood")?.lines() {
+        if cut(line, "priv fn xci") is .Some((_, s)) {
+            keep = indices.contains(s.split("(")[0])
+        }
+        if keep { text.push("$line\n") }
+        if line == "}" { keep = false }
+    }
+    write_text("$dir/match.profile.txt", text)?
+}
+
 // Keep the cost of translating the Wasm input separate from running it.
 // Measure on the same pinned ARM64 processor as the generated programs.
 fn Tools.tsrs_conversion(t: Tools, control: str, dir: str, wasm: str, rounds: u64) -> str needs { Machine } fails { Failure } {
