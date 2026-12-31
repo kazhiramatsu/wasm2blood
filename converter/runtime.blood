@@ -172,11 +172,31 @@ priv fn i64_trunc_f64_u(x: f64) -> i64 {
 @inline(always)
 priv fn digit(c: u8) -> u32 { if c == 126u8 { 52u32 } else { c.to_u32() - 40u32 } }
 
+// Four groups of four digits. Close the two-bit gaps in each pair, then the
+// four-bit gap in each word. Take the low three bytes of each result.
+@inline(always) @overflow(wrap)
+priv fn unpack12(chars: simd<u8, 16>) -> simd<u8, 16> {
+  let digits = std.simd.u8x16.select(chars == std.simd.u8x16.splat(126u8), std.simd.u8x16.splat(52u8), chars - std.simd.u8x16.splat(40u8))
+  let x = std.simd.u32x4.load(std.simd.u8x16.to_array(digits), 0u64)
+  let pairs = (x & std.simd.u32x4.splat(0x003f003fu32)) | ((x >> std.simd.u32x4.splat(2u32)) & std.simd.u32x4.splat(0x0fc00fc0u32))
+  let words = (pairs & std.simd.u32x4.splat(0xfffu32)) | ((pairs >> std.simd.u32x4.splat(4u32)) & std.simd.u32x4.splat(0xfff000u32))
+  let b: [u8; 16] = [0u8; 16]
+  std.simd.u32x4.store(words, mut b, 0u64)
+  std.simd.u8x16.from_array([b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[12], b[13], b[14], 0u8, 0u8, 0u8, 0u8])
+}
+
 @overflow(wrap)
 priv fn unpack(mut m: [u8], start: u64, len: u64, text: [u8]) {
   let at: u64 = start
   let end: u64 = start + len
   let i: u64 = 0u64
+  // The next group or the scalar tail replaces all four extra bytes. Never
+  // touch another segment, even in the last 16 bytes of a memory.
+  while at + 16u64 <= end {
+    std.simd.u8x16.store_slice(unpack12(std.simd.u8x16.load_slice(text, i)), mut m, at)
+    at = at + 12u64
+    i = i + 16u64
+  }
   while at < end {
     let w: u32 = digit(text[i]) | digit(text[i + 1u64]) << 6u32 | digit(text[i + 2u64]) << 12u32 | digit(text[i + 3u64]) << 18u32
     m[at] = w.to_u8()

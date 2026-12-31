@@ -1,5 +1,43 @@
 namespace harness
 
+test "packed data preserves every digit, short tails and adjacent segments" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("packed_data")?
+        let wat = "(module (memory 1 1)"
+        let expected = std.Vec.zeroed_u8(65536u64)
+        for len in 1u64..42u64 {
+            // End the last segment at the end of a page. Exercise every
+            // six-bit digit in each of the 16 positions in a vector.
+            let size = if len == 41 { 64u64 * 12 + 5 } else { len }
+            let at = if len == 41 { 65536 - size } else { len * 49 }
+            if len != 41 {
+                wat.push(" (data (i32.const ${at + size}) \"abcd\")")
+                for j in 0u64..4u64 { expected[at + size + j] = (97 + j).to_u8() }
+            }
+            wat.push(" (data (i32.const $at) \"")
+            for j in 0u64..size {
+                let word = 0u64
+                for k in 0u64..4u64 {
+                    let lane = j % 12 / 3 * 4 + k
+                    word |= ((j / 12 + lane * 7 + len) % 64) << (6 * k)
+                }
+                let b = (word >> (j % 3 * 8)).to_u8()
+                expected[at + j] = b
+                wat.push("\\${std.enc.hex_str([b])}")
+            }
+            wat.push("\")")
+        }
+        let _ = t.assemble("$dir/packed", "$wat)")?
+        write_bytes("$dir/expected", expected)?
+        let body = r#"
+  let i = packed.new()
+  assert packed.read_bytes(i, 0, 65536) == std.sys.Fs.read("expected")?
+"#
+        run(program(t.build_app(dir, library("packed"), "", body, "")?, []).in_dir(dir))?
+    }
+}
+
 // Translates real C libraries, builds them with Blood as a dependency of a small program, and compares the program's output with
 // values computed by independent implementations (see `tests/fixtures/README.md`).
 
