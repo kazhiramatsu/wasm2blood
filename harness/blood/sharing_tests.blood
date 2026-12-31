@@ -509,6 +509,72 @@ layer Respond(memory: requests.SharedMemory): requests.Callbacks {
     }
 }
 
+test "wasmify requests keep their unsigned ABI addresses in a shared memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_callbacks_wide")?
+        let _ = t.assemble("$dir/wide_request", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") i64 32769 32769 shared)
+            (func (export "wasm_alloc") (param i32) (result i32) (i32.const 0x80000020))
+            (func (export "ask") (result i64)
+                (call $invoke (i32.const 5) (i32.const 8) (i32.const 0x80000010) (i32.const 3))))"#)?
+        let definitions = r#"
+layer Reply: wide_request.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> {
+    assert object == 5 && method == 8 && request == b"ask"
+    b"yes".to_vec()
+  }
+}
+"#
+        let body = r#"
+  let a = wide_request.new()
+  let h = wide_request.memory_handle(a)
+  let b = wide_request.new_in(h)
+  h.release()
+  wide_request.write_bytes(mut a, 0x80000010i64, b"ask")
+  provide { Reply } {
+    assert wide_request.ask(mut b).to_u64() == 0x8000002000000003u64
+  }
+  assert wide_request.read_bytes(a, 0x80000020i64, 3) == b"yes"
+  wide_request.close_instance(move b)
+  wide_request.close_instance(move a)
+"#
+        let lib = Library { module: "wide_request", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, definitions, body, "")?, []))?
+    }
+}
+
+test "WASI sees the first memory32 even with a private memory64" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wasi_private64")?
+        let wat = r#"(module
+            (import "wasi_snapshot_preview1" "args_sizes_get" (func $sizes (param i32 i32) (result i32)))
+            (memory $host (export "memory") 1 2 shared)
+            (memory $work i64 1 2)
+            (data (memory $host) (i32.const 0) "12345678!")
+            (data (memory $work) (i64.const 0) "unchanged")
+            (func (export "sizes") (result i32)
+                (call $sizes (i32.const 0) (i32.const 4))))"#
+        let _ = t.assemble("$dir/session", wat)?
+        let body = r#"
+  let i = session.new()
+  provide { session.Wasi.Nothing } {
+    assert session.sizes(mut i) == 0
+  }
+  assert session.read_bytes(i, 0, 9) == [0u8, 0, 0, 0, 0, 0, 0, 0, 33]
+  assert session.bytes_1(i, 0, 9) == b"unchanged"
+  session.close_instance(move i)
+"#
+        let lib = Library { module: "session", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+        let wide = t.assemble("$dir/wide", wat.replace("1 2 shared", "i64 1 2 shared").replace("(i32.const 0) \"12345678!\"", "(i64.const 0) \"12345678!\""))?
+        let made = t.translate(wide, ["--shared"])?
+        assert !made.ok && made.err.contains("WASI with a 64-bit memory")
+    }
+}
+
 test "WASI file descriptors and directory permissions stay local while their I/O buffers are shared" {
     provide { Machine } {
         let t = tools()

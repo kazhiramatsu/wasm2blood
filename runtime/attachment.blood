@@ -11,12 +11,10 @@ priv fn release_instance(move i: Instance) {
 
 /// A borrowed slice could outlive the lock. Return a copy instead.
 pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
-  shared_read(i.g.shared, at, len)
+  shared_read(i.g.shared, at.to_u32().to_u64(), len.to_u32().to_u64())
 }
 
-priv fn shared_read(m: SharedMemory, at: i32, len: i32) -> Vec<u8> {
-  let from = at.to_u32().to_u64()
-  let size = len.to_u32().to_u64()
+priv fn shared_read(m: SharedMemory, from: u64, size: u64) -> Vec<u8> {
   m.state.with_mutex { mut lock => lock.access { mut ram, extent =>
     assert from <= ram.len() && size <= ram.len() - from
     ram[from..from + size].to_vec()
