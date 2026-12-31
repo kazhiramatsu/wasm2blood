@@ -1,0 +1,37 @@
+name: Count each conditional lock group just once
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check the output, peak memory, instructions and time on the same runner
+        run: |
+          versions=()
+          back=2
+          for name in before once; do
+            git restore --source="HEAD~$back" -- converter/emit.blood
+            back=$((back-1))
+            echo "Building $name"
+            if ./harness.sh build-shared-zstd "$name"; then
+              versions+=("$name")
+              ./harness.sh count-locks | grep Totals
+              grep -cE 'g.shared.(state.with_mutex|lend)' target/harness/tests/handshake_zstd_$name/zstd/code_0.blood || :
+            fi
+          done
+          test "${#versions[@]}" -ge 2
+          ./harness.sh compare-waits zstd "${versions[@]}"
+
