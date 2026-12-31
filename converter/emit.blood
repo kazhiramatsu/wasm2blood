@@ -1412,12 +1412,13 @@ priv fn is_safe_divisor(n: Node) -> bool {
 // (256 separate blocks exceed its limit).
 priv const GROUP_LIMIT: u32 = 96
 priv const GROUP_LENGTH: u32 = 64
+priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
 
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
     let i = 0u32
     while i < ir.count(list) {
-        let (stop, accesses) = lock_until(ir, list, i)
+        let (stop, accesses) = lock_until(ir, list, i, if e.state_machines { 0 } else { GROUP_DEPTH })
         if accesses < 2 { i += 1; continue }
         e.groups[accesses] += 1
         i = stop
@@ -1455,6 +1456,7 @@ priv fn local_operand(ir: Arena, id: NodeId) -> bool {
     match n.kind {
         LOCAL | SLOT | I32 | I64 | F32 | F64 => true
         ALIGN | IN_MEMORY | FAR => local_operand(ir, node_id(n.a))
+        SELECT => local_operand(ir, node_id(n.a)) && local_operand(ir, node_id(n.b)) && local_operand(ir, node_id(n.c))
         _ => false
     }
 }
@@ -1479,7 +1481,7 @@ priv fn group_access(ir: Arena, v: Node) -> bool {
 priv enum GroupItem { Access, Local, Stop }
 
 /// Lower spills operands of shared accesses. Allow only accesses and local
-/// assignments that cannot call, wait, branch or change the page count.
+/// assignments here. LockRange.include checks conditional statements separately.
 priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
     let n = ir.get(id)
     if n.kind == SET_SLOT || n.kind == SET_LOCAL {
@@ -1490,16 +1492,37 @@ priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
     .Stop
 }
 
-/// End just past the last access in a straight run.
-priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
-    let (stop, accesses) = (first, 0u32)
-    let end = first + std.num.min(ir.count(list) - first, GROUP_LENGTH)
-    for i in first..end {
-        match group_item(ir, ir.item(list, i)) {
-            .Access => { stop = i + 1; accesses += 1 }
-            .Local => { if first == i { break } }
-            .Stop => break
+priv struct LockRange { left: u32, accesses: u32 }
+
+/// Both arms must reach their end without leaving the group. Charge both
+/// against the limit, even though at most one of them will run.
+priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -> bool {
+    if r.left == 0 { return false }
+    r.left -= 1
+    match group_item(ir, id) {
+        .Access => { r.accesses += 1; return true }
+        .Local => return true
+        .Stop => ()
+    }
+    let n = ir.get(id)
+    if n.kind != IF || depth == 0 || !local_operand(ir, node_id(n.a)) { return false }
+    for arm in [list_id(n.b), list_id(n.c)] {
+        for i in 0..ir.count(arm) {
+            if !r.include(ir, ir.item(arm, i), depth - 1) { return false }
         }
+    }
+    true
+}
+
+/// Begin with an unconditional access. Only commit the range after we have
+/// checked the entire next statement, including any nested conditions.
+priv fn lock_until(ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32) {
+    if !(group_item(ir, ir.item(list, first)) is .Access) { return (first, 0) }
+    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1 }
+    let (stop, accesses) = (first + 1, 1u32)
+    for i in first + 1..ir.count(list) {
+        if !range.include(ir, ir.item(list, i), depth) { break }
+        if range.accesses != accesses { stop = i + 1; accesses = range.accesses }
     }
     (stop, accesses)
 }
@@ -1508,7 +1531,8 @@ priv fn lock_until(ir: Arena, list: ListId, first: u32) -> (u32, u32) {
 /// statement left to write, unchanged if there is no group here.
 priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if e.cost + GROUP_COST > MAX_COST { return first }
-    let (stop, accesses) = lock_until(ir, list, first)
+    let room = if e.state_machines { 0u32 } else { std.num.min((MAX_COST - e.cost - GROUP_COST) / IF_COST, GROUP_DEPTH) }
+    let (stop, accesses) = lock_until(ir, list, first, room)
     if accesses < 2 { return first }
     let lock = e.groups[accesses] > 0
     if lock {
@@ -1579,7 +1603,7 @@ priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = fa
     let i = 0u32
     while i < ir.count(list) {
         if e.max_cost > e.give_up { return }
-        if e.shared {
+        if e.shared && !e.held {
             let stop = e.group(ir, list, i)
             if stop > i { i = stop; continue }
         }
