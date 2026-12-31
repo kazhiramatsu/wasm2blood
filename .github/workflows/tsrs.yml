@@ -15,17 +15,43 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
+  modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: modules
+        with:
+          path: target/harness/tsrs-threads
+          key: tsrs-7.1.0-a65767f-nightly20261125-binaryen133-threads-v1
+      - name: Binaryen 133 used for the upstream release
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_133/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
+      - run: ./harness.sh tsrs-wasm --threads
+        if: steps.modules.outputs.cache-hit != 'true'
+      - run: cat target/harness/tsrs-threads/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tsrs-inputs
+          path: |
+            target/harness/tsrs-threads/summary.md
+            target/harness/tsrs-threads/interface.txt
 
   tsrs:
-    needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    needs: modules
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
     env:
-      BLOOD_KEEP_SYMS: '1'
+      BLOOD_JOBS: '1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,29 +59,50 @@ jobs:
       - name: Prepare Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
+          df -h "$RUNNER_TEMP"
+          if [ "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -gt 35651584 ]; then
+            sudo install -m 600 /dev/null "$RUNNER_TEMP/tsrs.swap"
+            sudo fallocate -l 28G "$RUNNER_TEMP/tsrs.swap"
+            sudo mkswap "$RUNNER_TEMP/tsrs.swap"
+            sudo swapon "$RUNNER_TEMP/tsrs.swap"
+          fi
           free -h
-
       - uses: actions/cache/restore@v6
         with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-878f0fc4b627622ae805bd66b9c53971a0d72b763e1676291e2a7a4ac7a21f2d
-
+          path: target/harness/tsrs-threads
+          key: tsrs-7.1.0-a65767f-nightly20261125-binaryen133-threads-v1
           fail-on-cache-miss: true
-      - name: Compile, verify and time tsrs
+      - uses: actions/cache/restore@v6
+        id: app
+        with:
+          path: target/harness/tsrs-thread-bench/app/app
+          key: tsrs-7.1.0-threads-llvm18-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'harness/tsrs_threads/**', 'target/harness/tsrs-threads/*.wasm') }}
+      - name: Check one project with 1, 2 and 4 WASI checker threads
         run: |
+          # Keep the compiler and all its children within the VM's budget.
+          # The runner stays in its own group and can report any failure.
+          group=/sys/fs/cgroup/tsrs-build
+          if [ -e /sys/fs/cgroup/cgroup.controllers ] && sudo mkdir "$group" && [ -f "$group/memory.high" ]; then
+            echo 12884901888 | sudo tee "$group/memory.high"
+            echo 13958643712 | sudo tee "$group/memory.max"
+            echo $ | sudo tee "$group/cgroup.procs"
+          fi
           ulimit -s 262144
-          clang --version
-          llvm-profdata --version
-          valgrind --version
-
-          ./harness.sh tsrs --pgo --thin --sources --parallel --rounds 24
+          ./harness.sh tsrs --wasi-threads --rounds 6
+      - if: always()
+        run: |
+          free -h
+          cat /sys/fs/cgroup/tsrs-build/memory.{peak,swap.peak,events} || true
+          sudo dmesg | grep -iE 'memory|oom-kill|killed process' | tail -12 || true
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.app.outputs.cache-hit != 'true' && hashFiles('target/harness/tsrs-thread-bench/app/app') != '' }}
+        with:
+          path: target/harness/tsrs-thread-bench/app/app
+          key: ${{ steps.app.outputs.cache-primary-key }}
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
@@ -65,7 +112,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
+            target/harness/tsrs-bench/*.stats.txt
             target/harness/tsrs-bench/phases.tsv
             target/harness/tsrs-bench/*.phases.txt
             target/harness/tsrs-bench/summary.md
