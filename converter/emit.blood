@@ -1893,7 +1893,7 @@ priv fn Emit.vector_rounds(mut e: Emit, ir: Arena, label: u32, body: ListId) {
         } else { return }
     }
     if !exit { return }
-    for _ in 1u32..3u32 {
+    for _ in 1u32..4u32 {
         for i in 0..count - 1 { e.stmt(ir, ir.item(body, i)) }
         e.line()
         e.put("if !(")
