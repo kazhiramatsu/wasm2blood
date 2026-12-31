@@ -22,8 +22,22 @@ pub struct Outline {
     /// The type of each function, those imported first.
     functions: Vec<u64>
     exports: Vec<Export>
-    /// For each memory, whether its addresses have 64 bits.
-    wide: Vec<bool>
+    memories: Vec<MemoryLayout>
+}
+
+/// Location of the limits byte in the original module and its address type.
+@derive(Copy)
+pub struct MemoryLayout { at: u64, wide: bool, shared: bool }
+
+fn Outline.shared_memory(o: Outline) -> Option<u64> {
+    for i in 0..o.memories.len() { if o.memories[i].shared { return .Some(i) } }
+    .None
+}
+
+priv fn Bytes.memory_layout(mut b: Bytes) -> MemoryLayout fails { Failure } {
+    let at = b.at
+    let wide = b.limits()?
+    MemoryLayout { at, wide, shared: b.bytes[at] & 2 != 0 }
 }
 
 const I32: u8 = 0x7f
@@ -139,23 +153,20 @@ priv fn item(kind: u8) -> Item fails { Failure } {
     match kind { 0 => .Function, 1 => .Table, 2 => .Memory, 3 => .Global, 4 => .Tag, _ => fail Failure { message: "unknown kind of import or export" } }
 }
 
-/// Mark memory 0 as shared and return the copy and number of memories.
-/// Random modules have no imports and must name a maximum for memory 0.
-/// Fixed WASI and SIMD examples can import functions and leave the wasm32
-/// maximum of 65536 pages implicit, but must have exactly one memory.
-fn share_memory(move wasm: Vec<u8>, fixed_example: bool = false) -> Option<(Vec<u8>, u64)> fails { Failure } {
+/// The fixed examples have one local memory and may import functions.
+/// Make the implicit wasm32 maximum explicit when setting the shared flag.
+fn share_fixture(move wasm: Vec<u8>) -> Option<Vec<u8>> fails { Failure } {
     let b = Bytes { bytes: wasm, at: 8 }
     while b.at < b.bytes.len() {
         let id = b.byte()?
         let length_at = b.at
         let size = b.count()?
         let end = b.at + size
-        if !fixed_example && id == 2 && b.count()? != 0 { return .None }
         if id == 5 {
-            let memories = b.count()?
-            if memories == 0 || fixed_example && memories != 1 { return .None }
+            if b.count()? != 1 { return .None }
+            let at = b.at
             let flags = b.byte()?
-            if fixed_example && flags == 0 {
+            if flags == 0 {
                 let section: Vec<u8> = [1, 3]
                 unsigned(mut section, b.count()?)
                 unsigned(mut section, 65536)
@@ -164,17 +175,14 @@ fn share_memory(move wasm: Vec<u8>, fixed_example: bool = false) -> Option<(Vec<
                 unsigned(mut copy, section.len())
                 copy.push_bytes(section)
                 copy.push_bytes(b.bytes[end..])
-                return .Some((move copy, memories))
+                return .Some(move copy)
             }
             if flags != 1 && flags != 5 { return .None }
-            b.at -= 1
-            b.bytes[b.at] = flags | 2
-            for i in 0..memories {
-                let at = b.at
-                let _ = b.limits()?
-                if i != 0 && b.bytes[at] & 2 != 0 { return .None }
-            }
-            return .Some((b.bytes, memories))
+            b.at = at
+            let _ = b.limits()?
+            if b.at != end { return .None }
+            b.bytes[at] = flags | 2
+            return .Some(b.bytes)
         }
         b.at = end
     }
@@ -182,7 +190,7 @@ fn share_memory(move wasm: Vec<u8>, fixed_example: bool = false) -> Option<(Vec<
 }
 
 fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
-    let o = Outline { imports: [], stateless: true, signatures: [], functions: [], exports: [], wide: [] }
+    let o = Outline { imports: [], stateless: true, signatures: [], functions: [], exports: [], memories: [] }
     let b = Bytes { bytes: wasm.clone(), at: 8 }
     while b.at < b.bytes.len() {
         let id = b.byte()?
@@ -208,7 +216,7 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
                         let _ = b.value_type()?
                         let _ = b.limits()?
                     }
-                    .Memory => o.wide.push(b.limits()?)
+                    .Memory => o.memories.push(b.memory_layout()?)
                     .Global => {
                         let _ = b.value_type()?
                         let _ = b.byte()?
@@ -223,7 +231,7 @@ fn outline(wasm: Vec<u8>) -> Outline fails { Failure } {
         } else if id == 3 {
             for _ in 0..b.count()? { o.functions.push(b.count()?) }
         } else if id == 5 {
-            for _ in 0..b.count()? { o.wide.push(b.limits()?) }
+            for _ in 0..b.count()? { o.memories.push(b.memory_layout()?) }
         } else if id == 7 {
             for _ in 0..b.count()? {
                 let name = b.name()?
