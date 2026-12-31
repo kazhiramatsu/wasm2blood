@@ -1,0 +1,20 @@
+name: Count single and grouped lock acquisitions after short loop batching
+on: [push]
+permissions:
+  contents: read
+jobs:
+  frequency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: ./harness.sh blood
+        continue-on-error: true
+      - run: ./harness.sh count-locks
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shared-hotpaths
+          path: target/harness/tests/zstd_frequency/zstd/code_*.blood
+          retention-days: 2
+
