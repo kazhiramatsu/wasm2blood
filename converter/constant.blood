@@ -295,10 +295,13 @@ fn Module.index_text(m: Module, wasm: [u8], code: Span, wide: bool, mut out: std
 
 // ---- output ----
 
-/// The function in `imports.blood` for an import that is none itself.
-fn Module.host_name(m: Module, names: Vec<str>, item: Item) -> str {
-    for i in 0..m.hosts.len() { if m.hosts[i].item == item { return names[m.imports.len() + i].clone() } }
-    ""
+/// Each pass visits one kind of import in declaration order. Keep its
+/// position so that finding all the names takes one scan of the imports.
+fn Module.next_host(m: Module, mut at: u64, item: Item) -> u64 {
+    while m.hosts[at].item != item { at += 1 }
+    let index = m.imports.len() + at
+    at += 1
+    index
 }
 
 /// The number of something in names. The first memory has none.
@@ -326,18 +329,20 @@ fn Module.import_limits(m: Module, i: u64, table: bool = false) -> (str, str, st
 fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>, shared: bool) {
     if m.hosts.is_empty() { return }
     if m.group_sizes() { out.push_str("  let sizes = std.Vec.filled(${m.memories.len() + m.tables.len()}u64, (0i32, 0i32))\n") }
+    let h = 0u64
     for i in 0..m.memories.len() {
         let memory = m.memories[i]
         if !memory.host || memory.storage != i || shared && memory.shared { continue }
         let (binding, pages, most) = m.import_limits(i)
-        out.push_str("  $binding = ${m.host_name(names, .Memory(i.to_u32()))}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
+        out.push_str("  $binding = ${names[m.next_host(mut h, .Memory(i.to_u32()))]}()\n  assert $pages >= ${memory.pages}i32 && $pages <= $most && $most <= ${memory.max}i32\n")
         if !shared && memory.data_end > memory.pages << 16 { out.push_str("  assert $pages.to_u32().to_u64() << 16u64 >= ${memory.data_end}u64\n") }
     }
+    h = 0
     for i in 0..m.tables.len() {
         let table = m.tables[i]
         if !table.host || table.storage != i { continue }
         let (binding, size, most) = m.import_limits(i, true)
-        out.push_str("  $binding = ${m.host_name(names, .Table(i.to_u32()))}()\n  assert $size >= ${table.size.to_u32().to_i32()}i32 && $size <= $most && $most <= ${table.max}i32\n")
+        out.push_str("  $binding = ${names[m.next_host(mut h, .Table(i.to_u32()))]}()\n  assert $size >= ${table.size.to_u32().to_i32()}i32 && $size <= $most && $most <= ${table.max}i32\n")
         let end: u64 = 0
         for s in m.elements { if s.mode == .Active && s.table.to_u64() == i && s.base is .None { end = std.num.max(end, s.at.to_u64() + s.items.len.to_u64()) } }
         if end > table.size { out.push_str("  assert $size.to_u64() >= ${end}u64\n") }
@@ -362,11 +367,7 @@ fn write_globals(mut out: std.bytes.Bytes, m: Module, wasm: [u8], names: Vec<str
         let name = m.global_name(i.to_u32())
         match g.init {
             .Known(bits) => out.push_str("  $name = ${literal(g.ty, bits)}\n")
-            .Import => {
-                while m.hosts[h].item != .Global(i.to_u32()) { h += 1 }
-                out.push_str("  $name = ${names[m.imports.len() + h]}()\n")
-                h += 1
-            }
+            .Import => out.push_str("  $name = ${names[m.next_host(mut h, .Global(i.to_u32()))]}()\n")
             .Code(code) => {
                 // Temporaries for objects are only needed by this expression.
                 out.push_str("  {\n")

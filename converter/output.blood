@@ -315,6 +315,7 @@ priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files
     if many { out.push_str("  let handles: Vec<${p.owner()}SharedMemory> = []\n") }
     let slots = Vec.filled(p.module.memories.len(), 0u64)
     let count = 0u64
+    let h = 0u64
     for memory in p.shared_indices {
         let id = p.handle_suffix(memory)
         let mem = p.module.memories[memory]
@@ -323,7 +324,7 @@ priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files
         if mem.storage == memory { slots[memory] = count; count += 1 }
         args.push(if many { "handles[${slots[mem.storage]}u64]" } else { "h${p.handle_suffix(mem.storage)}" })
         if mem.storage != memory { continue }
-        let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(memory))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
+        let limits = if mem.host { "${p.imports[p.module.next_host(mut h, .Memory(memory))]}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
         if many { out.push_str("  {\n") }
         out.push_str("  let (first$id, most$id): (i32, i32) = $limits\n")
         let make = "${p.owner()}shared_memory_for(first$id, most$id, ${mem.wide})"
