@@ -1,0 +1,30 @@
+name: Reject unrepresentable reply lengths before calling the 32-bit allocator
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - name: Check that the test catches narrowing in the previous build
+        if: runner.os == 'Linux'
+        run: |
+          git restore --source=HEAD~2 -- converter/callbacks.blood
+          if ./harness.sh check-one >prev.log 2>&1; then echo "test missed length truncation"; exit 1; fi
+          cat prev.log
+          grep 'assert failed in' prev.log
+      - name: Exercise the private and shared paths with the size check
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD -- converter/callbacks.blood
+          ./harness.sh check-one
+
