@@ -65,6 +65,8 @@ pub struct Emit {
     /// Accesses compare with the current size of the memory.
     strict: bool
     shared: bool = false
+    /// IR memory number, including the slot before memory 0 for the object heap.
+    shared_memory: u32 = 0
     x64: bool
     /// This run of instructions already holds the shared memory lock.
     priv held: bool = false
@@ -237,7 +239,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.floats.reset()
     e.scan_all(ir, body)
     // Additional memories live in G. Only an object heap needs the local view here.
-    if e.shared && e.shift == 0 { e.uses_memory = false }
+    if e.shares(0) { e.uses_memory = false }
     e.halves.clear()
     let t = match e.hub { .Some(t) => t, .None => m.func_type(func) }
     if e.multiplies { e.halves = halved_locals(ir, body, locals, t.params) }
@@ -1268,15 +1270,15 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
 }
 
 /// Memory 0 follows the object heap when the module has one.
-fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory == e.shift }
+fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory == e.shared_memory }
 
 /// A private memory and a group under the lock both have a slice already.
 fn Emit.start_load(mut e: Emit, memory: u32) {
-    e.put(if e.held || e.shared && memory != e.shift { "_held(" } else if e.strict { "_in(" } else { "(" })
+    e.put(if e.held || e.shared && memory != e.shared_memory { "_held(" } else if e.strict { "_in(" } else { "(" })
 }
 
 fn Emit.start_store(mut e: Emit, memory: u32) {
-    e.put(if e.held || e.shared && memory != e.shift { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
+    e.put(if e.held || e.shared && memory != e.shared_memory { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
 }
 
 /// The memory, the address and the offset of an access.
@@ -1538,8 +1540,8 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
 /// Begin with an unconditional access. Only commit the range after we have
 /// checked the entire next statement, including any nested conditions.
 priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32) {
-    if !(group_item(ir, ir.item(list, first), e.shift) is .Access) { return (first, 0) }
-    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, memory: e.shift }
+    if !(group_item(ir, ir.item(list, first), e.shared_memory) is .Access) { return (first, 0) }
+    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, memory: e.shared_memory }
     let (stop, accesses) = (first + 1, 1u32)
     for i in first + 1..ir.count(list) {
         if !range.include(ir, ir.item(list, i), depth) { break }
@@ -1592,7 +1594,7 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     if jump.kind != BR_IF || jump.a != label || !local_operand(ir, node_id(jump.b)) { return false }
     let accesses = 0u32
     for i in 0..count - 1 {
-        match group_item(ir, ir.item(body, i), e.shift) {
+        match group_item(ir, ir.item(body, i), e.shared_memory) {
             .Access => accesses += 1
             .Local => ()
             .Stop => return false

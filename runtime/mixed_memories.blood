@@ -7,10 +7,17 @@ priv fn copy_to_shared(handle: SharedMemory, from: [u8], d: i32, s: i32, n: i32,
   } }
 }
 
-// Capture the destination vector. Blood's with_mutex cannot capture a
-// mutable slice here. Form the slice only inside the lock.
-priv fn copy_from_shared(mut m: Vec<u8>, handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
-  handle.state.with_mutex { mut lock => lock.access { mut ram, from_pages =>
+// Keep the destination borrow in the caller. A private memory 0 can be
+// a mutable slice, which with_mutex cannot capture directly.
+priv fn read_shared_pages(handle: SharedMemory, use: ([u8], i32) -> ()) {
+  handle.state.with_mutex { mut lock =>
+    let ram = lock.visible_bytes()
+    use(ram, (ram.len() >> 16u64).to_i32())
+  }
+}
+
+priv fn copy_from_shared(mut m: [u8], handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
+  read_shared_pages(handle) { ram, from_pages =>
     copy_between_in(mut m, ram, d, s, n, pages, from_pages)
-  } }
+  }
 }
