@@ -34,7 +34,7 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
     }
     // The host stages one reply per instance until fs_take.
     let lib = read_text("$package/lib.blood")?
-    if !lib.contains("struct G { priv pages:") || !lib.contains("pub fn tsrs_run(") {
+    if !lib.contains("pub struct G { priv pages:") || !lib.contains("pub struct Instance {") || !lib.contains("pub fn tsrs_run(") {
         fail Failure { message: "unexpected tsrs module interface" }
     }
     let parts = 0u64
@@ -47,7 +47,9 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
         }
     }
     say("tsrs data initializers: $parts")
-    write_text("$package/lib.blood", lib.replace("struct G { priv pages:", "struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv pages:"))?
+    // The instance owns the parent directory descriptors until close().
+    let globals = "pub linear struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv anchors: Map<str, str> = Map.new(), priv handles: Vec<std.os.Fd> = [], priv pages:"
+    write_text("$package/lib.blood", lib.replace("pub struct G { priv pages:", globals).replace("pub struct Instance {", "pub linear struct Instance {"))?
     write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
     let _ = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
 }
@@ -85,6 +87,57 @@ priv fn Tools.tsrs_host_test(t: Tools) needs { Machine } fails { Failure } {
 
 test "tsrs host isolates batch requests, preserves both streams and returns the first error" {
     provide { Machine } { tools().tsrs_host_test()? }
+}
+
+fn Tools.tsrs_paths_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("tsrs_paths")?
+    let root = "$dir/in"
+    make_dir("$root/lib/src")?
+    make_dir("$dir/input")?
+    write_text("$root/lib/src/file.ts", "A")?
+    write_text("$dir/input/file.ts", "B")?
+    std.sys.Fs.symlink("$dir/input", "$root/lib/link") catch { e => fail problem(e) }
+    std.sys.Fs.symlink("$dir/input/file.ts", "$root/lib/src/link.ts") catch { e => fail problem(e) }
+    let wat = r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs" (func $fs (param i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs_take" (func $take (param i32)))
+        (memory 1)
+        (func (export "tsrs_input") (param i32) (result i32) (i32.const 32))"#
+    let checks = ""
+    let at = 4096u64
+    for (path, op, byte) in [
+        ("$root/lib/src/file.ts", 1i32, 102i32)
+        ("$root/lib/src/file.ts", 0i32, 65i32)
+        ("$root/lib/src/../src/file.ts", 0i32, -1i32)
+        ("$root/lib/link/file.ts", 0i32, -1i32)
+        ("$root/lib/src/link.ts", 1i32, -1i32)
+        ("$dir/input/file.ts", 0i32, -1i32)
+        ("$root/lib/src/file.ts\x00more", 1i32, -1i32)
+        ("$root/lib/src/file.ts", 6i32, -2i32)
+    ] {
+        wat.push("\n(data (i32.const $at) \"")
+        for b in std.bytes.of_str(path) { wat.push("\\${std.enc.hex_str([b])}") }
+        wat.push("\")")
+        checks.push("\n(local.set 0 (call 1 (i32.const $op) (i32.const $at) (i32.const ${path.len()})))")
+        if byte < 0 {
+            checks.push("\n(if (i32.gt_s (local.get 0) (i32.const $byte)) (then unreachable))")
+        } else {
+            checks.push("\n(if (i32.le_s (local.get 0) (i32.const 0)) (then unreachable)) (call 2 (i32.const 1024))")
+            checks.push("\n(if (i32.ne (i32.load8_u (i32.const 1024)) (i32.const $byte)) (then unreachable))")
+        }
+        at += path.len()
+    }
+    wat.push("\n(func (export \"tsrs_run\") (result i32) (local i32) (drop (call 0 (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 8))) $checks (i32.const 0)))")
+    let wasm = t.assemble("$dir/paths", wat)?
+    t.tsrs_prepare(dir, wasm, t.converter())?
+    if !watch(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))? { fail Failure { message: "building tsrs path test failed" } }
+    run(tsrs_request("$dir/app/app", root, ["--noEmit"]))?
+    assert read_text("$root/lib/src/file.ts")? == "A"
+}
+
+test "tsrs host confines reads to the project and rejects writes without a trap" {
+    provide { Machine } { tools().tsrs_paths_test()? }
 }
 
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
@@ -299,7 +352,7 @@ fn Tools.tsrs_run(t: Tools, words: Vec<str>) -> u8 needs { Machine } fails { Fai
     if result.status is .Code(rc) { rc } else { fail Failure { message: "tsrs terminated without an exit code" } }
 }
 
-fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Machine } fails { Failure } {
+fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference: str) needs { Machine } fails { Failure } {
     let pgo = options.contains("--pgo")
     let thin = options.contains("--thin")
     let full = options.contains("--full")
@@ -312,6 +365,10 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let matched = options.contains("--match-build")
+    let external = !reference.is_empty()
+    if external && (!against.is_empty() || !reference.starts_with("/") || !exists(reference)) {
+        fail Failure { message: "--reference expects an absolute executable path and excludes --against" }
+    }
     let no_check = options.contains("--noCheck")
     if no_check && (!options.contains("--sources") || options.contains("--parallel") || options.contains("--wasi-threads") || options.contains("--scheduling") || options.contains("--tsrs-fast")) {
         fail Failure { message: "--noCheck needs a source comparison or --sources --variants" }
@@ -419,11 +476,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         }
         return
     }
-    let compare = pgo || thin || full || diff
+    let compare = pgo || thin || full || diff || external
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
     let before = if matched { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
-    let blood = before.command(base, root)
+    let blood = if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
     let optimized = after.command(dir, root)
     if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
         t.build_converter()?
@@ -436,7 +493,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         if diff || !exists("$dir/app/main.blood") { t.tsrs_prepare(dir, wasm, t.converter())? }
         t.tsrs_binary(dir, after)?
     }
-    let control = if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
+    let control = if external { "reference" } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
     let label = if pgo || thin || full { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
@@ -455,6 +512,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
+    if external { report.push("The reference executable is `$reference`.\n\n") }
     if no_check { report.push("All source compilations use --noCheck. Elapsed time includes startup, file access, parsing, binding, global diagnostics and exit.\n\n") }
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")

@@ -14,7 +14,9 @@ priv fn check(root: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.En
     tsrs.set_root(mut i, root)
     let ptr = tsrs.tsrs_input(mut i, request.len().to_i32())
     tsrs.write_bytes(mut i, ptr, request)
-    tsrs.tsrs_run(mut i).to_u8()
+    let status = tsrs.tsrs_run(mut i).to_u8()
+    tsrs.close(move i)
+    status
   }
 }
 
