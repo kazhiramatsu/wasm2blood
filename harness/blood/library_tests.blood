@@ -423,6 +423,57 @@ test "strict host reads and writes stop at each memory's current size" {
     }
 }
 
+// The full instance script needs a linker. Test the first two consumers
+// unchanged against a fresh host with the same initial sizes and values as
+// the script. This checks imports within one instance, outside the spec count.
+test "distinct and repeated names in the instance script select all four kinds of state" {
+    provide { Machine } {
+        let t = tools()
+        let scripts = t.official_tests(["instance"], "instance_imports")?
+        assert scripts.len() == 1
+        let script = scripts[0]
+        let checked = 0u64
+        for n in 0..script.steps.len() {
+            let step = script.steps[n]
+            if step.kind != "module" { continue }
+            let .Some(wasm) = script.binary(step) else { fail Failure { message: "missing instance consumer" } }
+            let shape = outline(read_bytes(wasm)?)?
+            assert shape.imports.len() == 8
+            if shape.imports[0].module != "I1" { continue } // The last consumer needs aliases from the provider's exports.
+            let dir = t.scratch("instance_imports_$checked")?
+            let distinct = checked == 0
+            for i in 0..8u64 {
+                assert shape.imports[i].module == (if distinct && i % 2 == 1 { "I2" } else { "I1" })
+            }
+            run(program(t.converter(), [wasm, "--strict", "-o", "$dir/client"]))?
+            let stubs = "namespace client\n"
+            for name in ["I1", "I2"] {
+                if !distinct && name == "I2" { continue }
+                stubs.push("priv fn import_${name}_glob() -> i32 { 0 }\n")
+                stubs.push("priv fn import_${name}_tab() -> (i32, i32) { (10, 10000000) }\n")
+                stubs.push("priv fn import_${name}_mem() -> (i32, i32) { (1, 65536) }\n")
+            }
+            write_text("$dir/client/imports.blood", stubs)?
+            let library = read_text("$dir/client/lib.blood")?
+            let main = "namespace app\npub fn main() {\n  let i = client.new()\n"
+            for j in 1u64..5u64 {
+                let s = script.steps[n + j]
+                assert s.kind == "assert_return" && s.expected.len() == 1
+                let .Some(a) = s.action else { fail Failure { message: "missing consumer action" } }
+                let .Some(want) = s.expected[0].pattern() else { fail Failure { message: "missing consumer result" } }
+                assert a.kind == "invoke" && a.args.is_empty()
+                let .Some((_, tail)) = cut(library, "pub fn ${a.field}(") else { fail Failure { message: "missing export ${a.field}" } }
+                let catch_error = if tail.lines()[0].contains(" fails ") { " catch { _ => -1i32 }" } else { "" }
+                main.push("  let r$j = client.${a.field}(mut i)$catch_error\n  assert r$j == ${want.want.low}i32\n")
+            }
+            main.push("}\n")
+            run(program(t.build_workspace(dir, ["client"], main)?, []))?
+            checked += 1
+        }
+        assert checked == 2
+    }
+}
+
 test "a repeated wide table keeps references alive but only in its own instance" {
     provide { Machine } {
         let t = tools()
