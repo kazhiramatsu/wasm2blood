@@ -47,7 +47,7 @@ fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. With `--strict`, all three functions check the range against the current size of the selected memory. A zero-length range can start at the very end. See [Threads](#threads) to share memory between instances.
 - A Blood keyword or an export name already in use gets a trailing `_`, so `buf` becomes `buf_`. The converter shortens long names to fit Blood's 128-byte limit, including prefixes such as `set_` and any suffixes.
 - If the module uses WASI, you decide what it gets; see [below](#wasi).
-- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. The host supplies the implementation.
+- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. See the [tsrs example](#checking-typescript-projects-with-tsrs).
 - An exported global variable becomes a function that returns its value, and if it can change, there is another one that sets it: `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
 - Repeated imports of a function or an immutable global use one stub when the module, field and type agree. Distinct fields such as `v!` and `v?` get different stubs even though replacing punctuation would give both the name `v_`. If you have edited stubs for such a module, generate into an empty directory first and compare the names before moving over your changes.
@@ -396,6 +396,20 @@ calculator.free(mut lib)
 
 Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request. The callback ABI uses unsigned 32-bit pointers and lengths even when memory 0 has 64-bit addresses. In that case both the request and answer must start within the first 4 GiB. A reply that is too long to fit in a 32-bit length returns 0 without calling `wasm_alloc`.
 
+### Checking TypeScript projects with tsrs
+
+The [Build tsrs workflow](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/tsrs.yml) packages [tsrs 7.1.0](https://github.com/oxc-project/tsrs/tree/v7.1.0) for Linux ARM64 and x64. See [how to run the downloaded checker and how it compares with native tsrs](harness/TSRS.md).
+
+In a Linux GitHub Actions job, `./harness.sh tsrs-build` builds the archive. To check a project directly, set `PROJECT` to the absolute path of a fixed, trusted source tree. The [read-only host](harness/tsrs/imports.blood) rejects symbolic links below the root and parent traversal. The first invocation builds the checker if necessary.
+
+```sh
+./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
+BLOOD_THREADS=4 TSRS_FAST=1 ./harness.sh tsrs-run "$PROJECT" \
+    --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
+```
+
+Separate independent checks with `--blood-next`. The [Blood worker pool](harness/tsrs/main.blood) gives each check its own instance and returns results in request order. One check still uses a single worker. `TSRS_FAST` and the tsrs flag `--fast` select the type checker preset. Both examples keep the original Wasm allocator.
+
 ## Performance
 
 On our eight workloads, the generated code is faster than that of wasm2go v0.9.1 every time. It also needs less peak memory and executes fewer instructions. This holds for both modes of wasm2go: `-pure`, which writes Go source, and the default, which runs the Go compiler during translation and keeps its output as assembly.
@@ -617,20 +631,6 @@ The converter and its harness are both written in Blood, and there is no second 
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
 There is one known gap: the converter stops checking a function at the first instruction it does not support, so it misses errors after that point. Such functions are never translated.
-
-### Checking TypeScript projects with tsrs
-
-The manual [Build tsrs workflow](.github/workflows/tsrs.yml) packages [tsrs 7.1.0](https://github.com/oxc-project/tsrs/tree/v7.1.0) for Linux ARM64 and x64. In a GitHub Actions job, `./harness.sh tsrs-build` produces the package and `tsrs-run` builds on first use. Both use ThinLTO and PGO trained on TypeScript 5.9.3 declarations. See the [build instructions and measurements](harness/TSRS.md) for the native comparison and the effect of Rust and Wasm compiler options.
-
-```sh
-./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
-BLOOD_THREADS=4 TSRS_FAST=1 ./harness.sh tsrs-run "$PROJECT" \
-    --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
-```
-
-Set `PROJECT` to an absolute path to a fixed, trusted source tree. The [read-only host](harness/tsrs/imports.blood) rejects symbolic links and parent traversal. `TSRS_FAST` and the tsrs `--fast` flag control the type checker. Both runs keep the original Wasm allocator.
-
-Each `--blood-next` starts a separate request. The [worker pool](harness/tsrs/main.blood) gives each request its own instance and returns output and errors in request order. One request still uses a single checker. In a [four-locale comparison](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52917014433), four workers took 34.60 ms on ARM64 and 84.75 ms on x64, down from 80.80 and 141.60 ms with one worker.
 
 ## Development
 

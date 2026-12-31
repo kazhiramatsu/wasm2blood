@@ -1,23 +1,5 @@
 namespace harness
 
-test "split short segments across initializers but keep them in the same file" {
-    provide { Machine } {
-        let t = tools()
-        let dir = t.scratch("data_pieces")?
-        let wat = "(module (memory 1)"
-        for i in 0u64..129u64 { wat.push(" (data (i32.const $i) \"x\")") }
-        let made = t.translate(t.assemble("$dir/pieces", "$wat)")?, [])?
-        assert made.ok
-        let data = made.file("data_0.blood")
-        assert count(data, "namespace ") == 1 && made.file("data_1.blood").is_empty()
-        let chunks = data.split("priv fn data_")
-        assert chunks.len() == 3 && count(chunks[1], "unpack(mut m, ") == 128
-        assert chunks[2].contains("unpack(mut m, 128u64, 1u64, ")
-        let lib = made.file("lib.blood")
-        assert lib.contains("data_0(mut ") && lib.contains("data_1(mut ")
-    }
-}
-
 priv fn Tools.literal_test(t: Tools) needs { Machine } fails { Failure } {
     let dir = t.scratch("literal_data")?
     let expected = std.Vec.zeroed_u8(65536u64)

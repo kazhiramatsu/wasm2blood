@@ -17,7 +17,7 @@ jobs:
       - name: Compare the same modules under the same runner
         run: |
           sudo sysctl -w kernel.perf_event_paranoid=2
-          for ref in ac269ef b17854e HEAD; do
+          for ref in ac269ef HEAD; do
             echo "=== $ref ==="
             git restore --source="$ref" -- converter runtime
             ./harness.sh converter
@@ -25,9 +25,27 @@ jobs:
             cat target/harness/facts.tsv
             find target/harness/converted/esbuild-facts -name 'data_*.blood' | wc -l
             ./harness.sh speed --rounds 3
-            if [ "$ref" = b17854e ]; then
-              cp -R target/harness/converted/esbuild-facts "$RUNNER_TEMP/grouped"
-            fi
           done
-          diff -qr "$RUNNER_TEMP/grouped" target/harness/converted/esbuild-facts
-      - run: ./harness.sh check
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Build and check the package
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs-build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsrs-linux-${{ runner.arch }}
+          path: target/harness/tsrs-wasm2blood-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0

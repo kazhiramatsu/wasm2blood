@@ -203,20 +203,20 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     shuffles.sort_unstable()
     shuffles.dedup()
     let data: Vec<Piece> = []
-    let initializers = split_data(m, wasm, options.shared, mut data)
+    let data_files = split_data(m, wasm, options.shared, mut data)
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
         shared_with: options.shared_with.clone(), shared_indices
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
-        state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, initializers, imports, groups
+        state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
 }
 
 // ---- third step: write files ----
 
 @derive(Copy)
-priv enum Job { Manifest, Runtime, Library, Wasi, Callbacks, Imports, Data { file: u32, funcs: Span }, Code { file: u32, funcs: Span } }
+priv enum Job { Manifest, Runtime, Library, Wasi, Callbacks, Imports, Data { file: u32 }, Code { file: u32, funcs: Span } }
 
 priv fn Job.name(job: Job) -> str {
     match job {
@@ -226,7 +226,7 @@ priv fn Job.name(job: Job) -> str {
         .Wasi => "wasi.blood"
         .Callbacks => "callbacks.blood"
         .Imports => "imports.blood"
-        .Data { file, .. } => "data_$file.blood"
+        .Data(file) => "data_$file.blood"
         .Code { file, .. } => "code_$file.blood"
     }
 }
@@ -251,12 +251,8 @@ priv fn all_jobs(p: Plan, wasm: [u8]) -> Jobs {
         for i in run.at..run.at + run.len { size += sizes[i] }
         if size > 0 { all.add(.Code { file, funcs: Span { at: imported + run.at, len: run.len } }, size) }
     }
-    // Keep small initializers together. Many Wasm segments contain only
-    // a few bytes, so also budget one line of source for each piece.
-    sizes.clear()
-    for init in p.initializers { sizes.push(init.size + (init.pieces.len.to_u64() + 1) * 64) }
-    let data = split_by_size(sizes, DATA_FILE)
-    for file in 0..data.len().to_u32() { all.add(.Data { file, funcs: data[file] }, DATA_FILE / 32) }
+    // Data takes far less time per byte than code.
+    for file in 0..p.data_files.len().to_u32() { all.add(.Data { file }, DATA_FILE / 32) }
     all.add(.Library, 4096 + p.module.table.len() * 4)
     all.add(.Runtime, 1024)
     all.add(.Manifest, 1024)
@@ -293,10 +289,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
             .Wasi => write_wasi(mut emit.out, p, wasm)
             .Callbacks => write_callbacks(mut emit.out, p, wasm)
             .Imports => write_imports(mut emit.out, p, wasm)
-            .Data { funcs, .. } => {
-                write_header(mut emit.out, p.name)
-                for i in funcs.at..funcs.at + funcs.len { write_data(mut emit.out, p, wasm, i) }
-            }
+            .Data(file) => write_data(mut emit.out, p, wasm, file)
             .Code { funcs, .. } => {
                 // Enough for nearly every file. Memory that is not written to costs nothing.
                 emit.out.reserve(all.sizes[index] * 8 + 4096)
