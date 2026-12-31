@@ -7,6 +7,8 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   runtimes [NAME]                download the other runtimes that `measure` compares with, or one of them
   blood [--update]               is there a newer release of Blood? Pins it if asked to
   converter                      build the converter
+  tsrs-build [--from-source | --simd128] [--wasm-only]
+                                 package tsrs on Linux in GitHub Actions
   tsrs-run ROOT --noEmit ARGS    check a TypeScript project on GitHub Actions, --blood-next separates jobs
   check                          types, lints and all tests but the following two
   spec [--mode MODE] [FILE...]   run the official WebAssembly tests and those in tests/scripts, or only the named files
@@ -89,6 +91,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "tsrs-build" => t.package_tsrs(rest)?
         "tsrs-run" => return t.tsrs_run(rest)?
         "check" => return verdict(t.check()?)
         "spec" => {
