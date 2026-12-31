@@ -1,0 +1,51 @@
+name: Compare sign handling in vector rounding to nearest even
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name\|CPU part' /proc/cpuinfo
+          grep -m1 'flags\|Features' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          if [ "$(uname -m)" = "x86_64" ]; then sudo apt-get install -y --no-install-recommends valgrind; fi
+      - name: Check the generated instructions for each workload
+        run: |
+          back=4
+          for name in before early last delta; do
+            git restore --source="HEAD~$back" -- runtime converter
+            back=$((back-1))
+            echo "Building $name"
+            ./harness.sh build-mask "$name"
+            host="${name}host"
+            if [ "$name" = before ]; then host=native; fi
+            BLOOD_CPU=native ./harness.sh build-mask "$host"
+            for variant in "$name" "$host"; do
+              at="target/harness/tests/loop_${variant}_nearest"
+              objdump -d --no-show-raw-insn "$at/app/app" | sed '1,4d' > "$at/code.asm"
+              sha256sum "$at/code.asm"
+              echo "$variant instructions"
+              grep -Ec "roundp|frintn|vrndscale" "$at/code.asm" || :
+            done
+          done
+      - name: Rotate program order and check answers and instruction counts
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rounding-${{ matrix.os }}
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_*/*/code_*.blood
+          retention-days: 2
