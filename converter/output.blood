@@ -69,7 +69,7 @@ pub struct Plan {
     restructure: bool
     collect_often: bool
     data: Vec<Piece>
-    data_files: Vec<DataFile>
+    initializers: Vec<DataInit>
     /// What the functions for the imports are called.
     imports: Vec<str>
     /// Functions that hand over to each other with tail calls.
@@ -534,12 +534,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str("  table_init(mut g.t${s.table}, ${if s.computed { "l" } else { "ITEMS_" }}$i, ${s.items.len}i32, $at, 0i32, ${s.items.len}i32)\n")
     }
     if p.shared {
-        if !p.data_files.is_empty() { out.push_str("  assert install_data(mut mem, mut g)\n") }
+        if !p.initializers.is_empty() { out.push_str("  assert install_data(mut mem, mut g)\n") }
     } else {
         let many_offsets = write_offsets(mut out, p, wasm)
-        for i in 0..p.data_files.len() {
+        for i in 0..p.initializers.len() {
             out.push_str("  data_$i(mut ")
-            match p.data_files[i].into {
+            match p.initializers[i].into {
                 .Memory(memory) => out.push_str("${p.module.memory_name(memory)})\n")
                 .Passive => out.push_str("g.passive)\n")
                 .Segment(s) => out.push_str("${p.module.memory_name(p.module.data[s].memory)}${p.module.segment_slice(s, many_offsets)})\n")
@@ -555,7 +555,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.shares(i) { out.push_str("pub fn memory_pages_$i(i: Instance) -> i32 { i.g.shared${p.handle_suffix(i)}.pages() }\n\n") }
         else { p.write_accessors(mut out, i, p.module.memories[i].wide) }
     }
-    if p.shared && !p.data_files.is_empty() { write_install_data(mut out, p, wasm) }
+    if p.shared && !p.initializers.is_empty() { write_install_data(mut out, p, wasm) }
     if p.module.heap { out.push_str(HOLDERS) }
     if p.shared {
         out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
@@ -575,15 +575,15 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
 }
 
 /// In a shared instance an earlier write survives a later failure. A
-/// checked segment can span several generated files. Check it once,
+/// checked segment can span several initializers. Check it once,
 /// including an empty segment, before copying any of its pieces.
 priv fn write_install_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("priv fn install_data(mut mem: [u8], mut g: G) -> bool {\n")
     let first = 0u64
-    while first < p.data_files.len() {
-        let into = p.data_files[first].into
+    while first < p.initializers.len() {
+        let into = p.initializers[first].into
         let end = first + 1
-        while end < p.data_files.len() && p.data_files[end].into == into { end += 1 }
+        while end < p.initializers.len() && p.initializers[end].into == into { end += 1 }
         let target = p.shared_target(into)
         let dest = ""
         if into is .Segment(s) {
@@ -1065,7 +1065,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         }
         if p.shared_to_slice() { reserve_after(mut names, SHARED_SLICE, "fn ") }
         if wasi && p.shares(0) { reserve_after(mut names, WASI_SHARED, "priv fn ") }
-        if !p.data_files.is_empty() { let _ = names.insert(hash_of("install_data")) }
+        if !p.initializers.is_empty() { let _ = names.insert(hash_of("install_data")) }
         for name in ["new_in", "close_instance", "release_instance"] { let _ = names.insert(hash_of(name)) }
     }
     for name in ["Callbacks", "Wasi", "Directory", "WasiFile", "WasiKind", "WasiPath", "WasiStat", "close_files", "LEN", "G", "Instance", "Exception", "Thrown", "NO_EXCEPTION", "new", "bytes", "read_bytes", "write_bytes", "memory_pages"] { let _ = names.insert(hash_of(name)) }
@@ -1116,13 +1116,13 @@ priv fn write_escaped(mut out: std.bytes.Bytes, name: str) {
 @derive(Copy)
 pub struct Piece { at: u64, bytes: Span, clear: bool = false }
 
-/// What a file of data is for: a memory, `G.passive`, or one segment checked when the instance is created.
+/// The target of a data initializer: a memory, `G.passive`, or one segment checked when the instance is created.
 @derive(Copy, Eq)
 pub enum Into { Memory(u32), Passive, Segment(u32) }
 
-/// A run of pieces.
+/// A run of pieces written by one function. Short functions can share a file.
 @derive(Copy)
-pub struct DataFile { pieces: Span, into: Into }
+pub struct DataInit { pieces: Span, into: Into, size: u64 = 0 }
 
 /// Split at every run-time check. Even a known address can depend
 /// on the current size of an imported memory.
@@ -1133,9 +1133,9 @@ priv fn Module.data_target(m: Module, i: u64, shared: bool) -> Into {
     .Memory(d.memory)
 }
 
-/// All pieces, and which of them go into which file. The order of the active segments matters, as they may overlap.
-fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Vec<DataFile> {
-    let files: Vec<DataFile> = []
+/// All pieces, and which of them go into each function. The order of the active segments matters, as they may overlap.
+fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Vec<DataInit> {
+    let inits: Vec<DataInit> = []
     // Active segments can overlap. Beyond this offset the memory is still
     // fresh unless a host or a worker could already have written to it.
     let written = Vec.filled(m.memories.len(), 0u64)
@@ -1162,19 +1162,19 @@ fn split_data(m: Module, wasm: [u8], shared: bool, mut pieces: Vec<Piece>) -> Ve
                 i += 1
             }
             if shared && into is .Segment(_) && first == pieces.len().to_u32() {
-                files.push(DataFile { pieces: Span { at: first, len: 0 }, into })
+                inits.push(DataInit { pieces: Span { at: first, len: 0 }, into })
             }
             let size: u64 = 0
             for n in first..pieces.len().to_u32() {
                 size += if pieces[n].clear { ZERO_RUN } else { pieces[n].bytes.len.to_u64() }
-                if size < DATA_FILE && n + 1 < pieces.len().to_u32() { continue }
-                files.push(DataFile { pieces: Span { at: first, len: n + 1 - first }, into })
+                if size < DATA_FILE && n + 1 - first < 128 && n + 1 < pieces.len().to_u32() { continue }
+                inits.push(DataInit { pieces: Span { at: first, len: n + 1 - first }, into, size })
                 first = n + 1
                 size = 0
             }
         }
     }
-    files
+    inits
 }
 
 /// Splits a segment at long runs of zeros, which fresh memory already contains, and at the size of a literal.
@@ -1211,10 +1211,9 @@ priv fn skip_zeros(bytes: [u8], from: u64, end: u64) -> u64 {
     at
 }
 
-fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], file: u32) {
-    write_header(mut out, p.name)
-    out.push_str("priv fn data_$file(mut m: [u8]) {\n")
-    for piece in p.data_files[file].pieces.of(p.data) {
+fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], index: u32) {
+    out.push_str("priv fn data_$index(mut m: [u8]) {\n")
+    for piece in p.initializers[index].pieces.of(p.data) {
         // There may be a hundred thousand pieces, so no string is built for each.
         if piece.clear {
             out.push_str("  std.slice.fill(mut m[")
