@@ -1,9 +1,9 @@
 
-// Take two locks in the same order for both directions of a transfer.
+// The serial numbers captured at attachment put the locks in the same
+// order for both directions of a transfer.
 // A second index can also refer to the same memory. Then use a single
 // lock and the normal overlap-safe copy within one memory.
-priv fn copy_shared(to: SharedMemory, from: SharedMemory, d: i32, s: i32, n: i32) {
-  let (dst, src) = (to.serial(), from.serial())
+priv fn copy_shared(to: SharedMemory, from: SharedMemory, d: i32, s: i32, n: i32, dst: u64, src: u64) {
   if dst == src { copy_in(to, d, s, n) }
   else if dst < src { copy_ordered(to, from, d, s, n, true) }
   else { copy_ordered(from, to, d, s, n, false) }

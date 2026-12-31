@@ -235,6 +235,15 @@ Use `--shared` only when workers need to see the same bytes. Even with one worke
 A branch to a Wasm `block` exits it. The first unconditional accesses inside the block can therefore use the same lock as the accesses just before it. For the two decompressions, this reduced lock acquisitions from 966,155 to 876,424. Over 21 runs per version, median time fell from 23.08 to 21.38 ms on [Linux ARM64](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763335179) and from 13.62 to 12.54 ms on an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52897277870/job/163763334856). On ARM64 the instruction count fell from 166.19 to 156.85 million.
 
 <details>
+<summary>Copying between shared memories and updating a second counter</summary>
+
+The converter records the order in which to take the locks when attaching the memories. For 200,000 copies of four bytes from a shared memory32 to a shared memory64, median time over 21 runs fell from 19.01 to 9.68 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899746963/job/163771372918) and from 14.47 to 6.61 ms on an [EPYC 7763](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899746963/job/163771373018). The N2 retired 101.18 and 58.98 million instructions respectively. The effect on 2,048 copies of 128 KiB was smaller, from 4.56 to 4.46 ms on the N2.
+
+In a separate test with two shared memories, the workers ran the counter in memory 1. Grouping consecutive accesses to that memory reduced the median for 65,536 updates by two workers from 66.64 to 2.28 ms on a [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768974297), with 117.94 and 4.67 million instructions. On an [EPYC 9V74](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52899019156/job/163768973979) the median fell from 20.36 to 1.16 ms. Each version ran 21 times on the same runner.
+
+</details>
+
+<details>
 <summary>Grouping conditional branches and borrowing the visible bytes</summary>
 
 The converter counts a conditional inside a group as part of the same lock. In a [counted run](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52891393811/job/163743982405), this freed room for more groups in large functions and reduced lock acquisitions for the two decompressions from 1,325,491 to 966,155. The table gives medians over 21 runs of each version. On the N2, the instruction count fell from 204.64 to 166.19 million.
