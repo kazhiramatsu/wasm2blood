@@ -40,30 +40,20 @@ jobs:
           free -h
           node --version
       - uses: actions/cache@v6
-        id: control
         with:
-          path: target/harness/tsrs-control/app/app
-          key: tsrs-7.1.0-llvm18-release-bc90079-${{ runner.arch }}
-      - uses: actions/checkout@v7
-        if: steps.control.outputs.cache-hit != 'true'
-        with:
-          ref: bc90079f6ede39146bd50df783150c5d1f4c4575
-          path: control
-          persist-credentials: false
-      - if: steps.control.outputs.cache-hit != 'true'
-        working-directory: control
-        run: ./harness.sh converter
-      - uses: actions/cache@v6
-        with:
-          path: target/harness/tsrs-bench/app/app
-          key: tsrs-7.1.0-llvm18-release-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+          path: |
+            target/harness/tsrs-bench/app/pgo
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train.profdata
+            target/harness/tsrs-bench/train.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
           clang --version
           llvm-profdata --version
           valgrind --version
-          ./harness.sh tsrs --against "$PWD/control/target/converter/wasm2blood" --rounds 24
+          ./harness.sh tsrs --pgo --thin --rounds 24
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

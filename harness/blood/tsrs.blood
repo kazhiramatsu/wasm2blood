@@ -44,9 +44,32 @@ priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs 
         }
     }
     say("tsrs data initializers: $parts")
+    tsrs_hot_functions(dir, package)?
     write_text("$package/lib.blood", lib.replace("struct G { priv pages:", "struct G { priv staged: Vec<u8> = [], priv root: str = \"\", priv pages:"))?
     write_text("$package/imports.blood", read_text(t.at("harness/tsrs/imports.blood"))?)?
     let _ = t.prepare_workspace(dir, ["tsrs"], read_text(t.at("harness/tsrs/main.blood"))?)?
+}
+
+// Inspect the frequently executed functions in the training profile before
+// changing code generation. The WASI binary has no function names.
+priv fn tsrs_hot_functions(dir: str, package: str) needs { std.sys.Fs } fails { Failure } {
+    let text = ""
+    let hot: Vec<u32> = [3070, 7874, 2500, 2857, 7116, 1429, 2832, 2389, 2722]
+    for file in names(package) {
+        if !file.starts_with("code_") || !file.ends_with(".blood") { continue }
+        let keep = false
+        for line in read_text("$package/$file")?.lines() {
+            if line.contains("priv fn ") {
+                keep = false
+                if cut(line, "priv fn x") is .Some((_, tail)) && cut(tail, "(") is .Some((n, _)) {
+                    let index = std.num.parse_u32(n) catch { _ => 0u32 }
+                    keep = index >= 8650 || hot.contains(index)
+                }
+            }
+            if keep { text.push("$line\n") }
+        }
+    }
+    write_text("$dir/hot.profile.txt", text)?
 }
 
 priv fn Tools.tsrs_compile(t: Tools, dir: str, exe: str, flags: Vec<str>) needs { Machine } fails { Failure } {
@@ -70,10 +93,37 @@ priv fn Tools.tsrs_profile(t: Tools, dir: str) needs { Machine } fails { Failure
     let summary = output(program("llvm-profdata", ["show", "--topn=40", "$dir/train.profdata"]))?
     say(summary)
     write_text("$dir/train.profile.txt", summary)?
-    t.tsrs_compile(dir, "pgo", ["--pgo", "use=$dir/train.profdata"])?
 }
 
-fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } fails { Failure } {
+@derive(Copy)
+priv struct TsrsBuild { pgo: bool = false, thin: bool = false }
+
+priv fn TsrsBuild.exe(b: TsrsBuild) -> str {
+    if b.thin { return if b.pgo { "pgo-thin" } else { "thin" } }
+    if b.pgo { "pgo" } else { "app" }
+}
+
+priv fn TsrsBuild.command(b: TsrsBuild, dir: str, root: str) -> Program {
+    program("$dir/app/${b.exe()}", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
+}
+
+priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fails { Failure } {
+    if exists("$dir/app/${b.exe()}") { return }
+    let flags: Vec<str> = []
+    if b.pgo {
+        // Both sides of a ThinLTO comparison consume exactly the same profile.
+        if !exists("$dir/train.profdata") { t.tsrs_profile(dir)? }
+        flags.push("--pgo")
+        flags.push("use=$dir/train.profdata")
+    }
+    if b.thin {
+        flags.push("--lto")
+        flags.push("thin")
+    }
+    t.tsrs_compile(dir, b.exe(), flags)?
+}
+
+fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, thin: bool, against: str) needs { Machine } fails { Failure } {
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
     let dir = t.programs("tsrs-bench")
@@ -94,29 +144,29 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
     let diff = !against.is_empty()
-    let compare = pgo || diff
+    let compare = pgo || thin || diff
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
-    let blood = program("$base/app/app", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
-    let exe = if pgo { "pgo" } else { "app" }
-    let optimized = program("$dir/app/$exe", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
+    let before = TsrsBuild { pgo: thin && pgo && !diff }
+    let after = TsrsBuild { pgo, thin }
+    let blood = before.command(base, root)
+    let optimized = after.command(dir, root)
     if diff && !exists(blood.path) {
         t.tsrs_prepare(base, wasm, against)?
-        t.tsrs_compile(base, "app", [])?
+        t.tsrs_binary(base, before)?
     }
     if !exists(blood.path) || !exists(optimized.path) {
         t.build_converter()?
         t.tsrs_prepare(dir, wasm, t.converter())?
-        if !diff && !exists(blood.path) { t.tsrs_compile(dir, "app", [])? }
-        if !exists(optimized.path) {
-            if pgo { t.tsrs_profile(dir)? } else { t.tsrs_compile(dir, "app", [])? }
-        }
+        if !diff { t.tsrs_binary(dir, before)? }
+        t.tsrs_binary(dir, after)?
     }
-    let label = if pgo { "pgo" } else { "candidate" }
+    let control = if before.pgo { "pgo" } else { "wasm2blood" }
+    let label = if pgo || thin { after.exe() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
     engines.push(Engine { name: "tsrs-1", program: single })
-    engines.push(Engine { name: "wasm2blood", program: blood })
+    engines.push(Engine { name: control.clone(), program: blood })
     if compare {
         engines.push(Engine { name: label.clone(), program: optimized })
     } else {
@@ -154,7 +204,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"
     if pgo { ratios.push("PGO training uses typescript@5.9.3/lib/typescript.d.ts only.\n\n") }
     if compare {
-        ratios.push("| Project | $label / wasm2blood | wasm2blood / tsrs-1 | $label / tsrs-1 |\n")
+        ratios.push("| Project | $label / $control | $control / tsrs-1 | $label / tsrs-1 |\n")
     } else {
         ratios.push("| Project | wasm2blood / tsrs | wasm2blood / tsrs-1 | Node / wasm2blood |\n")
     }
@@ -194,7 +244,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
             flags.push(entry.clone())
             tsrs_verify(dir, name, entry, minimum, flags, engines)?
         }
-        let wanted = if startup { version.clone() } else { "" }
+        let wanted = if startup { version } else { "" }
         let times: Vec<Vec<Usage>> = []
         for _ in engines { times.push([]) }
         for r in 0..rounds {
@@ -235,13 +285,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
         write_text("$dir/times.tsv", log)?
         write_text("$dir/summary.md", "$report$ratios$paired$counts")?
         if compare {
-            let before = tsrs_instructions(dir, name, engines[1], flags, wanted, times[1], x64)?
-            let after = tsrs_instructions(dir, name, engines[2], flags, wanted, times[2], x64)?
+            let previous = tsrs_instructions(dir, name, engines[1], flags, wanted, times[1], x64)?
+            let current = tsrs_instructions(dir, name, engines[2], flags, wanted, times[2], x64)?
             if counts.is_empty() {
                 let method = if x64 { "Separate Cachegrind runs, guest instructions in millions. No instrumentation during timing." } else { "Median user-mode instructions retired per run, in millions." }
-                counts.push("\n$method\n\n| Project | wasm2blood | $label | $label / wasm2blood |\n|---|---:|---:|---:|\n")
+                counts.push("\n$method\n\n| Project | $control | $label | $label / $control |\n|---|---:|---:|---:|\n")
             }
-            counts.push("| $name | ${fixed(before, 2)} | ${fixed(after, 2)} | ${fixed(after / before, 3)}× |\n")
+            counts.push("| $name | ${fixed(previous, 2)} | ${fixed(current, 2)} | ${fixed(current / previous, 3)}× |\n")
         }
     }
     report.push("${ratios}| Geometric mean (type checks) |")
@@ -353,7 +403,7 @@ priv fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<st
     let files: Vec<str> = []
     for e in engines {
         let p = e.program.clone().with(flags)
-        let got = finish(p.clone())?
+        let got = finish(p)?
         if !got.ok || !got.out.is_empty() || !got.err.is_empty() {
             write_text("$dir/$name.diagnostics.txt", "${got.out}${got.err}")?
             fail Failure { message: "$name ${e.name}: expected no diagnostics, got ${got.code} ${got.out}${got.err}" }
