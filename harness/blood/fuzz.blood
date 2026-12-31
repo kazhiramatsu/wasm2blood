@@ -267,13 +267,15 @@ priv fn add_layout(mut steps: Vec<Step>, original: [Step], name: str) {
     }
 }
 
-/// Replay each eligible memory separately, then all of them together.
+/// Share each eligible memory separately, all of them and all but one.
+/// This covers every nonempty subset of the generator's one to three
+/// memories and keeps the replay count linear even for larger inputs.
 /// Leave the original binary intact so other modes can replay it too.
 fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     remove(dir)?
     make_dir(dir)?
     let tests: Vec<Test> = []
-    let (count, mixed, later, together) = (0u64, 0u64, 0u64, 0u64)
+    let (count, mixed, later, together, except) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for one in all {
         let steps: Vec<Step> = []
         let start = 0u64
@@ -296,15 +298,31 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
                 write_bytes("$dir/$name", wasm)?
                 wasm[at] = flags
                 add_layout(mut steps, one.steps[first..start], name)
-                eligible.push(at)
+                eligible.push(i)
                 if i > 0 { later += 1 }
             }
             if eligible.len() > 1 {
                 let name = "all-${file_name(path)}"
-                for at in eligible { wasm[at] = wasm[at] | 2 }
+                for i in eligible {
+                    let at = shape.memories[i].at
+                    wasm[at] = wasm[at] | 2
+                }
                 write_bytes("$dir/$name", wasm)?
                 add_layout(mut steps, one.steps[first..start], name)
                 together += 1
+            }
+            // With two memories, each of these would duplicate a single.
+            if eligible.len() > 2 {
+                for i in eligible {
+                    let at = shape.memories[i].at
+                    let name = "except-$i-${file_name(path)}"
+                    let flags = wasm[at]
+                    wasm[at] = flags ^ 2
+                    write_bytes("$dir/$name", wasm)?
+                    wasm[at] = flags
+                    add_layout(mut steps, one.steps[first..start], name)
+                    except += 1
+                }
             }
             if !eligible.is_empty() {
                 count += 1
@@ -315,7 +333,8 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
     }
     say("$count modules with one shared memory, including $mixed with private memories")
     say("$later layouts share a memory other than memory 0")
-    say("$together additional layouts share several memories at once")
+    say("$together additional layouts share all eligible memories together")
+    say("$except additional layouts leave one eligible memory private")
     tests
 }
 
