@@ -34,6 +34,12 @@ priv fn captured(root: str, flags: Vec<str>, env: Vec<(str, str)>) -> Reply need
   }
 }
 
+priv fn replay(reply: Reply) -> bool needs { std.sys.Stdio } {
+  if !reply.out.is_empty() { std.sys.Stdio.write_out(reply.out) catch { _ => return false } }
+  if !reply.err.is_empty() { std.sys.Stdio.write_err_bytes(reply.err) catch { _ => return false } }
+  true
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
   let root = std.sys.Env.var("TSRS_BENCH_ROOT") ?? ""
   if !root.starts_with("/") || root.len() < 2 {
@@ -41,8 +47,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys
     return 1
   }
   let args = std.os.args()
-  if args.is_empty() || args[0] != "--blood-batch" { return check(root, args) }
   let env = std.sys.Env.vars()
+  // Use the same service providers for both paths. Blood specializes the
+  // guest for its providers, so the single check also trains the worker code.
+  if args.is_empty() || args[0] != "--blood-batch" {
+    let reply = captured(root, args, env)
+    return if replay(reply) { reply.code } else { 1u8 }
+  }
   let trace = std.sys.Env.var("TSRS_BENCH_TRACE") == .Some("1")
   let jobs: Vec<Vec<str>> = []
   let job: Vec<str> = []
@@ -66,8 +77,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys
     for reply in replies {
       if code == 0 { code = reply.code }
       if trace { std.sys.Stdio.eprintln("blood-worker\t${std.tasks.Tasks.width()}\t${reply.thread}\t${reply.code}") }
-      if !reply.out.is_empty() { std.sys.Stdio.write_out(reply.out) catch { _ => return 1 } }
-      if !reply.err.is_empty() { std.sys.Stdio.write_err_bytes(reply.err) catch { _ => return 1 } }
+      if !replay(reply) { return 1 }
     }
     code
   }

@@ -108,7 +108,7 @@ fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
     let hot: Vec<u32> = [
         2599, 2979, 2577, 1429, 2363, 1963, 2644, 2338, 3255, 2955, 2389, 1990, 2457, 2866, 4135
         1405, 2373, 2152, 7874, 2115, 2293, 1503, 3638, 3631, 3070, 2693, 2724, 4202, 3632, 3226
-        2278, 2990, 2718, 2723, 2292, 3024, 3056, 2704, 1962, 2500, 3677, 7109, 7834, 8677
+        2278, 2990, 2718, 2723, 2292, 3024, 3056, 2704, 1962, 2500, 3677, 7109, 7834, 8677, 2157
     ]
     let package = "$dir/tsrs"
     if exists(package) {
@@ -130,6 +130,11 @@ fn tsrs_hot_code(dir: str, p: Program) needs { Machine } fails { Failure } {
         write_text("$dir/hot.profile.txt", text)?
     }
     let symbols = output(program("llvm-nm", ["--defined-only", "--print-size", p.path.clone()]))?
+    let dispatchers = ""
+    for line in symbols.lines() {
+        if line.contains("tsrs_tsrs.xci") { dispatchers.push("$line\n") }
+    }
+    write_text("$dir/dispatchers.profile.txt", dispatchers)?
     let wanted: Vec<str> = []
     for line in symbols.lines() {
         if cut(line, "tsrs_tsrs.x") is .Some((_, suffix)) {
