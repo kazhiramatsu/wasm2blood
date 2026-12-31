@@ -1498,7 +1498,7 @@ priv fn group_item(ir: Arena, id: NodeId, memory: u32) -> GroupItem {
     .Stop
 }
 
-priv struct LockRange { left: u32, accesses: u32, memory: u32 }
+priv struct LockRange { left: u32, accesses: u32, rank: u32, memory: u32 }
 
 /// Both arms must reach their end without leaving the group. Charge both
 /// against the limit, even though at most one of them will run.
@@ -1506,17 +1506,23 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     if r.left == 0 { return false }
     r.left -= 1
     match group_item(ir, id, r.memory) {
-        .Access => { r.accesses += 1; return true }
+        .Access => { r.accesses += 1; r.rank += 1; return true }
         .Local => return true
         .Stop => ()
     }
     let n = ir.get(id)
     if n.kind != IF || depth == 0 || !local_operand(ir, node_id(n.a)) { return false }
-    for arm in [list_id(n.b), list_id(n.c)] {
-        for i in 0..ir.count(arm) {
-            if !r.include(ir, ir.item(arm, i), depth - 1) { return false }
-        }
+    let start = r.rank
+    for i in 0..ir.count(list_id(n.b)) {
+        if !r.include(ir, ir.item(list_id(n.b), i), depth - 1) { return false }
     }
+    let a = r.rank - start
+    r.rank = start
+    for i in 0..ir.count(list_id(n.c)) {
+        if !r.include(ir, ir.item(list_id(n.c), i), depth - 1) { return false }
+    }
+    let b = r.rank - start
+    r.rank = start + std.num.min(a, b)
     true
 }
 
@@ -1524,13 +1530,13 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
 /// checked the entire next statement, including any nested conditions.
 priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32) {
     if !(group_item(ir, ir.item(list, first), e.shift) is .Access) { return (first, 0) }
-    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, memory: e.shift }
-    let (stop, accesses) = (first + 1, 1u32)
+    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, rank: 1, memory: e.shift }
+    let (stop, accesses, rank) = (first + 1, 1u32, 1u32)
     for i in first + 1..ir.count(list) {
         if !range.include(ir, ir.item(list, i), depth) { break }
-        if range.accesses != accesses { stop = i + 1; accesses = range.accesses }
+        if range.accesses != accesses { stop = i + 1; accesses = range.accesses; rank = std.num.max(2u32, range.rank) }
     }
-    (stop, accesses)
+    (stop, rank)
 }
 
 /// A direct borrow of the visible bytes needs only one block expansion
