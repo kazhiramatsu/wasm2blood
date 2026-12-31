@@ -1322,6 +1322,20 @@ fn Emit.infix(mut e: Emit, ir: Arena, a: NodeId, op: str, b: NodeId) {
     e.value(ir, b)
 }
 
+/// With AVX-512 LLVM can turn a reduction over independent tables into
+/// a series of gathers. Leave each address separate for the load units.
+priv fn table_reads(ir: Arena, a: NodeId, b: NodeId) -> bool {
+    let (left, right) = (ir.get(a), ir.get(b))
+    if left.kind != 0x73 || right.kind != 0x28 { return false }
+    let (x, y) = (ir.get(node_id(left.a)), ir.get(node_id(left.b)))
+    if x.kind != 0x28 || y.kind != 0x28 || x.a == y.a || x.a == right.a || y.a == right.a { return false }
+    for load in [x, y, right] {
+        let op = ir.get(node_id(load.b)).kind
+        if op != 0x71 && op != 0x74 { return false } // masked or scaled index
+    }
+    true
+}
+
 priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
     if op >= 0x92 {
         let wide = op >= 0xa0
@@ -1374,7 +1388,7 @@ priv fn Emit.binary(mut e: Emit, ir: Arena, op: u32, a: NodeId, b: NodeId) {
         e.put(")")
         e.signed(wide)
     } else {
-        e.put("(")
+        e.put(if e.x64 && op == 0x73 && table_reads(ir, a, b) { "std.i32.black_box(" } else { "(" })
         e.infix(ir, a, OPERATORS[index], b)
         e.put(")")
     }
