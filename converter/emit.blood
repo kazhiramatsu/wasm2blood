@@ -1494,8 +1494,8 @@ priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
 
 priv struct LockRange { left: u32, accesses: u32 }
 
-/// Both arms must reach their end without leaving the group. Charge both
-/// against the limit, even though at most one of them will run.
+/// Each arm must reach its end without leaving the group. Charge the
+/// larger number of statements, since at most one arm can run.
 priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -> bool {
     if r.left == 0 { return false }
     r.left -= 1
@@ -1506,10 +1506,16 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     }
     let n = ir.get(id)
     if n.kind != IF || depth == 0 || !local_operand(ir, node_id(n.a)) { return false }
-    for arm in [list_id(n.b), list_id(n.c)] {
-        for i in 0..ir.count(arm) {
-            if !r.include(ir, ir.item(arm, i), depth - 1) { return false }
-        }
+    let other = LockRange { left: r.left, accesses: r.accesses }
+    if !r.arm(ir, list_id(n.b), depth - 1) || !other.arm(ir, list_id(n.c), depth - 1) { return false }
+    r.left = std.num.min(r.left, other.left)
+    r.accesses = std.num.max(r.accesses, other.accesses)
+    true
+}
+
+priv fn LockRange.arm(mut r: LockRange, ir: Arena, list: ListId, depth: u32) -> bool {
+    for i in 0..ir.count(list) {
+        if !r.include(ir, ir.item(list, i), depth) { return false }
     }
     true
 }
