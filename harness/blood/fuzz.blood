@@ -235,6 +235,11 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
                 remove(cases[n].wasm)?
                 continue
             }
+            if found >= 216 && found < 240 {
+                let rows = answered[n].out.trim().split("\n")
+                let last = if rows.is_empty() { "no reply" } else { rows[rows.len() - 1].clone() }
+                say("Case $found ${file_name(cases[n].wasm)} ${more.len()} steps, ${rows.len()} replies, last $last")
+            }
             for s in more {
                 let own = s.clone()
                 own.line = steps.len() + 1
