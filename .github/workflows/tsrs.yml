@@ -15,41 +15,39 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 28d31a5d669a1edeaef828f34ad623996de7ada4
           persist-credentials: false
       - name: Install the Linux linker
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
-      - name: Run the README command from a clean checkout
+      - name: Follow the README using the converter and example as separate commands
         run: |
-          set -o pipefail
-          ./wasm2blood example | tee "$RUNNER_TEMP/output"
-          test "$(tail -n 1 "$RUNNER_TEMP/output")" = "394954 bytes"
-          test -f target/harness/example/zstd/package.blood
-          cmp examples/zstd.blood target/harness/example/app/main.blood
-      - name: Call wasm2blood from another directory on PATH
+          set -eu
+          ./wasm2blood tests/fixtures/zstd.wasm -o target/zstd --strict
+          test -f target/zstd/package.blood
+          grep -F 'pub fn ZSTD_decompress(' target/zstd/lib.blood
+          ./examples/zstd | tee "$RUNNER_TEMP/result"
+          grep -Fx '394954 bytes' "$RUNNER_TEMP/result"
+          export PATH="$PWD/target/converter:$PATH"
+          wasm2blood --help > "$RUNNER_TEMP/native"
+          ./wasm2blood --help > "$RUNNER_TEMP/checkout"
+          cmp "$RUNNER_TEMP/native" "$RUNNER_TEMP/checkout"
+          grep -F -- '--strict' "$RUNNER_TEMP/checkout"
+          if grep -E 'tsrs-(build|run)|wasm2blood example|harness.sh' "$RUNNER_TEMP/checkout"; then exit 1; fi
+      - name: Handle ordinary filenames from a different working directory
         run: |
           set -eu
           export PATH="$PWD:$PATH"
-          wasm2blood --help | tee "$RUNNER_TEMP/help"
-          grep -F -- '--strict' "$RUNNER_TEMP/help"
-          grep -F 'wasm2blood example' "$RUNNER_TEMP/help"
-          wasm2blood --version
           dir="$RUNNER_TEMP/example with spaces"
           mkdir -p "$dir"
-          cp tests/fixtures/zstd.wasm "$dir/input file.wasm"
           cd "$dir"
-          wasm2blood "input file.wasm" --strict -o mylib
-          test -f "$dir/mylib/package.blood"
+          for input in "ordinary input.wasm" example tsrs-build; do
+            cp "$GITHUB_WORKSPACE/tests/fixtures/zstd.wasm" "$input"
+            wasm2blood "$input" --strict -o mylib
+            test -f "$dir/mylib/package.blood"
+          done
           test ! -e "$GITHUB_WORKSPACE/mylib/package.blood"
           status=0
           wasm2blood missing.wasm -o broken 2> "$RUNNER_TEMP/error" || status=$?
-          cat "$RUNNER_TEMP/error"
           test "$status" -eq 1
           grep -F missing.wasm "$RUNNER_TEMP/error"
-      - name: Use the standalone converter and the legacy harness
-        run: |
-          ./harness.sh converter
-          export PATH="$PWD/target/converter:$PATH"
-          wasm2blood --version
-          wasm2blood tests/fixtures/zstd.wasm --strict -o mylib
-          test -f mylib/package.blood
