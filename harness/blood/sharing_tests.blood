@@ -1440,12 +1440,14 @@ test "hundreds of shared handles fit in the two constructors" {
         // Private memory 0 keeps the handle indices different from the
         // Wasm indices. The last active segment needs a run-time size.
         let wat = r#"(module (import "host" "offset" (global $at i32))
-            (memory 1 1)
+            (import "host" "own" (memory 1 1))
+            (import "host" "link" (memory 1 2 shared))
+            (import "host" "link" (memory 1 2 shared))
 "#
-        let args = "h"
-        for k in 0..256 {
+        let args = "h, h"
+        for _ in 2..256 {
             wat.push("(memory 1 2 shared)\n")
-            if k > 0 { args.push(", h") }
+            args.push(", h")
         }
         wat.push(r#" (data (memory 256) (global.get $at) "XY")
             (func (export "relay") (result i32)
@@ -1454,10 +1456,16 @@ test "hundreds of shared handles fit in the two constructors" {
                 (i32.load 256 (i32.const 4))))"#)
         let _ = t.assemble("$dir/crowd", wat)?
         make_dir("$dir/crowd")?
-        write_text("$dir/crowd/imports.blood", "namespace crowd\npriv fn import_host_offset() -> i32 { 65534i32 }\n")?
+        write_text("$dir/crowd/imports.blood", r#"namespace crowd
+priv fn import_host_offset() -> i32 { 65534i32 }
+priv fn import_host_own() -> (i32, i32) { (1, 1) }
+priv fn import_host_link() -> (i32, i32) { (1, 2) }
+"#)?
         let body = r#"
   let a = crowd.new()
   assert crowd.relay(mut a) == 17
+  assert crowd.read_bytes_2(a, 0, 1)[0] == 17u8
+  assert crowd.read_bytes_3(a, 0, 1)[0] == 0u8
   assert crowd.read_bytes_256(a, 0, 1)[0] == 0u8
   assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
   crowd.write_bytes_256(mut a, 65534, b"--")
@@ -1837,6 +1845,76 @@ pub fn main() {
 }
 "#
         run(program(t.build_workspace(dir, ["bus", "client"], body)?, []))?
+    }
+}
+
+test "repeated imports use one handle and intersect the declared memory limits" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_memories")?
+        let root = t.assemble("$dir/root", "(module (memory 1 1 shared))")?
+        let wasm = t.assemble("$dir/pair", r#"(module
+            (import "host" "scratch" (memory $p 1 4))
+            (import "host" "bus" (memory $a i64 1 4 shared))
+            (import "host" "scratch" (memory $q 2 3))
+            (import "host" "extra" (memory $extra 1 1 shared))
+            (import "host" "bus" (memory $b i64 2 3 shared))
+            (import "host" "bus" (memory $c i64 0 2 shared))
+            (data (memory $p) (i32.const 65536) "local")
+            (data (memory $b) (i64.const 65536) "abcdef")
+            (data (memory $c) (i64.const 65538) "XY")
+            (func (export "relay") (result i32)
+                (memory.copy $a $b (i64.const 65537) (i64.const 65536) (i64.const 5))
+                (memory.copy $q $c (i32.const 0) (i64.const 65536) (i32.const 6))
+                (i32.atomic.rmw.add $b (i64.const 0) (i32.const 1)))
+            (func (export "expand") (result i32)
+                (if (i64.ne (memory.grow $b (i64.const 1)) (i64.const -1)) (then unreachable))
+                (memory.grow $q (i32.const 1)))
+            (func (export "poll") (result i32)
+                (memory.atomic.wait32 $c (i64.const 0) (i32.const 1) (i64.const 0))))"#)?
+        run(program(t.converter(), [root, "--shared", "-o", "$dir/root"]))?
+        run(program(t.converter(), [wasm, "--shared-with", "root", "--state-machines", "-o", "$dir/pair"]))?
+        let stubs = read_text("$dir/pair/imports.blood")?
+        assert count(stubs, "priv fn import_host_") == 3
+        let body = r#"namespace app
+pub fn main() needs { std.sys.Env } {
+  let i = pair.new()
+  assert pair.memory_pages(i) == 2 && pair.memory_pages_2(i) == 2
+  assert pair.memory_pages_1(i) == 2 && pair.memory_pages_5(i) == 2
+  assert pair.bytes_2(i, 65536, 5) == b"local"
+  assert pair.read_bytes_1(i, 65536, 6) == b"abXYef"
+  assert pair.relay(mut i) == 0 && pair.poll(mut i) == 2
+  assert pair.read_bytes_5(i, 65536, 6) == b"aabXYe"
+  assert pair.bytes(i, 0, 6) == b"aabXYe"
+  assert pair.expand(mut i) == 2 && pair.expand(mut i) == -1
+  pair.write_bytes_2(mut i, 131072, b"ok")
+  assert pair.memory_pages(i) == 3 && pair.read_bytes(i, 131072, 2) == b"ok"
+  let a = pair.memory_handle(i)
+  let b = pair.memory_handle_4(i)
+  let c = pair.memory_handle_5(i)
+  let extra = pair.memory_handle_3(i)
+  assert a.serial() == b.serial() && a.serial() == c.serial() && a.serial() != extra.serial()
+  pair.close_instance(move i)
+  let j = pair.new_in(a, extra, b, c)
+  assert pair.memory_pages(j) == 2 && pair.poll(mut j) == 2
+  assert pair.read_bytes_4(j, 65536, 6) == b"abXYef"
+  if std.sys.Env.arg(0u64).is_some() {
+    let other = root.shared_memory_for(2, 2, true)
+    let wrong = pair.new_in(a, extra, other, c)
+    pair.close_instance(move wrong)
+    other.release()
+  }
+  pair.close_instance(move j)
+  extra.release()
+  c.release()
+  b.release()
+  a.release()
+}
+"#
+        let app = t.build_workspace(dir, ["root", "pair"], body)?
+        let result = t.batch([program(app, []), program(app, ["different"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[1].ok && !result[1].late
     }
 }
 
@@ -2330,6 +2408,33 @@ test "two shared memory64 handles keep the high bits of copy addresses and lengt
         for mode in ["short", "length", "alias", "start", "end"] {
             let failed = t.batch([program(app, [mode.clone()])], LIMIT)?
             assert !failed[0].ok && !failed[0].late
+        }
+    }
+}
+
+test "a repeated memory64 import can raise the default reservation" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_limits")?
+        let wasm = t.assemble("$dir/limits", r#"(module
+            (import "host" "big" (memory i64 0))
+            (import "host" "big" (memory i64 131073 150000))
+            (import "host" "big" (memory i64 0 140000)))"#)?
+        let made = t.translate(wasm, [])?
+        assert made.ok && made.out.contains("imports: 1 to provide")
+        let stubs = made.file("imports.blood")
+        assert count(stubs, "priv fn import_host_big") == 1 && stubs.contains("(131073i32, 140000i32)")
+    }
+}
+
+test "imports of one memory need matching widths, sharing and a common size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_memories")?
+        for (name, other) in [("width", "i64 1 2 shared"), ("shared", "1 2"), ("size", "3 4 shared")] {
+            let wat = "(module (import \"host\" \"bus\" (memory 1 2 shared)) (import \"host\" \"bus\" (memory $other)))"
+            let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
+            assert !made.ok && made.err.contains("host.bus has incompatible memory imports")
         }
     }
 }

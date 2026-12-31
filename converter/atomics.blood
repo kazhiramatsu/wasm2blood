@@ -69,7 +69,7 @@ fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } 
         let _ = r.byte()?
         return true
     }
-    let (offset, memory) = r.place()?
+    let (offset, memory) = r.storage_place(m)?
     if op < FIRST_ACCESS {
         if op != NOTIFY && !m.memories[memory].shared {
             // Nobody else could ever change it.
