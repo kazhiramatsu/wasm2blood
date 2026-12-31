@@ -637,6 +637,43 @@ onE two
     }
 }
 
+test "a callback answer must fit the pages visible after allocation" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("callback_size")?
+        let _ = t.assemble("$dir/answers", r#"(module
+            (import "wasmify" "callback_invoke" (func $invoke (param i32 i32 i32 i32) (result i64)))
+            (memory (export "memory") 1 2)
+            (global $grow (mut i32) (i32.const 0))
+            (func (export "wasm_alloc") (param i32) (result i32)
+                (if (global.get $grow) (then (drop (memory.grow (i32.const 1)))))
+                (i32.const 65535))
+            (func (export "ask") (param i32) (result i64)
+                (global.set $grow (local.get 0))
+                (call $invoke (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0))))"#)?
+        let definitions = r#"
+layer Respond: answers.Callbacks {
+  fn invoke(object: i32, method: i32, request: [u8]) -> Vec<u8> { b"ok".to_vec() }
+}
+"#
+        let body = r#"
+  let i = answers.new()
+  provide { Respond } {
+    if std.sys.Env.arg(0u64).is_some() {
+      let _ = answers.ask(mut i, 0)
+    } else {
+      assert answers.ask(mut i, 1) == (65535i64 << 32 | 2i64)
+      assert answers.bytes(i, 65535, 2) == b"ok"
+    }
+  }
+"#
+        let lib = Library { module: "answers", options: ["--strict"] }
+        let app = t.build_app(dir, lib, definitions, body, ", std.sys.Env")?
+        run(program(app, []))?
+        assert !finish(program(app, ["no_growth"]))?.ok
+    }
+}
+
 test "callbacks go to the host" {
     provide { Machine } {
         let t = tools()
