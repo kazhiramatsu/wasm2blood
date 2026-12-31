@@ -8,7 +8,7 @@
 
 /// LLVM can use vptest on a comparison mask and reuse that mask after the branch.
 @inline(always) priv fn both_zero(a: simd<u8, 16>) -> bool {
-  !std.simd.boolx2.any(u64s(a) != std.simd.u64x2.splat(0u64))
+  std.simd.boolx2.all(u64s(a) == std.simd.u64x2.splat(0u64))
 }
 
 @inline(always) priv fn i32x4_extadd_pairwise_i16x8_s(a: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i16x8.madd(i16s(a), std.simd.i16x8.splat(1i16))) }
