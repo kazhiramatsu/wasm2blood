@@ -2,6 +2,7 @@ namespace harness
 
 // These are the published modules and binaries, not local Rust builds.
 const TSRS_VERSION: str = "7.1.0"
+const TSRS_TIMES_HEADER: str = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\tminor_faults\tmajor_faults\tuser_ms\tsystem_ms\n"
 
 priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { Machine } fails { Failure } {
     let base = if cut(name, "/") is .Some(parts) { parts.1.clone() } else { name.clone() }
@@ -303,7 +304,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     t.build_usage()?
     tsrs_inputs(root)?
     let pin = if compare { tsrs_pin()? } else { "" }
-    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    let log = TSRS_TIMES_HEADER.clone()
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
@@ -326,7 +327,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let phases = ""
     let phase_log = "project\tround\tposition\tengine\tparse_ms\tbind_ms\tparse_bind_ms\tcheck_ms\n"
     let reuse_report = ""
+    let faults = ""
     if bump {
+        faults.push("\nOS counters from wait4, medians per process. CPU times are milliseconds.\n\n| Project | Engine | Minor faults | Major faults | User | System |\n|---|---|---:|---:|---:|---:|\n")
         phases.push("\nSeparate type checks with --diagnostics. Parse + bind is the median of the per-run sums. All times in milliseconds.\n\n| Project | Engine | Parse | Bind | Parse + bind | Check |\n|---|---|---:|---:|---:|---:|\n")
         reuse_report.push("\n| Project | Arena M instructions | Arena / original time | Bump / arena time | Bump / arena instructions |\n|---|---:|---:|---:|---:|\n")
     }
@@ -347,6 +350,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         for n in 0..engines.len() {
             let (line, median) = tsrs_row(name, engines[n].name, times[n])
             report.push(line)
+            if bump { faults.push(tsrs_faults(name, engines[n].name, times[n])) }
             medians.push(median)
         }
         ratios.push("| $name |")
@@ -385,7 +389,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     report.push("${ratios}| Geometric mean (type checks) |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
-    report.push("\n$paired$counts$reuse_report$phases")
+    report.push("\n$paired$counts$reuse_report$phases$faults")
     write_text("$dir/summary.md", report)?
     say(report)
 }
@@ -401,13 +405,27 @@ fn Tools.tsrs_times(t: Tools, name: str, engines: Vec<Engine>, flags: Vec<str>, 
             let u = t.measure(p)?
             if u.out != wanted { fail Failure { message: "$name ${engine.name} output changed: ${u.out}" } }
             let count = if u.minstr is .Some(v) { fixed(v, 3) } else { "" }
-            let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count"
+            let row = "$name\t${r+1}\t${pos+1}\t${engine.name}\t${fixed(u.ms, 6)}\t${fixed(u.peak_mb, 6)}\t$count\t${u.minor_faults}\t${u.major_faults}\t${fixed(u.user_ms, 3)}\t${fixed(u.system_ms, 3)}"
             say(row)
             log.push("$row\n")
             times[n].push(move u)
         }
     }
     times
+}
+
+priv fn tsrs_faults(name: str, engine: str, runs: Vec<Usage>) -> str {
+    let minor: Vec<f64> = []
+    let major: Vec<f64> = []
+    let user: Vec<f64> = []
+    let system: Vec<f64> = []
+    for u in runs {
+        minor.push(u.minor_faults.to_f64())
+        major.push(u.major_faults.to_f64())
+        user.push(u.user_ms)
+        system.push(u.system_ms)
+    }
+    "| $name | $engine | ${fixed(tsrs_median(mut minor), 1)} | ${fixed(tsrs_median(mut major), 1)} | ${fixed(tsrs_median(mut user), 3)} | ${fixed(tsrs_median(mut system), 3)} |\n"
 }
 
 priv fn tsrs_order(round: u64, pos: u64, count: u64, compare: bool) -> u64 {

@@ -73,7 +73,7 @@ fn Tools.tsrs_parallel(t: Tools, dir: str, arch: str, rounds: u64, native: Progr
     let mixed: Vec<Vec<str>> = [projects[2].clone(), projects[0].clone(), projects[1].clone()]
     let balanced: Vec<Vec<str>> = [projects[0].clone(), projects[1].clone(), projects[0].clone(), projects[1].clone()]
     let trace = "TSRS_FAST\tjob\twidth\tthread_id\tstatus\n"
-    let log = "batch\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    let log = TSRS_TIMES_HEADER.clone()
     let report = "## Blood worker pool, tsrs $TSRS_VERSION, $arch, $build, $rounds runs per width\n\n"
     report.push("One fresh process per batch, one fresh Wasm instance per request. Mixed runs Effect, Type-Fest and Zod once each, largest first. Balanced runs Type-Fest and Zod twice each. No single checker uses multiple threads. Time includes startup and all checks. See workers.tsv for thread IDs from separate output checks.\n\n")
     report.push("| Batch | Workers | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---:|---:|---:|---:|---:|---:|\n")
