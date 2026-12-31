@@ -1424,7 +1424,7 @@ priv const GROUP_COST: u32 = 15 * IF_COST
 /// Prefer groups inside loops when a function has more than fit.
 priv fn Emit.priority(e: Emit, accesses: u32) -> u32 {
     if accesses < 2 { return accesses }
-    std.num.min(GROUP_LENGTH, accesses + e.loop_depth * 2)
+    std.num.min(GROUP_LENGTH, (accesses - 1) << std.num.min(5u32, e.loop_depth))
 }
 
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
