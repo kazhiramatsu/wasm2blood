@@ -88,6 +88,75 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-arena" => {
+            t.build_converter()?
+            let dir = t.scratch("arena_${rest[0]}")?
+            let r = Random { state: 0x9e3779b97f4a7c15u64 }
+            write_text("$dir/small.json", records(mut r, 4))?
+            write_text("$dir/large.json", records(mut r, 24000))?
+            let body = r#"
+  let name = std.sys.Env.arg(0u64).unwrap_or("")
+  let all = name == "json"
+  let src = std.sys.Fs.read(if all { "DIR/large.json" } else { "DIR/small.json" })?
+  provide { cjson.Wasi.Nothing } {
+    let i = cjson.new()
+    let s = cjson.buf_(mut i, src.len().to_i32())
+    cjson.write_bytes(mut i, s, src)
+    let times = if all { 1u64 } else { 20000u64 }
+    let best = 99999999999u64
+    let h = 0u64
+    for _r in 0u64..2u64 {
+      let start = std.perf.now_ns()
+      for _k in 0u64..times {
+        let r = cjson.parse(mut i, s, src.len().to_i32())
+        h = cjson.sum(mut i, r).to_u32().to_u64()
+        if all { h = h << 32u64 | cjson.print(mut i, r).to_u32().to_u64() }
+        cjson.del(mut i, r)
+      }
+      let elapsed = std.perf.now_ns() - start
+      if elapsed < best { best = elapsed }
+    }
+    std.sys.Stdio.write_out("${best} ${h} ${cjson.memory_pages(i)}\n")?
+  }
+"#
+            let lib = Library { module: "cjson", options: if rest[0] == "own" { ["--keep-malloc"] } else { [] } }
+            let _ = t.build_app(dir, lib, "", body.replace("DIR", dir), ", std.sys.Env")?
+            let output = t.run_app("heap_${rest[0]}", Library { module: "heap_stress", options: lib.options.clone() }, r#"
+  let i: heap_stress.Instance = heap_stress.new()
+  let a: i32 = heap_stress.stress(mut i, 400000i32, 1i32)
+  std.sys.Stdio.write_out("random ${a} ${heap_stress.memory_pages(i)}\n")?
+  let j: heap_stress.Instance = heap_stress.new()
+  let b: i32 = heap_stress.pin(mut j)
+  std.sys.Stdio.write_out("pinned ${b} ${heap_stress.memory_pages(j)}\n")?
+  let k: heap_stress.Instance = heap_stress.new()
+  let c: i32 = heap_stress.phase(mut k)
+  std.sys.Stdio.write_out("sizes ${c} ${heap_stress.memory_pages(k)}\n")?
+  let l: heap_stress.Instance = heap_stress.new()
+  let d: i32 = heap_stress.grow_buffers(mut l, 5i32)
+  let early: i32 = heap_stress.memory_pages(l)
+  let e: i32 = heap_stress.grow_buffers(mut l, 300i32)
+  std.sys.Stdio.write_out("growing ${d + e} ${heap_stress.memory_pages(l)} ${early}\n")?
+"#)?
+            for row in output.trim().lines() { say("heap ${rest[0]} $row") }
+        }
+        "compare-arena" => {
+            t.build_usage()?
+            let variants: Vec<str> = ["before", "after", "own"]
+            for task in ["json", "json_small"] {
+                let hash = ""
+                for round in 0u64..17u64 {
+                    for index in 0u64..3u64 {
+                        let name = variants[(round + index) % 3].clone()
+                        let u = t.measure(t.bench("tests/arena_$name/app/app").with([task.clone()]))?
+                        let parts = u.out.trim().split(" ")
+                        if hash.is_empty() { hash = parts[1].clone() }
+                        assert hash == parts[1]
+                        let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                        say("$task $name $round: ${parts[0]} ns $instructions million instructions, ${fixed(u.peak_mb,3)} MB, result $hash, pages ${parts[2]}")
+                    }
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
