@@ -106,6 +106,61 @@ priv fn Tools.sharing_copies(t: Tools) -> Program needs { Machine } fails { Fail
     program(t.build_app(dir, lib, "", body, ", std.sys.Env")?, [])
 }
 
+// Each batch holds sixteen instances at once. They exchange a word through
+// one shared page and keep their own results until the batch is complete.
+priv fn Tools.sharing_instances(t: Tools) -> Program needs { Machine } fails { Failure } {
+    let dir = t.scratch("sharing_instances")?
+    let _ = t.assemble("$dir/buffer", r#"(module
+        (import "host" "inbox" (memory $in 1 200))
+        (import "host" "add" (func $add (param i32) (result i32)))
+        (memory $bus 1 1 shared)
+        (memory $out i64 1 4)
+        (data (memory $in) (i32.const 65534) "ok")
+        (func (export "publish") (param $k i32) (result i32)
+          (if (i32.ne (memory.grow $in (i32.const 1)) (i32.const 1)) (then unreachable))
+          (if (i64.ne (memory.grow $out (i64.const 3)) (i64.const 1)) (then unreachable))
+          (i32.store $in (i32.const 131068) (call $add (local.get $k)))
+          (memory.copy $bus $in (i32.const 0) (i32.const 131068) (i32.const 4))
+          (memory.copy $out $bus (i64.const 262140) (i32.const 0) (i32.const 4))
+          (i32.load $out (i64.const 262140)))
+        (func (export "receive") (result i32)
+          (i32.load $out (i64.const 262140))))"#)?
+    make_dir("$dir/buffer")?
+    write_text("$dir/buffer/imports.blood", r#"namespace buffer
+priv fn import_host_inbox() -> (i32, i32) { (1, 2) }
+priv fn import_host_add(mut m: [u8], mut g: G, k: i32) -> i32 {
+  assert m[65534..65536] == b"ok" && m[131071] == 0u8
+  m[0] = 1u8
+  k + 11
+}
+"#)?
+    let lib = Library { module: "buffer", options: ["--shared"] }
+    let body = r#"
+  let handle = buffer.shared_memory(1, 1)
+  let sum = 0u64
+  let start = std.perf.now_ns()
+  for _ in 0u64..32u64 {
+    let copies: Vec<buffer.Instance> = []
+    for k in 0u64..16u64 {
+      let i = buffer.new_in(handle)
+      assert buffer.publish(mut i, k.to_i32()) == k.to_i32() + 11
+      copies.push(move i)
+    }
+    for k in 0u64..16u64 {
+      let stored = buffer.receive(mut copies[k])
+      assert stored == k.to_i32() + 11
+      sum += stored.to_u64()
+    }
+    std.Vec.drain_with(move copies) { move i => buffer.close_instance(move i) }
+  }
+  let elapsed = std.perf.now_ns() - start
+  handle.release()
+  assert sum == 32u64 * 296u64
+  std.sys.Stdio.write_out("${elapsed}\n")?
+"#
+    program(t.build_app(dir, lib, "", body, "")?, [])
+}
+
 /// The benchmark prints only the elapsed time of the operation, in ns.
 /// Instruction counts and memory cover the entire process and all workers.
 priv struct SharingRun {
@@ -138,6 +193,7 @@ fn Tools.measure_sharing(t: Tools, rounds: u64) needs { Machine } fails { Failur
         SharingRun { name: "updates, two workers", app: counter.with(["two"]) }
         SharingRun { name: "shared copies, 4 bytes", app: copies.clone() }
         SharingRun { name: "shared copies, 128 KiB", app: copies.with(["pages"]) }
+        SharingRun { name: "16 instances sharing a page", app: t.sharing_instances()? }
     ]
     for round in 0..rounds {
         for i in 0..runs.len() {
