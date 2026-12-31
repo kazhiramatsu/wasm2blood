@@ -1,0 +1,86 @@
+namespace harness
+
+test "split data before many short segments overflow a single initializer" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("data_pieces")?
+        let wat = "(module (memory 1)"
+        for i in 0u64..129u64 { wat.push(" (data (i32.const $i) \"x\")") }
+        let made = t.translate(t.assemble("$dir/pieces", "$wat)")?, [])?
+        assert made.ok
+        assert count(made.file("data_0.blood"), "unpack(mut m, ") == 128
+        assert made.file("data_1.blood").contains("unpack(mut m, 128u64, 1u64, ")
+        let lib = made.file("lib.blood")
+        assert lib.contains("data_0(mut ") && lib.contains("data_1(mut ")
+    }
+}
+
+priv fn Tools.literal_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("literal_data")?
+    let expected = std.Vec.zeroed_u8(65536u64)
+    let wat = "(module (memory 1 1)"
+    // Text with an embedded run of every byte, followed by binary data.
+    // Exercise both paths and let the last segment end at the page boundary.
+    for (at, length) in [(11u64, 4103u64), (64000u64, 1536u64)] {
+        wat.push(" (data (i32.const $at) \"")
+        for i in 0..length {
+            let b = if length == 1536 || (i >= 256 && i < 512) { i.to_u8() }
+                else if i == length - 1 || i == 4095 { 36u8 }
+                else if i % 50 == 0 { 10u8 } else { (65 + i % 26).to_u8() }
+            expected[at + i] = b
+            wat.push("\\${std.enc.hex_str([b])}")
+        }
+        wat.push("\")")
+    }
+    let _ = t.assemble("$dir/letters", "$wat)")?
+    write_bytes("$dir/expected", expected)?
+    let body = r#"
+  let i = letters.new()
+  assert letters.read_bytes(i, 0, 65536) == std.sys.Fs.read("expected")?
+"#
+    run(program(t.build_app(dir, library("letters"), "", body, "")?, []).in_dir(dir))?
+    let data = read_text("$dir/letters/data_0.blood")?
+    assert data.contains("copy_from(mut m[11u64..4114u64]") && data.contains("unpack(mut m, 64001u64")
+}
+
+test "data literals escape arbitrary bytes and fall back to packed binary" {
+    provide { Machine } { tools().literal_test()? }
+}
+
+test "packed data preserves every digit, short tails and adjacent segments" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("packed_data")?
+        let wat = "(module (memory 1 1)"
+        let expected = std.Vec.zeroed_u8(65536u64)
+        for len in 1u64..42u64 {
+            // End the last segment at the end of a page. Exercise every
+            // six-bit digit in each of the 16 positions in a vector.
+            let size = if len == 41 { 64u64 * 12 + 5 } else { len }
+            let at = if len == 41 { 65536 - size } else { len * 49 }
+            if len != 41 {
+                wat.push(" (data (i32.const ${at + size}) \"abcd\")")
+                for j in 0u64..4u64 { expected[at + size + j] = (97 + j).to_u8() }
+            }
+            wat.push(" (data (i32.const $at) \"")
+            for j in 0u64..size {
+                let word = 0u64
+                for k in 0u64..4u64 {
+                    let lane = j % 12 / 3 * 4 + k
+                    word |= ((j / 12 + lane * 7 + len) % 64) << (6 * k)
+                }
+                let b = (word >> (j % 3 * 8)).to_u8()
+                expected[at + j] = b
+                wat.push("\\${std.enc.hex_str([b])}")
+            }
+            wat.push("\")")
+        }
+        let _ = t.assemble("$dir/packed", "$wat)")?
+        write_bytes("$dir/expected", expected)?
+        let body = r#"
+  let i = packed.new()
+  assert packed.read_bytes(i, 0, 65536) == std.sys.Fs.read("expected")?
+"#
+        run(program(t.build_app(dir, library("packed"), "", body, "")?, []).in_dir(dir))?
+    }
+}
