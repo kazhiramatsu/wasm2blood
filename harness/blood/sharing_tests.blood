@@ -2501,6 +2501,72 @@ test "two shared memory64 handles keep the high bits of copy addresses and lengt
     }
 }
 
+test "repeated mutable globals share a value within each worker only" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("repeated_globals")?
+        let _ = t.assemble("$dir/cells", r#"(module
+            (import "h" "x" (global $a (mut i32)))
+            (import "h" "v" (global $v (mut v128)))
+            (import "k" "x" (global $other (mut i32)))
+            (import "h" "x" (global $b (mut i32)))
+            (import "h" "root" (global $root (mut anyref)))
+            (import "h" "v" (global $alias (mut v128)))
+            (import "h" "root" (global $again (mut anyref)))
+            (import "h" "x" (global $c (mut i32)))
+            (memory 1 1 shared)
+            (export "first" (global $a)) (export "last" (global $c))
+            (export "other" (global $other))
+            (export "root" (global $root)) (export "again" (global $again))
+            (func (export "swap") (param i32) (result i32)
+                (global.get $b) (global.set $c (local.get 0)))
+            (func (export "replace") (param i32) (result i32)
+                (global.set $alias (i32x4.replace_lane 3 (global.get $v) (local.get 0)))
+                (i32x4.extract_lane 3 (global.get $v))))"#)?
+        make_dir("$dir/cells")?
+        write_text("$dir/cells/imports.blood", r#"namespace cells
+priv fn import_h_x() -> i32 { 11 }
+priv fn import_h_v() -> simd<u8, 16> { v128_const(0u64, 0u64) }
+priv fn import_k_x() -> i32 { 71 }
+priv fn import_h_root() -> i32 { 0 }
+"#)?
+        let body = r#"
+  let a = cells.new()
+  let memory = cells.memory_handle(a)
+  let b = cells.new_in(memory)
+  memory.release()
+  cells.set_first(mut a, 18)
+  assert cells.swap(mut a, 32) == 18
+  assert cells.last(a) == 32 && cells.first(a) == 32 && cells.other(a) == 71
+  cells.set_last(mut a, 19)
+  assert cells.first(a) == 19 && cells.first(b) == 11
+  assert cells.replace(mut a, 42) == 42
+  let x = cells.from_host(mut a, 123i64)
+  cells.set_again(mut a, x)
+  let _ = cells.from_host(mut a, 999i64)
+  assert cells.to_host(a, cells.root(a)) == 123i64 && cells.root(b) == 0
+  cells.close_instance(move a)
+  cells.close_instance(move b)
+"#
+        let lib = Library { module: "cells", options: ["--shared", "--collect-often"] }
+        let app = t.build_app(dir, lib, "", body, "")?
+        assert count(read_text("$dir/cells/lib.blood")?, " = import_h_x()") == 1
+        run(program(app, []))?
+    }
+}
+
+test "mutable global imports need matching types and mutability" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("incompatible_globals")?
+        for (first, next) in [("(mut i32)", "(mut f32)"), ("(mut i32)", "i32"), ("i32", "(mut i32)")] {
+            let wat = "(module (import \"host\" \"g\" (global $first)) (import \"host\" \"g\" (global $next)))"
+            let made = t.translate(t.assemble("$dir/bad", wat)?, [])?
+            assert !made.ok && made.err.contains("host.g has incompatible global imports")
+        }
+    }
+}
+
 test "a repeated memory64 import can raise the default reservation" {
     provide { Machine } {
         let t = tools()

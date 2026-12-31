@@ -441,7 +441,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if p.module.grouped[place] > 0 { out.push_str(", priv values$place: Vec<${TYPE_NAMES[place]}>") }
     }
     for i in 0..p.module.globals.len() {
-        if p.module.globals[i].slot == 0 { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
+        if p.module.globals[i].has_field(i) { out.push_str(", priv g$i: ${p.module.globals[i].ty.name()}") }
     }
     out.push_str(" }\n\n/// One instance of the module. ")
     out.push_str(if p.shared { "All memories declared shared use the supplied handles." } else { "Instances share nothing." })
@@ -502,7 +502,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if count > 0 { out.push_str(", values$place: std.Vec.filled(${count}u64, ${TYPE_ZEROS[place]})") }
     }
     for i in 0..p.module.globals.len() {
-        if p.module.globals[i].slot != 0 { continue }
+        if !p.module.globals[i].has_field(i) { continue }
         out.push_str(", g$i: ")
         let global = p.module.globals[i]
         out.push_str(global.init.first_text(global.ty))
