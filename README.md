@@ -182,13 +182,26 @@ Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)`
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
 - Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Consecutive scalar and SIMD loads, stores and atomic updates can share one lock. Each access still checks its bounds, including the width of a single SIMD lane. Atomic instructions also check alignment.
-- A group ends before a call, wait, notification or change to the page count. The only branch it can include is the final test of a short loop that jumps back to its start. The test runs on every iteration. The [converter](converter/emit.blood) limits each group to 64 statements of its intermediate code, even when polling a value that another worker will change. With `--state-machines` the lock is always released before changing states.
+- A group ends before a call, wait, notification or change to the page count. It can include a local choice (`select` or `if`) if both arms can run to completion under the same lock. Only the chosen arm of an `if` runs. With `--state-machines` the lock is always released before changing states.
+- The [converter](converter/emit.blood) limits each group to 64 statements of intermediate code, counting both arms of a conditional. A short loop with a single branch back to its start can share a lock across iterations. It still checks the branch on every iteration and releases the lock within the same limit, even when polling a value that another worker will change.
 - `memory.atomic.wait32` and `wait64` release the mutex while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
 - Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
 - `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
 - [WASI](#wasi) calls and `wasmify.callback_invoke` release the memory lock before calling the host. For example, one worker can read the memory while another waits for input. The higher-level `protoc` plugin still expects ordinary instances.
 
-Use `--shared` only when workers need to see the same bytes. Locking still costs time even with one worker.
+The [concurrency tests](harness/blood/sharing_tests.blood) include eight workers that each grow the same memory by one page. They wait at the same address with both widths, check each other's ordinary stores across 256 rounds, and verify that all 65,536 tickets on the first new page are issued exactly once.
+
+Use `--shared` only when workers need to see the same bytes. Even with one worker, locking still costs time. For example, decompressing `words.zst` twice on a Neoverse N2 took 2.40 ms with private memory (`--strict --keep-malloc`).
+
+Allowing short conditional branches under the lock reduced the number of lock acquisitions in the same two decompressions from [4.21 million](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52879620202/job/163704860422) to 1.96 million. Each row below gives the medians of 21 alternating runs with one worker. All runs produced the same output hash and used 258 pages.
+
+| CPU | Time before | Time with branches | Instructions before | Instructions with branches |
+|---|---:|---:|---:|---:|
+| [Neoverse N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52881130039/job/163709847941) | 103.80 ms | 50.92 ms | 512.21 M | 273.75 M |
+| [Xeon 6975P-C](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52881130039/job/163709848324) | 74.92 ms | 35.89 ms | 579.31 M | 301.10 M |
+
+<details>
+<summary>Grouping short loop iterations</summary>
 
 These measurements compare shared memory before and after grouping short loop iterations. Each time is a median. The counter test makes 65,536 updates in total. The SIMD programs check the output hash against `--strict`.
 
@@ -209,6 +222,8 @@ These measurements compare shared memory before and after grouping short loop it
 On the N2 the two-worker counter test went from 17.67 to 6.39 million instructions. The single worker adding to one counter went from 19.80 to 3.42 million.
 
 For zstd the effect on time varied. In [another 21 runs on the N2](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52860190662/job/163639450100), the median fell from 103.64 to 96.23 ms. In both N2 measurements the instruction count went from 513.56 to 512.21 million. With a private memory and the same allocator (`--strict --keep-malloc`), the two decompressions took 2.40 ms on the N2 and 2.87 ms on the EPYC. All versions produced the same output hash and used 258 pages.
+
+</details>
 
 <details>
 <summary>Earlier measurements of grouping within a single iteration</summary>
