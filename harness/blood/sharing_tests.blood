@@ -815,6 +815,46 @@ pub fn inspect(m: SharedMemory, at: u64, size: u64) -> Vec<u8> {
     }
 }
 
+test "new_in checks active data against the current size of a declared shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("grown_segments")?
+        let wasm = t.assemble("$dir/overlay", r#"(module
+            (memory $a 1 2 shared)
+            (memory $b i64 1 3 shared)
+            (data (memory $a) (i32.const 65535) "ab")
+            (data (memory $b) (i64.const 131070) "xy")
+            (data (memory $b) (i64.const 196608) ""))"#)?
+        let plain = t.translate(wasm, [])?
+        assert !plain.ok && plain.err.contains("does not fit in the initial memory")
+        let body = r#"
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "fresh" {
+    overlay.close_instance(overlay.new())
+    return
+  }
+  let a = overlay.shared_memory(1, 2)
+  let b = overlay.shared_memory_for(1, 3, true)
+  if mode != "short" { assert a.grow(1) == 1 }
+  assert b.grow(if mode == "empty" { 1 } else { 2 }) == 1
+  let i = overlay.new_in(a, b)
+  a.release()
+  b.release()
+  if mode == "" {
+    assert overlay.read_bytes(i, 65535, 2) == b"ab"
+    assert overlay.read_bytes_1(i, 131070i64, 2i64) == b"xy"
+  }
+  overlay.close_instance(move i)
+"#
+        let lib = Library { module: "overlay", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["fresh"]), program(app, ["short"]), program(app, ["empty"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        for i in 1..result.len() { assert !result[i].ok && !result[i].late }
+    }
+}
+
 test "joining a memory clears explicit zeros in active segments and preserves gaps" {
     provide { Machine } {
         let t = tools()
