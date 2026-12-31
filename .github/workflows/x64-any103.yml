@@ -1,0 +1,47 @@
+name: Check sign masks and all test bits on two x64 processors
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Check the generated instructions for each workload
+        run: |
+          back=4
+          for name in before any2 all2 any4; do
+            git restore --source="HEAD~$back" -- converter runtime
+            back=$((back-1))
+            echo "Building $name"
+            ./harness.sh build-mask "$name"
+            for item in mandelbrot masks; do
+              at="target/harness/tests/loop_${name}_$item"
+              objdump -d -Mintel --no-show-raw-insn "$at/app/app" | sed '1,4d' > "$at/code.asm"
+              sha256sum "$at/code.asm"
+            done
+          done
+      - name: Rotate order and count instructions using perf or Callgrind
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-code-${{ matrix.trial }}
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_*/*/code_*.blood
+          retention-days: 2
+
