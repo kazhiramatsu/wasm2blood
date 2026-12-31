@@ -1410,7 +1410,7 @@ priv fn is_safe_divisor(n: Node) -> bool {
 // Hold the lock for at most 64 statements. Leave room for Blood to expand
 // with_mutex and access both in deeply nested code and in a long function
 // (256 separate blocks exceed its limit).
-priv const GROUP_LIMIT: u32 = 96
+priv const GROUP_LIMIT: u32 = 512
 priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
@@ -1538,7 +1538,7 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if lock {
         e.groups[accesses] -= 1
         e.line()
-        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+        e.put("g.shared.lend { mut ram, pages =>")
         e.open(GROUP_COST)
         e.held = true
     }
@@ -1546,7 +1546,6 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if lock {
         e.held = false
         e.close(GROUP_COST)
-        e.put(" }")
     }
     stop
 }
@@ -1570,7 +1569,7 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     if accesses == 0 || e.groups[accesses] == 0 { return false }
     e.groups[accesses] -= 1
     e.line()
-    e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+    e.put("let more = g.shared.lend { mut ram, pages =>")
     e.open(GROUP_COST)
     e.line()
     e.put("let left = ")
@@ -1593,7 +1592,6 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     e.line()
     e.put("again")
     e.close(GROUP_COST)
-    e.put(" }")
     e.line()
     e.put("if !more { break }")
     true
