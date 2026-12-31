@@ -1,0 +1,23 @@
+name: Verify references and repeated imports across every memory layout
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Run all generated API checks including wide tables, garbage collection and workers
+        run: ./harness.sh check
+      - name: Compare every eligible shared layout with Wasmtime
+        if: ${{ !cancelled() }}
+        run: ./harness.sh fuzz --mode shared --seed 121 --count 384
+      - name: Compare accepted modules and results across parallel translation
+        if: ${{ !cancelled() }}
+        run: ./harness.sh modules
