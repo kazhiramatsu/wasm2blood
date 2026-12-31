@@ -1,0 +1,22 @@
+namespace harness
+
+test "the README zstd example works from this checkout" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("readme")?
+        let source = read_text(t.at("README.md"))?
+        let .Some((_, rest)) = cut(source, "fn decompress(") else { fail Failure { message: "missing decompression example" } }
+        let .Some((body, _)) = cut(rest, "\n```") else { fail Failure { message: "unclosed example" } }
+        let main = "namespace app\n\nfn decompress($body\n\n"
+        main.push(r#"pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let packed = std.sys.Fs.read("tests/fixtures/words.zst")?
+    let plain = decompress(packed, 400000)
+    std.sys.Stdio.write_out("${plain.len()} bytes\n")?
+}
+"#)
+        run(program(t.converter(), ["tests/fixtures/zstd.wasm", "-o", "$dir/zstd"]).in_dir(t.root))?
+        let exe = t.build_workspace(dir, ["zstd"], main)?
+        let result = output(program(exe, []).in_dir(t.root))?
+        assert result == "394954 bytes\n"
+    }
+}

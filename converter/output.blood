@@ -538,12 +538,12 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     } else {
         let many_offsets = write_offsets(mut out, p, wasm)
         for i in 0..p.initializers.len() {
-            out.push_str("  data_$i(mut ")
-            match p.initializers[i].into {
-                .Memory(memory) => out.push_str("${p.module.memory_name(memory)})\n")
-                .Passive => out.push_str("g.passive)\n")
-                .Segment(s) => out.push_str("${p.module.memory_name(p.module.data[s].memory)}${p.module.segment_slice(s, many_offsets)})\n")
+            let dest = match p.initializers[i].into {
+                .Memory(memory) => p.module.memory_name(memory)
+                .Passive => "g.passive"
+                .Segment(s) => "${p.module.memory_name(p.module.data[s].memory)}${p.module.segment_slice(s, many_offsets)}"
             }
+            write_data_call(mut out, i, dest)
         }
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
@@ -572,6 +572,16 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_dispatchers(mut out, p, wasm)
     if p.module.keeps || p.module.takes_items { write_items(mut out, p.module) }
     if p.module.heap { write_object_types(mut out, p) }
+}
+
+// Append directly to the output buffer. A module with many small data
+// segments can have hundreds of these calls even in a single memory.
+priv fn write_data_call(mut out: std.bytes.Bytes, index: u64, dest: str) {
+    out.push_str("  data_")
+    out.push_u64(index)
+    out.push_str("(mut ")
+    out.push_str(dest)
+    out.push_str(")\n")
 }
 
 /// In a shared instance an earlier write survives a later failure. A
@@ -609,7 +619,7 @@ priv fn write_install_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         } else if into is .Memory(memory) {
             dest = p.module.memory_name(memory)
         } else { dest = "g.passive" }
-        for i in first..end { out.push_str("    data_$i(mut $dest)\n") }
+        for i in first..end { out.push_str("  "); write_data_call(mut out, i, dest) }
         if into is .Segment(_) {
             if target.is_some() { out.push_str("    }) { return false }\n") }
             out.push_str("  }\n")
@@ -1212,7 +1222,9 @@ priv fn skip_zeros(bytes: [u8], from: u64, end: u64) -> u64 {
 }
 
 fn write_data(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], index: u32) {
-    out.push_str("priv fn data_$index(mut m: [u8]) {\n")
+    out.push_str("priv fn data_")
+    out.push_u64(index.to_u64())
+    out.push_str("(mut m: [u8]) {\n")
     for piece in p.initializers[index].pieces.of(p.data) {
         // There may be a hundred thousand pieces, so no string is built for each.
         if piece.clear {
