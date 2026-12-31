@@ -1328,6 +1328,48 @@ test "the arms of a shared lock group use only their enclosing block" {
     }
 }
 
+test "hundreds of shared handles fit in the two constructors" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_handles")?
+        // Private memory 0 keeps the handle indices different from the
+        // Wasm indices. The last active segment needs a run-time size.
+        let wat = r#"(module (import "host" "offset" (global $at i32))
+            (memory 1 1)
+"#
+        let args = "h"
+        for k in 0..256 {
+            wat.push("(memory 1 2 shared)\n")
+            if k > 0 { args.push(", h") }
+        }
+        wat.push(r#" (data (memory 256) (global.get $at) "XY")
+            (func (export "relay") (result i32)
+                (i32.store 1 (i32.const 0) (i32.const 17))
+                (memory.copy 256 1 (i32.const 4) (i32.const 0) (i32.const 4))
+                (i32.load 256 (i32.const 4))))"#)
+        let _ = t.assemble("$dir/crowd", wat)?
+        make_dir("$dir/crowd")?
+        write_text("$dir/crowd/imports.blood", "namespace crowd\npriv fn import_host_offset() -> i32 { 65534i32 }\n")?
+        let body = r#"
+  let a = crowd.new()
+  assert crowd.relay(mut a) == 17
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 0u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.write_bytes_256(mut a, 65534, b"--")
+  let h = crowd.memory_handle_256(a)
+  let b = crowd.new_in(ARGS)
+  h.release()
+  assert crowd.relay(mut b) == 17
+  crowd.close_instance(move b)
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 17u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.close_instance(move a)
+"#.replace("ARGS", args)
+        let lib = Library { module: "crowd", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "hundreds of computed segment offsets fit in new_in and the lock is released before start" {
     provide { Machine } {
         let t = tools()
