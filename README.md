@@ -310,7 +310,7 @@ calculator.free(mut lib)
 - The methods of base classes are there for derived classes, too, but only for the first base class of each. wasmify gives a method of the second one the address of the whole object, so that `set_price` might overwrite the name. For the same reason, do not use inherited methods if the derived class has virtual functions and the base class has none.
 - A C++ exception ends the program: `imports.blood` has functions for it that you can fill in, but nothing can catch it.
 
-Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request. The callback ABI uses unsigned 32-bit pointers and lengths even when memory 0 has 64-bit addresses. In that case both the request and answer must start within the first 4 GiB.
+Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request. The callback ABI uses unsigned 32-bit pointers and lengths even when memory 0 has 64-bit addresses. In that case both the request and answer must start within the first 4 GiB. A reply that is too long to fit in a 32-bit length returns 0 without calling `wasm_alloc`.
 
 ## Performance
 
