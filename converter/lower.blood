@@ -290,8 +290,7 @@ fn Lower.spill(mut w: Lower, at: u64) {
 fn Lower.spill_access(mut w: Lower, count: u32) {
     for i in w.stack.len() - count.to_u64()..w.stack.len() {
         let v = w.stack[i]
-        let n = w.ir.get(v.id)
-        if n.kind == LOCAL || v.constant || v.deps.slots == 0 && v.depth <= 2 && !v.deps.memory { continue }
+        if v.deps.slots == 0 && !v.deps.memory { continue }
         w.spill(i)
     }
 }
