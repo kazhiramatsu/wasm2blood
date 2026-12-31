@@ -335,7 +335,7 @@ fn write_sizes(mut out: std.bytes.Bytes, m: Module, names: Vec<str>, shared: boo
     }
     for i in 0..m.tables.len() {
         let table = m.tables[i]
-        if !table.host { continue }
+        if !table.host || table.storage != i { continue }
         let (binding, size, most) = m.import_limits(i, true)
         out.push_str("  $binding = ${m.host_name(names, .Table(i.to_u32()))}()\n  assert $size >= ${table.size.to_u32().to_i32()}i32 && $size <= $most && $most <= ${table.max}i32\n")
         let end: u64 = 0
