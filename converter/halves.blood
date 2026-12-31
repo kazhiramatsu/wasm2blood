@@ -2,10 +2,9 @@ namespace wasm2blood
 
 // Vectors that are better off as two numbers.
 //
-// The processors have no instruction that multiplies lanes of 64 bits, so every `i64x2.mul` takes its operands to general registers
-// and its result back. That is most of the time where one product leads to the next, as in hashes and random numbers. The locals
-// on such a way are written as two of type i64, `l5` and `h5`, as long as everything that is assigned to them can be computed for
-// each half alone.
+// NEON and AVX2 lack a packed multiply of 64-bit lanes. Keeping each lane in a general register is especially useful
+// where one product leads to the next, as in hashes and random numbers. Write such locals as two values of type i64,
+// `l5` and `h5`, as long as every assignment can be computed for each half alone.
 
 const V128_NOT: u32 = 77
 const V128_AND: u32 = 78
@@ -114,7 +113,11 @@ fn Emit.set_halves(mut e: Emit, ir: Arena, local: u32, value: NodeId) {
     e.put("l")
     e.number(local)
     e.put(" = ")
+    // Otherwise LLVM can join these halves again on x64 and replace two
+    // scalar multiplies with three packed multiplies, shifts and additions.
+    if e.x64 { e.put("std.i64.black_box(") }
     e.half(ir, value, 0)
+    if e.x64 { e.put(")") }
     e.line()
     e.put("h")
     e.number(local)

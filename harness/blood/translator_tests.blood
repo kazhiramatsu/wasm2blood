@@ -106,6 +106,25 @@ test "an exact loop bound uses equality on ARM and keeps the unsigned test for x
     }
 }
 
+test "keep the halves of a chain of i64x2 products separate on x64" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = t.assemble("${t.scratch("products")?}/m", r#"(module
+            (memory 1)
+            (func (export "mix") (param $p i32) (local $x v128)
+                (local.set $x (v128.load (i32.const 0)))
+                (loop $again
+                    (local.set $x (v128.xor (i64x2.mul (local.get $x) (v128.load (local.get $p)))
+                        (v128.const i64x2 -1 5)))
+                    (v128.store offset=32 (local.get $p) (local.get $x))
+                    (br_if $again (local.tee $p (i32.sub (local.get $p) (i32.const 16)))))))"#)?
+        let code = t.translate(wasm, ["--x64"])?.file("code_0.blood")
+        assert code.contains("l1 = std.i64.black_box(") && code.contains("h1 = ")
+        assert count(code, " * ") == 2 && count(code, "st64(mut ") == 2
+        assert !t.translate(wasm, [])?.file("code_0.blood").contains("std.i64.black_box(")
+    }
+}
+
 test "forward jumps become ifs" {
     provide { Machine } {
         let code = tools().code("forward", r#"(module (func (export "f") (param i32) (result i32)

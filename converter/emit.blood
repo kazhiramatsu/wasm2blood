@@ -65,6 +65,7 @@ pub struct Emit {
     /// Accesses compare with the current size of the memory.
     strict: bool
     shared: bool = false
+    x64: bool
     /// This run of instructions already holds the shared memory lock.
     priv held: bool = false
     /// Groups available by number of accesses, up to GROUP_LENGTH.
