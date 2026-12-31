@@ -1815,6 +1815,153 @@ test "WASI keeps memory zero private while workers share a later memory64" {
     }
 }
 
+test "shared copies use separate limits and allow two indices to name overlapping bytes" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_many")?
+        let _ = t.assemble("$dir/hub", r#"(module
+            (memory $scratch 1 2)
+            (memory $left 1 3 shared)
+            (memory $right i64 1 2 shared)
+            (memory $last 1 2 shared)
+            (data (memory $left) (i32.const 8) "abc")
+            (data (memory $last) (i32.const 8) "xy")
+            (data (memory $right) (i64.const 8) "ijk")
+            (data (memory $left) (i32.const 9) "\00")
+            (func (export "send") (param i64 i32 i32)
+                (memory.copy $right $left (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "back") (param i32 i64 i32)
+                (memory.copy $left $right (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "shift") (param i32 i32 i32)
+                (memory.copy $last $left (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "local") (memory.copy $scratch $right (i32.const 0) (i64.const 0) (i32.const 8)))
+            (func (export "grow_right") (result i64) (memory.grow $right (i64.const 1)))
+            (func (export "grow_left") (result i32) (memory.grow $left (i32.const 1)))
+            (func (export "sizes") (result i32 i64 i32) (memory.size $left) (memory.size $right) (memory.size $last))
+            (func (export "wait_right") (param i32) (result i32)
+                (memory.atomic.wait32 $right (i64.const 0) (local.get 0) (i64.const 0)))
+            (func (export "add_last") (result i32) (i32.atomic.rmw.add $last (i32.const 16) (i32.const 3)))
+            (func (export "memory_handle_2") (result i32) (i32.const 77)))"#)?
+        let body = r#"
+  let a = hub.new()
+  let l = hub.memory_handle(a)
+  let r = hub.memory_handle_2(a)
+  let t = hub.memory_handle_3(a)
+  let mode = std.sys.Env.arg(0u64) ?? ""
+  if mode == "width" { hub.close_instance(hub.new_in(r, l, t)) }
+  if mode == "limit" { hub.close_instance(hub.new_in(t, r, l)) }
+  let b = hub.new_in(t, r, t)
+  l.release()
+  r.release()
+  t.release()
+  assert hub.memory_handle_2_(mut a) == 77
+  assert hub.read_bytes_1(a, 8, 3) == [97u8, 0, 99]
+  assert hub.read_bytes_2(a, 8, 3) == b"ijk"
+  assert hub.read_bytes_3(a, 8, 3) == [120u8, 0, 99]
+  assert hub.read_bytes_1(b, 8, 3) == hub.read_bytes_3(b, 8, 3)
+  hub.write_bytes_1(mut b, 0, b"abcdefgh")
+  hub.shift(mut b, 2, 0, 6)
+  assert hub.read_bytes_3(a, 0, 8) == b"ababcdef"
+  assert hub.add_last(mut b) == 0 && hub.add_last(mut a) == 3
+  assert hub.read_bytes_1(b, 16, 1)[0] == 6 && hub.read_bytes_1(a, 16, 1)[0] == 0
+  assert hub.grow_left(mut b) == 1 && hub.sizes(mut b) == (2, 1i64, 2)
+  assert hub.sizes(mut a) == (1, 1i64, 2)
+  assert hub.grow_right(mut a) == 1 && hub.grow_right(mut b) == -1
+  assert hub.sizes(mut b) == (2, 2i64, 2)
+  hub.send(mut b, 0, 0, 8)
+  assert hub.wait_right(mut a, 0x62616261) == 2 && hub.wait_right(mut b, 0) == 1
+  hub.back(mut a, 24, 0, 8)
+  assert hub.read_bytes_1(a, 24, 8) == b"ababcdef"
+  hub.local(mut b)
+  assert hub.bytes(b, 0, 8) == b"ababcdef" && hub.bytes(a, 0, 1)[0] == 0
+  hub.send(mut a, 131072, 65536, 0)
+  if mode == "source" { hub.send(mut a, 0, 65536, 1) }
+  if mode == "dest" { hub.back(mut a, 65536, 0, 1) }
+  if mode == "high" { hub.back(mut b, 0, 4294967296, 1) }
+  if mode == "alias" { hub.shift(mut b, 131071, 0, 2) }
+  hub.close_instance(move a)
+  assert hub.read_bytes_2(b, 0, 8) == b"ababcdef"
+  hub.close_instance(move b)
+"#
+        let lib = Library { module: "hub", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        for mode in ["width", "limit", "source", "dest", "high", "alias"] {
+            let failed = t.batch([program(app, [mode.clone()])], LIMIT)?
+            assert !failed[0].ok && !failed[0].late
+        }
+    }
+}
+
+test "workers can copy in opposite directions and notify only the matching shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("shared_pair")?
+        let owner = t.assemble("$dir/vault", "(module (memory 1 1 shared))")?
+        let relay = t.assemble("$dir/relay", r#"(module
+            (memory $wide i64 1 1 shared)
+            (memory $src 1 1 shared)
+            (memory $dst 1 1 shared)
+            (func (export "send") (param i32)
+                (memory.copy $dst $src (i32.const 32) (i32.const 16) (i32.const 8))
+                (i32.store $dst (i32.const 40) (local.get 0))
+                (drop (i32.atomic.rmw.add $dst (i32.const 44) (i32.const 1))))
+            (func (export "listen") (result i32)
+                (memory.atomic.wait64 $src (i32.const 0) (i64.const 0) (i64.const 5000000000)))
+            (func (export "other") (result i32) (memory.atomic.notify $src (i32.const 0) (i32.const 1)))
+            (func (export "signal") (result i32) (memory.atomic.notify $dst (i32.const 0) (i32.const 1)))
+            (func (export "unrelated") (result i32) (memory.atomic.notify $wide (i64.const 0) (i32.const 1))))"#)?
+        run(program(t.converter(), [owner, "--shared", "-o", "$dir/vault"]))?
+        observe_waiters(dir, "vault")?
+        run(program(t.converter(), [relay, "--shared-with", "vault", "--x64", "--state-machines", "-o", "$dir/relay"]))?
+        let body = r#"namespace app
+pub fn main() {
+  let root = relay.new()
+  relay.write_bytes_1(mut root, 16, b"outbound")
+  relay.write_bytes_2(mut root, 16, b"return!!")
+  let w = relay.memory_handle(root)
+  let a = relay.memory_handle_1(root)
+  let b = relay.memory_handle_2(root)
+  let ready = std.sync.Barrier.new(2)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(2) { worker =>
+      // The same instruction sees the two memories in different orders.
+      let i = if worker == 0 { relay.new_in(w, a, b) } else { relay.new_in(w, b, a) }
+      for k in 1u64..257u64 {
+        let _ = ready.wait()
+        relay.send(mut i, k.to_i32())
+      }
+      if worker == 0 {
+        assert relay.listen(mut i) == 0
+      } else {
+        let watch = vault.new_in(a)
+        let start = std.sync.wait_clock_ns()
+        while vault.pending(watch) == 0 { assert std.sync.wait_clock_ns() - start < 5000000000u64 }
+        assert relay.other(mut i) == 0 && relay.unrelated(mut i) == 0
+        assert relay.signal(mut i) == 1 && relay.signal(mut i) == 0
+        vault.close_instance(move watch)
+      }
+      relay.close_instance(move i)
+    }
+  }
+  w.release()
+  a.release()
+  b.release()
+  assert relay.read_bytes_1(root, 32, 8) == b"return!!" && relay.read_bytes_2(root, 32, 8) == b"outbound"
+  let counts = [0u8, 1, 0, 0, 0, 1, 0, 0]
+  assert relay.read_bytes_1(root, 40, 8) == counts && relay.read_bytes_2(root, 40, 8) == counts
+  relay.close_instance(move root)
+}
+"#
+        let app = t.build_workspace(dir, ["vault", "relay"], body)?
+        let result = t.batch([program(app, [])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+    }
+}
+
 test "the shared option rejects incompatible memories and allocators explicitly" {
     provide { Machine } {
         let t = tools()
@@ -1826,9 +1973,6 @@ test "the shared option rejects incompatible memories and allocators explicitly"
             let made = t.translate(t.assemble("$dir/$name", wat)?, ["--shared"])?
             assert !made.ok && made.err.contains("--shared needs a memory declared shared")
         }
-        let several = t.assemble("$dir/several", "(module (memory 1 2 shared) (memory 1 2 shared))")?
-        let rejected = t.translate(several, ["--shared"])?
-        assert !rejected.ok && rejected.err.contains("only one shared memory")
         let memory = t.assemble("$dir/fast", "(module (memory 1 2 shared))")?
         for owner in ["../outside", "std", "duplicate"] {
             let made = t.translate(memory, ["--name", "duplicate", "--shared-with", owner.clone()])?
