@@ -1544,15 +1544,18 @@ priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if lock {
         e.groups[accesses] -= 1
         e.line()
-        e.put("g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+        e.put("g.shared.state.with_mutex { mut lock =>")
         e.open(GROUP_COST)
+        e.line()
+        e.put("let ram: [u8] = lock.visible_bytes()")
+        e.line()
+        e.put("let pages = (ram.len() >> 16u64).to_i32()")
         e.held = true
     }
     for j in first..stop { e.stmt(ir, ir.item(list, j)) }
     if lock {
         e.held = false
         e.close(GROUP_COST)
-        e.put(" }")
     }
     stop
 }
@@ -1576,8 +1579,12 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     if accesses == 0 || e.groups[accesses] == 0 { return false }
     e.groups[accesses] -= 1
     e.line()
-    e.put("let more = g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages =>")
+    e.put("let more = g.shared.state.with_mutex { mut lock =>")
     e.open(GROUP_COST)
+    e.line()
+    e.put("let ram: [u8] = lock.visible_bytes()")
+    e.line()
+    e.put("let pages = (ram.len() >> 16u64).to_i32()")
     e.line()
     e.put("let left = ")
     e.number(GROUP_LENGTH / count)
@@ -1599,7 +1606,6 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     e.line()
     e.put("again")
     e.close(GROUP_COST)
-    e.put(" }")
     e.line()
     e.put("if !more { break }")
     true
