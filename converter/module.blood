@@ -213,7 +213,7 @@ fn Module.describe(m: Module, wasm: [u8], func: u32) -> str {
 const SECTION_ORDER: [u8; 14] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 11, 6]
 
 /// Reads and validates everything except function bodies; see [[Validator.function]].
-fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
+fn Module.parse(wasm: [u8], shared: bool) -> Module fails { Fault, Error } {
     let size = wasm.len()
     if size >> 32 != 0 { fail Error { message: "modules of 4 GiB and more are not supported" } }
     if size < 8 || std.bytes.load_u64_le(wasm, 0) != 0x0000_0001_6d73_6100 { fail Fault.Magic }
@@ -244,7 +244,7 @@ fn Module.parse(wasm: [u8]) -> Module fails { Fault, Error } {
             8 => m.read_start(mut r)?
             9 => m.read_elements(mut r)?
             10 => m.read_code(mut r)?
-            11 => m.read_data(mut r)?
+            11 => m.read_data(mut r, shared)?
             12 => { m.data_count = .Some(r.u32()?) }
             _ => {
                 for _ in 0..r.u32()? { m.read_tag(mut r)? }
@@ -684,7 +684,7 @@ fn Module.read_code(mut m: Module, mut r: Reader) fails { Fault } {
     for _ in 0..count { m.bodies.push(r.span()?) }
 }
 
-fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
+fn Module.read_data(mut m: Module, mut r: Reader, shared: bool) fails { Fault, Error } {
     for _ in 0..r.u32()? {
         let flags = r.u32()?
         if flags > 2 { fail Fault.Type }
@@ -702,7 +702,11 @@ fn Module.read_data(mut m: Module, mut r: Reader) fails { Fault, Error } {
         match init {
             .Known(bits) => {
                 let end = bits.low.saturating_add(bytes.len.to_u64())
-                if end > m.memories[memory].pages << 16 && !m.memories[memory].host { fail Error { message: "a data segment does not fit in the initial memory" } }
+                // In shared mode even a declared memory can be supplied
+                // already grown. The installer checks segments in order.
+                if !shared && !m.memories[memory].host && end > m.memories[memory].pages << 16 {
+                    fail Error { message: "a data segment does not fit in the initial memory" }
+                }
                 m.memories[memory].data_end = std.num.max(m.memories[memory].data_end, end)
                 m.data.push(Data { at: bits.low, bytes, memory })
             }
