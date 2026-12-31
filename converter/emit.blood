@@ -131,6 +131,8 @@ pub struct Emit {
     priv calls: u32 = 0
     /// Whether it multiplies lanes of 64 bits, and which locals are written as two numbers for that. Empty if there are none.
     priv multiplies: bool = false
+    priv popcount: bool = false
+    priv has_loop: bool = false
     priv halves: Vec<bool> = []
     /// Whether it takes numbers out of vectors. Only then `born` has the round in which each local was last assigned; there is a
     /// new round wherever a loop begins or ends.
@@ -212,6 +214,29 @@ fn write_wrapper(mut out: std.bytes.Bytes, m: Module, func: u32, t: FuncType, as
     out.push_str(if asks.throws { ")? }\n" } else { ") }\n" })
 }
 
+/// Keep the feature check out of the loop. The two callers borrow the
+/// same body, inlined with their own instruction sets.
+priv fn Emit.call_version(mut e: Emit, name: str, func: u32, t: FuncType) {
+    e.put(name)
+    e.number(func)
+    e.put(if e.asks.collects { "(move w, mut g, sp" } else { "(move w, mut g" })
+    write_arguments(mut e.out, t)
+    e.put(if e.asks.throws { ")?" } else { ")" })
+}
+
+priv fn Emit.dispatch_popcount(mut e: Emit, m: Module, func: u32, t: FuncType) {
+    write_signature(mut e.out, m, "x", .Some(func), "move w", "", "", t, e.asks)
+    e.put("\n if std.cpu.has_avx512_bitalg() { ")
+    e.call_version("xav", func, t)
+    e.put(" } else { ")
+    e.call_version("xop", func, t)
+    e.put(" }\n}\n@target_feature(x86: \"avx512_bitalg\")\n")
+    write_signature(mut e.out, m, "xav", .Some(func), "move w", "", "", t, e.asks)
+    e.put(" ")
+    e.call_version("xop", func, t)
+    e.put(" }\n@inline(always) ")
+}
+
 priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals: Vec<Ty>, body: ListId, flat: bool) {
     e.indent = 0
     e.cost = 0
@@ -233,6 +258,8 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     for _ in 0..locals.len() { e.locals.push(false) }
     e.slots.clear()
     e.multiplies = false
+    e.popcount = false
+    e.has_loop = false
     e.takes_lanes = false
     e.floats.reset()
     e.scan_all(ir, body)
@@ -251,8 +278,10 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.imported = m.imported()
     if e.through_f { write_wrapper(mut e.out, m, func, t, e.asks) }
     e.put(if e.outlined { "@inline(never) " } else if e.inlined { "@inline(always) " } else { "" })
+    let both = e.x64 && e.popcount && e.has_loop && e.hub is .None
+    if both { e.dispatch_popcount(m, func, t) }
     e.put("@overflow(wrap)\n")
-    write_signature(mut e.out, m, if e.hub is .None { "x" } else { "t" }, .Some(func), "move w", "", "", t, e.asks)
+    write_signature(mut e.out, m, if both { "xop" } else if e.hub is .None { "x" } else { "t" }, .Some(func), "move w", "", "", t, e.asks)
     e.indent = 1
     if e.uses_memory {
         e.line()
@@ -375,6 +404,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         let s = shape_at(n.kind)
         if s.form is .Load | .Store | .LoadLane | .StoreLane && ir.memory_of(node_id(n.b)) == 0 { e.uses_memory = true }
         if n.kind & 255 == I64X2_MUL { e.multiplies = true }
+        if n.kind == (VECTOR | 98) { e.popcount = true }
         if is_small_lane(n) { e.takes_lanes = true }
         let operands = s.operands()
         if operands & 1 != 0 { e.scan(ir, node_id(n.a)) }
@@ -440,7 +470,10 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.calls += 1
             e.scan_list(ir, list_id(n.b))
         }
-        BLOCK | LOOP => e.pending.push(list_id(n.b))
+        BLOCK | LOOP => {
+            if n.kind == LOOP { e.has_loop = true }
+            e.pending.push(list_id(n.b))
+        }
         SEQ => e.pending.push(list_id(n.a))
         CALL_INDIRECT => {
             e.scan(ir, node_id(n.b))
