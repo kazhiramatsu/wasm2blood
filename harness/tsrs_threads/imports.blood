@@ -1,0 +1,68 @@
+// The thread queue belongs to this memory. The host owns the pool. A Wasm
+// thread receives a fresh instance attached to the existing memory.
+pub const WORKERS: u64 = 12
+@derive(Copy)
+pub struct Start { id: i32, arg: i32 }
+priv linear struct Forks {
+  jobs: std.sync.Channel<Start>
+  active: u64 = 0
+  last: i32 = 1
+}
+
+priv fn new_forks() -> Forks { Forks { jobs: std.sync.Channel.new<Start>(WORKERS) } }
+priv fn close_forks(move state: Forks) {
+  let Forks { jobs, .. } = move state
+  jobs.release()
+}
+
+pub fn memory() -> SharedMemory {
+  let (pages, limit) = import_env_memory()
+  shared_memory(pages, limit)
+}
+
+pub fn receiver(m: SharedMemory) -> std.sync.Receiver<Start> {
+  m.state.with_mutex { mut lock => lock.forks.jobs.with_receiver { r => r.share() } }
+}
+
+pub fn finished(m: SharedMemory) {
+  m.state.with_mutex { mut lock => lock.forks.active -= 1u64 }
+}
+
+// Never wait holding the memory lock. Refuse additional threads if a
+// synchronous guest join might otherwise block with no worker available.
+priv fn import_wasi_thread_spawn(mut g: G, arg: i32) -> i32 {
+  g.shared.state.with_mutex { mut lock =>
+    if lock.forks.active >= WORKERS || lock.forks.last >= 536870911i32 { -1i32 }
+    else {
+      let id = lock.forks.last + 1
+      if lock.forks.jobs.try_send(Start { id, arg }) is .Ok(_) {
+        lock.forks.last = id
+        lock.forks.active += 1u64
+        id
+      } else { -1i32 }
+    }
+  }
+}
+
+priv fn import_tsrs_host_fs(mut g: G, op: i32, ptr: i32, len: i32) -> i32 needs { std.sys.Fs } {
+  let bytes = shared_read(g.shared, ptr, len)
+  let path = std.text.from_utf8_slice(bytes) catch { _ => return -1i32 }
+  lookup_file(mut g, op, path) catch {
+    e => match e.kind {
+      .NotFound => -1i32
+      .NotDir => -1i32
+      _ => {
+        g.staged = std.bytes.of_str("$path: ${e.kind}")
+        -2i32 - g.staged.len().to_i32()
+      }
+    }
+  }
+}
+
+priv fn import_tsrs_host_fs_take(mut g: G, ptr: i32) {
+  let start = ptr.to_u32().to_u64()
+  g.shared.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+    let _ = std.slice.copy_from(mut ram[start..start + g.staged.len()], g.staged)
+  } }
+  g.staged = []
+}

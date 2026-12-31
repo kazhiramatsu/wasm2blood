@@ -223,7 +223,7 @@ test "tsrs source benchmarks keep strict checks on .ts files and skip declaratio
     }
 }
 
-fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>, small: bool = false) needs { Machine } fails { Failure } {
     for e in engines {
         let p = e.program
         let actual = output(p.clone().with(["--version"]))?
@@ -231,6 +231,7 @@ fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>) ne
     }
     write_text("$root/check.ts", "const value: string = 42;\n")?
     let args: Vec<str> = ["--noEmit", "--pretty", "false", "check.ts"]
+    if small { args = ["--noEmit", "--pretty", "false", "--skipLibCheck", "true", "--lib", "ES2022", "check.ts"] }
     let expected = finish(native.clone().with(args))?
     for e in engines {
         let p = e.program
@@ -300,6 +301,20 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let node = program("node", ["$dir/wasm/bin/tsrs-wasm.js"]).in_dir(root)
     let version = output(native.clone().with(["--version"]))?
     say(version)
+    if options.contains("--wasi-threads") {
+        let trial = t.programs("tsrs-thread-bench")
+        let module = t.programs("tsrs-threads/rust-s-binaryen-s.wasm")
+        let exe = "$trial/app/${build.label()}"
+        if !exists(exe) {
+            t.build_converter()?
+            t.tsrs_threads_prepare(trial, module)?
+            t.tsrs_binary(trial, build)?
+        }
+        t.build_usage()?
+        tsrs_inputs(root, true)?
+        t.tsrs_threads(dir, rounds, native, version, exe)?
+        return
+    }
     if options.contains("--scheduling") {
         t.build_usage()?
         tsrs_inputs(root, sources)?

@@ -1,0 +1,62 @@
+namespace app
+
+priv fn run(memory: tsrs.SharedMemory, root: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  let request = std.bytes.of_str(root)
+  request.push(0u8)
+  request.push_bytes("0")
+  for arg in args {
+    request.push(0u8)
+    request.push_bytes(arg)
+  }
+  provide { tsrs.Wasi.Process } {
+    let i = tsrs.new_in(memory)
+    tsrs.set_root(mut i, root)
+    let ptr = tsrs.tsrs_input(mut i, request.len().to_i32())
+    tsrs.write_bytes(mut i, ptr, request)
+    let code = tsrs.tsrs_run(mut i).to_u8()
+    tsrs.close_instance(move i)
+    // This executable is a single WASI process. The static Rayon pool stays
+    // alive until exit. A return to the host ends its worker threads as well.
+    std.sys.Process.exit(code)
+  }
+}
+
+priv fn worker(memory: tsrs.SharedMemory, inbox: std.sync.Receiver<tsrs.Start>, root: str, trace: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  provide { tsrs.Wasi.Process } {
+    while true {
+      let job = inbox.recv() catch { _ => return }
+      if trace { std.sys.Stdio.eprintln("wasi-worker\t${job.id}\t${std.perf.thread_id()}") }
+      let i = tsrs.new_in(memory)
+      tsrs.set_root(mut i, root)
+      tsrs.wasi_thread_start(mut i, job.id, job.arg)
+      tsrs.close_instance(move i)
+      tsrs.finished(memory)
+    }
+  }
+}
+
+priv fn dispatch(index: u64, memory: tsrs.SharedMemory, inbox: std.sync.Receiver<tsrs.Start>, root: str, args: Vec<str>, env: Vec<(str, str)>, trace: bool) needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  provide { std.sys.Env.Test } {
+    for (key, value) in env { std.sys.Env.Test.set(key, value) }
+    if index == 0 { run(memory, root, args) }
+    else { worker(memory, inbox, root, trace) }
+  }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+  let root = std.sys.Env.var("TSRS_BENCH_ROOT") ?? ""
+  let env = std.sys.Env.vars()
+  let args = std.os.args()
+  let trace = std.sys.Env.var("TSRS_BENCH_TRACE") == .Some("1")
+  if !root.starts_with("/") || root.len() < 2 || !(args.contains("--noEmit") || args.contains("--version")) { return 1 }
+  let memory = tsrs.memory()
+  let inbox = tsrs.receiver(memory)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(tsrs.WORKERS + 1) { index =>
+      dispatch(index, memory, inbox, root, args, env, trace)
+    }
+  }
+  inbox.release()
+  memory.release()
+  1
+}

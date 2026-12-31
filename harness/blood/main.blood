@@ -27,6 +27,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
        [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
        [--parallel]               check independent projects with 1, 2 and 4 Blood workers
+       [--wasi-threads]           compare one tsrs program using 1, 2 and 4 checkers on shared memory
        [--against CONVERTER]      use a previous converter as the single-threaded control
   tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
        [--blood-next --noEmit ARGS...]  check independent projects concurrently, bounded by BLOOD_THREADS

@@ -81,14 +81,23 @@ fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failur
     let out = t.programs("tsrs-$trial")
     make_dir(out)?
     tsrs_checkout(root, "oxc-project/tsrs", TSRS_REVISION)?
-    upstream(program("rustup", ["target", "add", target_name.clone()]).in_dir(root))?
-    say(output(program("rustc", ["--print", "cfg", "--target", target_name.clone()]).in_dir(root))?)
-    let compiler = output(program("rustc", ["--version"]).in_dir(root))?.trim().clone()
+    // Stable 1.100.1 emits the atomics instructions but omits that feature
+    // from cfg. tsrs_core::NO_THREADS would consequently be true.
+    let channel = if threads { "nightly-2026-11-25" } else { "1.100.1" }
+    if threads {
+        upstream(program("rustup", ["toolchain", "install", channel.clone(), "--profile", "minimal", "--target", target_name.clone()]).in_dir(root))?
+    } else {
+        upstream(program("rustup", ["target", "add", target_name.clone()]).in_dir(root))?
+    }
+    let cfg = output(program("rustc", ["+$channel", "--print", "cfg", "--target", target_name.clone()]).in_dir(root))?
+    say(cfg)
+    if threads && !cfg.contains("target_feature=\"atomics\"") { fail Failure { message: "threaded target would still force a single checker" } }
+    let compiler = output(program("rustc", ["+$channel", "--version"]).in_dir(root))?.trim().clone()
     let optimizer = output(program("wasm-opt", ["--version"]))?.trim().clone()
-    if !compiler.starts_with("rustc 1.100.1 ") || !optimizer.contains("version 133") {
+    if !threads && !compiler.starts_with("rustc 1.100.1 ") || !optimizer.contains("version 133") {
         fail Failure { message: "unexpected tsrs tools: $compiler / $optimizer" }
     }
-    let sysroot = output(program("rustc", ["--print", "sysroot"]).in_dir(root))?.trim().clone()
+    let sysroot = output(program("rustc", ["+$channel", "--print", "sysroot"]).in_dir(root))?.trim().clone()
     let home = std.sys.Env.var("HOME") ?? ""
     let cargo = std.sys.Env.var("CARGO_HOME") ?? "$home/.cargo"
     let remap = "--remap-path-prefix=$root=/tsrs --remap-path-prefix=$cargo/registry/src=/cargo --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc --remap-path-prefix=$home=/home"
@@ -102,7 +111,7 @@ fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failur
     for level in ["s", "3"] {
         if (threads || symbols) && level == "3" || simd && level == "s" { continue }
         let target = "$temp/target-tsrs-$trial-$level"
-        let build = program("cargo", ["build", "--release", "-p", "tsrs_wasm", "--target", target_name.clone(), "--locked"])
+        let build = program("cargo", ["+$channel", "build", "--release", "-p", "tsrs_wasm", "--target", target_name.clone(), "--locked"])
             .in_dir(root).set("TSRS_TS_VERSION", "7.1.2").set("CARGO_TARGET_DIR", target)
             .set("CARGO_PROFILE_RELEASE_OPT_LEVEL", level).set("CARGO_PROFILE_RELEASE_LTO", "fat")
             .set("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1").set("CARGO_PROFILE_RELEASE_PANIC", "abort")
