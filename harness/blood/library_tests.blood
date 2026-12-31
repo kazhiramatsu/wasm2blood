@@ -1204,6 +1204,36 @@ test "a single initializer and a table can each make hundreds of objects" {
     }
 }
 
+test "a leading zero distinguishes otherwise identical memory and tag names" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("leading_zero")?
+        // With an empty module name the two fields in each pair have
+        // the same lookup key. Identity still depends on every byte.
+        let _ = t.assemble("$dir/fields", r#"(module
+            (import "" "x" (memory $a 1 1 shared))
+            (import "" "\00x" (memory $b i64 1 1 shared))
+            (import "" "\00x" (memory $again i64 1 1 shared))
+            (import "" "err" (tag))
+            (import "" "\00err" (tag))
+            (import "" "\00err" (tag))
+            (data (memory $a) (i32.const 0) "A")
+            (data (memory $b) (i64.const 0) "B"))"#)?
+        let body = r#"
+  let i = fields.new()
+  assert fields.read_bytes(i, 0, 1) == b"A"
+  assert fields.read_bytes_2(i, 0i64, 1i64) == b"B"
+  fields.write_bytes_2(mut i, 0i64, b"C")
+  assert fields.read_bytes_1(i, 0i64, 1i64) == b"C"
+  assert fields.TAG__err != fields.TAG___err
+  assert fields.TAG___err == fields.TAG___err_
+  fields.close_instance(move i)
+"#
+        let lib = Library { module: "fields", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "long names fit after adding prefixes and resolving collisions" {
     provide { Machine } {
         let t = tools()
