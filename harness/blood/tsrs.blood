@@ -461,6 +461,12 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if no_check { tsrs_check_front_end(root, engines)? }
     t.build_usage()?
     tsrs_inputs(root, sources)?
+    if options.contains("--instruction-mix") {
+        if !sources || !compare { fail Failure { message: "--instruction-mix needs --sources and a comparison" } }
+        tsrs_check_front_end(root, engines)?
+        tsrs_mix(dir, engines)?
+        return
+    }
     if options.contains("--counters") {
         tsrs_counters(dir, engines)?
         if small {

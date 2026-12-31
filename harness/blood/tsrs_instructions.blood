@@ -1,0 +1,155 @@
+namespace harness
+
+// Classify the instructions that actually ran. Callgrind includes a second
+// cost line after "calls=" for the whole callee. Counting it as caller work
+// would charge every call path again at each level.
+priv struct InstructionCounts {
+    visits: Map<u64, u64> = Map.new()
+    image: u64 = 0
+    total: u64 = 0
+    classified: u64 = 0
+    dispatch: u64 = 0
+    lengths: u64 = 0
+    categories: Vec<u64> = []
+}
+
+priv const INSTRUCTIONS: [str; 14] = [
+    "call", "ret", "push_pop", "jump", "branch", "lea", "stack_operand", "memory_operand",
+    "register_move", "constant_move", "compare", "extend", "nop", "other"
+]
+
+priv fn visits(profile: str, executable: str) -> InstructionCounts fails { Failure } {
+    let c = InstructionCounts {}
+    c.categories = Vec.filled(INSTRUCTIONS.len(), 0u64)
+    let inside = false
+    let skip = false
+    let counted = 0u64
+    for line in profile.lines() {
+        if line.starts_with("ob=") { inside = line[3..line.len()] == executable; continue }
+        if line.starts_with("calls=") { skip = true; continue }
+        if line.starts_with("totals: ") { c.total = whole(line[8..line.len()])?; continue }
+        if !line.starts_with("0x") { continue }
+        if skip { skip = false; continue }
+        let .Some((pc, cost)) = cut(line, " ") else { fail Failure { message: "bad Callgrind row $line" } }
+        let n = whole(cost)?
+        counted += n
+        if !inside { continue }
+        let address = std.num.parse_u64_radix(pc[2..pc.len()], 16) catch { _ => fail Failure { message: "bad address $pc" } }
+        c.visits.insert(address, (c.visits.lookup(address) ?? 0) + n)
+        c.image += n
+    }
+    if c.image == 0 || counted != c.total {
+        fail Failure { message: "Callgrind self costs for $executable sum to $counted versus total ${c.total}, ${c.image} in the main image" }
+    }
+    c
+}
+
+// Intel syntax. Categories are disjoint and ordered. A stack operand names
+// rsp or rbp explicitly. A push or pop has a separate, implicit stack access.
+priv fn instruction_class(op: str, tail: str) -> u64 {
+    match op {
+        "call" => 0
+        "ret" => 1
+        "push" | "pop" => 2
+        "jmp" => 3
+        "lea" => 5
+        "nop" | "data16" => 12
+        _ => {
+            if op.starts_with("j") { return 4 }
+            if tail.contains("[rsp") || tail.contains("[rbp") { return 6 }
+            if tail.contains("[") { return 7 }
+            if op == "mov" || op == "movabs" {
+                if tail.contains("0x") || tail.ends_with(", 0") || tail.ends_with(", 1") { return 9 }
+                return 8
+            }
+            if op == "cmp" || op == "test" { return 10 }
+            if op == "movzx" || op == "movsx" || op == "movsxd" { return 11 }
+            13
+        }
+    }
+}
+
+priv fn classify(assembly: str, mut runs: Vec<InstructionCounts>) {
+    let dispatcher = false
+    for line in assembly.lines() {
+        if line.ends_with(">:") {
+            dispatcher = line.contains("tsrs_tsrs.xci")
+            continue
+        }
+        let colon = line.find(":") catch { _ => continue() }
+        let address = std.num.parse_u64_radix(line[0..colon].trim(), 16) catch { _ => continue() }
+        for i in 0..runs.len() {
+            let .Some(n) = runs[i].visits.lookup(address) else { continue }
+            let text = line[colon+1..line.len()].trim().replace("\t", " ")
+            let (op, rest) = cut(text, " ") ?? (text.clone(), "")
+            let (operands, _) = cut(rest, "#") ?? (rest.clone(), "")
+            let kind = instruction_class(op, operands.trim())
+            runs[i].categories[kind] += n
+            runs[i].classified += n
+            if operands.contains("0x101000000") { runs[i].lengths += n }
+            if dispatcher { runs[i].dispatch += n }
+        }
+    }
+}
+
+test "instruction totals ignore inclusive costs and external objects" {
+    let data = "ob=/p\nfn=x\n0x12 2\ncalls=2 0x42\n0x12 6\n0x19 2\nob=/q\n0x12 1\nob=/p\n0x42 6\ntotals: 11\n"
+    let runs: Vec<InstructionCounts> = [visits(data, "/p")?]
+    let text = "000010 <host>:\n  12: call 0x42\n  19: mov rdi, rbx\n000042 <tsrs_tsrs.xci3>:\n  42:\tmov\teax, dword ptr [rsp + 0x20]\n"
+    classify(text, mut runs)
+    assert runs[0].total == 11 && runs[0].image == 10 && runs[0].classified == 10
+    assert runs[0].dispatch == 6
+    assert runs[0].categories[0] == 2 && runs[0].categories[8] == 2 && runs[0].categories[6] == 6
+}
+
+priv fn disassemble(path: str) -> str needs { Machine } fails { Failure } {
+    let p = program("llvm-objdump", [
+        "-d", "--no-show-raw-insn", "--print-imm-hex", "--x86-asm-syntax=intel", path.clone()
+    ])
+    let dump = std.sys.run_bytes(p.command(), 768 * 1024 * 1024) catch { e => fail problem(e) }
+    if dump.status != .Code(0) || dump.truncated { fail Failure { message: "cannot inspect $path" } }
+    std.text.from_utf8_slice(dump.stdout) catch { _ => fail Failure { message: "expected textual disassembly" } }
+}
+
+fn tsrs_mix(dir: str, engines: Vec<Engine>) needs { Machine } fails { Failure } {
+    if !(std.os.host_cpu() is .X86_64) { fail Failure { message: "expected x64 for the instruction mix" } }
+    let cpu = tsrs_pin()?
+    let name = "date-fns"
+    let entry = "date-fns/src/index.ts"
+    let flags: Vec<Vec<str>> = [tsrs_task_flags(name, entry, false), tsrs_task_flags(name, entry, true)]
+    let modes = ["full", "front"]
+    for args in flags { tsrs_verify(dir, name, entry, 200, args, engines)? }
+    let summary = "# x64 instructions for date-fns on CPU $cpu\n\nOne Callgrind run per input. Only self costs. Includes process start and exit. Each row partitions the main executable. Dispatch and length constants are overlapping subsets.\n\n"
+    let table = "mode\tengine\ttotal\timage\tclassified\tdispatch\tlength"
+    for field in INSTRUCTIONS { table.push("\t$field") }
+    table.push("\n")
+    for e in engines {
+        let p = e.program
+        let runs: Vec<InstructionCounts> = []
+        for i in 0..modes.len() {
+            let path = "$dir/${e.name}.${modes[i]}.callgrind"
+            let count = program("valgrind", [
+                "--tool=callgrind", "--dump-instr=yes", "--dump-line=no", "--compress-pos=no", "--compress-strings=no",
+                "--callgrind-out-file=$path", "--main-stacksize=268435456", p.path.clone()
+            ]).with(p.arguments).with(flags[i]).in_dir(p.dir)
+            count.environment = p.environment.clone()
+            let result = finish(count.set("TSRS_FAST", "0"))?
+            say(result.err)
+            if !result.ok || !result.out.is_empty() { fail Failure { message: "Callgrind for ${p.path} failed" } }
+            let data = read_text(path)?
+            say(data[0..std.num.min(560u64, data.len())].clone())
+            runs.push(visits(data, p.path)?)
+        }
+        classify(disassemble(p.path)?, mut runs)
+        for i in 0..runs.len() {
+            let r = runs[i]
+            let row = "${modes[i]}\t${e.name}\t${r.total}\t${r.image}\t${r.classified}\t${r.dispatch}\t${r.lengths}"
+            for n in r.categories { row.push("\t$n") }
+            table.push("$row\n")
+            say(row)
+            write_text("$dir/mix.tsv", table)?
+            if r.classified * 100 < r.image * 99 || r.classified > r.image { fail Failure { message: "check coverage for ${p.path}" } }
+        }
+        write_text("$dir/summary.md", "$summary    ${table.replace("\n", "\n    ")}\n")?
+    }
+}

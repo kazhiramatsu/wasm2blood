@@ -21,9 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 130
+    timeout-minutes: 38
     env:
       BLOOD_KEEP_SYMS: '1'
     steps:
@@ -41,58 +41,41 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - name: Change only the Blood optimization level on the same generated package
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --opt-size --sources --rounds 36
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+      - uses: actions/cache/restore@v6
         with:
-          name: tsrs-${{ runner.arch }}
-          if-no-files-found: ignore
           path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-9e143e3a3347cbd9a8100a666adf2daa18dcaf5ac19c55d7da8dc90f08e86081
 
-      - name: Repeat with no semantic checks
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --opt-size --sources --noCheck --rounds 36
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
         with:
-          name: tsrs-frontend-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-
-      - name: Check code size, samples and hardware counters separately
+          path: target/harness/tsrs-simd128
+          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-feature-v1-simd128
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/harness/tsrs-3-3-simd128/app/pgo-thin
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-simd128-v1-X64-3-3-simd128-a841a04e01292488519fa4c6ff6458afc076581e917aee7d052ae26008064790
+          fail-on-cache-miss: true
+      - name: Attribute executed instructions by instruction pointer
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --opt-size --counters
+          ./harness.sh tsrs --input 3-3-simd128 --sources --instruction-mix
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: tsrs-counters
+          name: tsrs-mix
           if-no-files-found: ignore
           path: |
-            target/harness/tsrs-bench/*.txt
-            target/harness/tsrs-bench/*.tsv
+            target/harness/tsrs-bench/mix.tsv
             target/harness/tsrs-bench/summary.md
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: tsrs-callgrind
+          if-no-files-found: ignore
+          retention-days: 2
+          path: target/harness/tsrs-bench/*.callgrind
