@@ -120,22 +120,27 @@ priv fn Tools.tsrs_profile(t: Tools, dir: str, prefix: str, options: Vec<str>) n
 priv enum TsrsLink { Off, Thin }
 
 @derive(Copy)
-priv struct TsrsBuild { pgo: bool = false, link: TsrsLink = .Off }
+priv struct TsrsBuild { pgo: bool = false, link: TsrsLink = .Off, small: bool = false }
 
 priv fn TsrsLink.mode(link: TsrsLink) -> str {
     match link { .Off => "off", .Thin => "thin" }
 }
 
 priv fn TsrsBuild.label(b: TsrsBuild) -> str {
+    if b.small { return "pgo-thin-s" }
     if b.link != .Off { return if b.pgo { "pgo-${b.link.mode()}" } else { b.link.mode() } }
     if b.pgo { "pgo" } else { "app" }
 }
 
 priv fn TsrsBuild.training_prefix(b: TsrsBuild, dir: str) -> str {
+    if b.small { return "$dir/train-thin-s" }
     if b.link == .Off { "$dir/train" } else { "$dir/train-${b.link.mode()}" }
 }
 
 test "each tsrs PGO profile belongs to the link mode used for training" {
+    let size = TsrsBuild { pgo: true, link: .Thin, small: true }
+    assert size.label() == "pgo-thin-s"
+    assert size.training_prefix("out") == "out/train-thin-s"
     for (link, suffix) in [(TsrsLink.Off, ""), (.Thin, "-thin")] {
         let build = TsrsBuild { pgo: true, link }
         assert build.label() == "pgo$suffix"
@@ -150,6 +155,7 @@ priv fn TsrsBuild.command(b: TsrsBuild, dir: str, root: str) -> Program {
 priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fails { Failure } {
     if exists("$dir/app/${b.label()}") { return }
     let flags: Vec<str> = if b.link == .Off { [] } else { ["--lto", b.link.mode()] }
+    if b.small { flags.push("--opt"); flags.push("s") }
     if b.pgo {
         // Changing the LTO mode changes LLVM's control-flow hashes. Repeat
         // the same training command under each mode with matching flags.
@@ -231,7 +237,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let pgo = options.contains("--pgo") || custom && !aot
     let thin = options.contains("--thin") || custom && !aot
     let link: TsrsLink = if thin { .Thin } else { .Off }
-    let build = TsrsBuild { pgo, link }
+    let small = options.contains("--opt-size")
+    if small && (custom || !pgo || !thin || aot || !reference.is_empty() || !against.is_empty() || !options.contains("--sources")
+        || options.contains("--native-release") || options.contains("--parallel") || options.contains("--tsrs-fast")
+        || options.contains("--variants") || options.contains("--wasi-threads") || options.contains("--scheduling") || options.contains("--trace-indirect")) {
+        fail Failure { message: "--opt-size compares Blood --opt s with the default release using --pgo --thin --sources" }
+    }
+    let build = TsrsBuild { pgo, link, small }
     if options.contains("--fast") || options.contains("--arena") {
         fail Failure { message: "the tsrs preset comparison is --tsrs-fast. tsrs always keeps the Wasm allocator" }
     }
@@ -414,7 +426,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     let compare = pgo || thin || diff || external || aot
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
-    let before = if matched || custom { build } else if diff { TsrsBuild {} } else { TsrsBuild { pgo: thin && pgo } }
+    let before = if small { TsrsBuild { pgo, link } } else if matched || custom { build } else if diff { TsrsBuild {} } else { TsrsBuild { pgo: thin && pgo } }
     let blood = if plain { t.tsrs_plain_native(dir)? } else if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
     let optimized = after.command(trial, root)
     if aot {
@@ -451,6 +463,12 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     tsrs_inputs(root, sources)?
     if options.contains("--counters") {
         tsrs_counters(dir, engines)?
+        if small {
+            let names: Vec<str> = [engines[1].program.path.clone(), engines[2].program.path.clone()]
+            let sizes = output(program("llvm-size", names))?
+            write_text("$dir/sizes.txt", sizes)?
+            say(sizes)
+        }
         if pgo { tsrs_hot_code(dir, engines[2], "$trial/tsrs", "")? }
         if custom && !external && !aot { tsrs_hot_code(dir, engines[1], "$base/tsrs", "npm")? }
         return
@@ -461,6 +479,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     if plain {
         report.push("The two native commands use the same libraries. tsrs-1 is the npm binary. native-release is the upstream CLI built from the same tag with Cargo release settings on this runner, without PGO or BOLT.\n\n")
     } else if external { report.push("The reference executable is `$reference`.\n\n") }
+    if small { report.push("Blood pgo-thin-s uses --opt s for both training and execution. The control uses Blood release defaults.\n\n") }
     if no_check { report.push("All source compilations use --noCheck. Elapsed time includes startup, file access, parsing, binding, global diagnostics and exit.\n\n") }
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")

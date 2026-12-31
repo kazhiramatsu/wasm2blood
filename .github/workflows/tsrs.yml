@@ -15,44 +15,15 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
-  modules:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/cache@v6
-        id: modules
-        with:
-          path: target/harness/tsrs-simd128
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-feature-v2-simd128
-      - name: Binaryen 133 used for the upstream release
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
-          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/binaryen-version_133/bin" >> "$GITHUB_PATH"
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
-      - run: ./harness.sh tsrs-wasm --simd128
-        if: steps.modules.outputs.cache-hit != 'true'
-      - run: cat target/harness/tsrs-simd128/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: tsrs-inputs
-          path: target/harness/tsrs-simd128/summary.md
-
 
   tsrs:
-    needs: [check, modules]
+    needs: check
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 145
+    timeout-minutes: 130
     env:
       BLOOD_KEEP_SYMS: '1'
     steps:
@@ -70,21 +41,10 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - uses: actions/cache/restore@v6
-        with:
-          fail-on-cache-miss: true
-          path: target/harness/tsrs-simd128
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-feature-v2-simd128
-      - uses: actions/cache@v6
-        with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-s-s-simd128/app/pgo-thin
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-size-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-simd128/*.wasm') }}
-      - name: Compare a single check
+      - name: Change only the Blood optimization level on the same generated package
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --input s-s-simd128 --sources --rounds 36
+          ./harness.sh tsrs --pgo --thin --opt-size --sources --rounds 36
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
@@ -105,7 +65,7 @@ jobs:
       - name: Repeat with no semantic checks
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --input s-s-simd128 --sources --noCheck --rounds 36
+          ./harness.sh tsrs --pgo --thin --opt-size --sources --noCheck --rounds 36
       - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
@@ -123,37 +83,16 @@ jobs:
             target/harness/tsrs-bench/*.diagnostics.txt
             target/harness/tsrs-bench/*.profile.txt
 
-      - name: Verify both values of TSRS_FAST
+      - name: Check code size, samples and hardware counters separately
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --tsrs-fast --rounds 24
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+          ./harness.sh tsrs --pgo --thin --sources --opt-size --counters
       - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
+        if: always()
         with:
-          name: tsrs-fast-${{ runner.arch }}
+          name: tsrs-counters
           if-no-files-found: ignore
           path: |
+            target/harness/tsrs-bench/*.txt
             target/harness/tsrs-bench/*.tsv
             target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-      - name: Check independent projects in parallel
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --parallel --rounds 24
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
-        with:
-          name: tsrs-parallel-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/*.tsv
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
