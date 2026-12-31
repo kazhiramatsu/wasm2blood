@@ -382,7 +382,7 @@ priv fn Plan.private_storage(p: Plan, i: u32) -> str {
     if p.shares(i) { return "[]" }
     let memory = p.module.memories[i]
     let bytes = if memory.host { "(most_pages${numbered(i.to_u64())}.to_u32().to_u64() << 16u64)" } else { "${memory.max << 16}u64" }
-    return "std.Vec.zeroed_u8(std.num.max($bytes, 67108864u64))"
+    return "std.Vec.zeroed_u8(std.num.max($bytes, 134217728u64))"
 }
 
 fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
