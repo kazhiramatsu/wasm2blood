@@ -6,76 +6,46 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/tools
-      - run: ./harness.sh check
-
-  tsrs:
-    needs: check
+  smoke:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 38
-    env:
-      BLOOD_KEEP_SYMS: '1'
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 6dc6c92a3508db7e9c2e2e1b048aa1ed882bc093
           persist-credentials: false
-      - name: Prepare Linux
+      - uses: actions/checkout@v7
+        with:
+          repository: microsoft/node-jsonc-parser
+          ref: 3c9b4203d663061d87d4d34dd0004690aef94db5
+          path: target/input
+          persist-credentials: false
+      - name: Prepare the Linux linker and profile runtime
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind strace
-          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
-            echo "TSRS_PERF=$(find -L /usr/lib/linux-tools -name perf -type f -print -quit)" >> "$GITHUB_ENV"
-          fi
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          sudo sysctl -w kernel.perf_event_paranoid=2
-          lscpu
-          free -h
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-rotate-v1-${{ runner.arch }}-9e143e3a3347cbd9a8100a666adf2daa18dcaf5ac19c55d7da8dc90f08e86081
-
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/harness/tsrs-simd128
-          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-feature-v1-simd128
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/harness/tsrs-3-3-simd128/app/pgo-thin
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-simd128-v1-X64-3-3-simd128-a841a04e01292488519fa4c6ff6458afc076581e917aee7d052ae26008064790
-          fail-on-cache-miss: true
-      - name: Attribute executed instructions by instruction pointer
+          git rev-parse HEAD
+      - name: Build the selected revision and check an implementation
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --input 3-3-simd128 --sources --instruction-mix
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: tsrs-mix
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/mix.tsv
-            target/harness/tsrs-bench/summary.md
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: tsrs-callgrind
-          if-no-files-found: ignore
-          retention-days: 2
-          path: target/harness/tsrs-bench/*.callgrind
+          ./harness.sh tsrs-run "$PWD/target/input/" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 --skipLibCheck true src/main.ts
+      - name: Check both tsrs presets, multiple isolated requests and failing diagnostics
+        env:
+          BLOOD_THREADS: 4
+        run: |
+          ulimit -s 262144
+          project="$PWD/target/input"
+          flags=(--noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 --skipLibCheck true src/main.ts)
+          ./harness.sh tsrs-run "$project" --noEmit --version | grep -F 'tsrs 7.1.0'
+          TSRS_FAST=1 TSRS_BENCH_TRACE=1 ./harness.sh tsrs-run "$project" "${flags[@]}" --blood-next "${flags[@]}" --blood-next "${flags[@]}" --blood-next "${flags[@]}"
+          printf 'const value: string = 42\n' > "$project/check.ts"
+          status=0
+          TSRS_FAST=0 ./harness.sh tsrs-run "$project" "${flags[@]}" --blood-next --noEmit --pretty false check.ts > "$RUNNER_TEMP/result" || status=$?
+          cat "$RUNNER_TEMP/result"
+          test "$status" -eq 2
+          grep -F TS2322 "$RUNNER_TEMP/result"
