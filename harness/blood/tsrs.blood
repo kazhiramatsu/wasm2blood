@@ -499,9 +499,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         for (name, entry, _) in tsrs_projects(true) {
             if entry.is_empty() { continue }
             for disabled in [false, true] {
-                let task = if disabled { "$name-noCheck" } else { name.clone() }
+                let suffix = if disabled { "-noCheck" } else { "" }
                 let p = tracing.clone().with(tsrs_task_flags(name, entry, disabled))
-                let _ = tsrs_call_log(trace, task, p, kinds, training)?
+                let _ = tsrs_call_log(trace, "$name$suffix", p, kinds, training)?
             }
         }
         return
