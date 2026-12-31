@@ -620,7 +620,7 @@ There is one known gap: the converter stops checking a function at the first ins
 
 ### Checking TypeScript projects with tsrs
 
-On Linux in GitHub Actions, use a clean checkout with Clang, LLD, the Clang profile runtime and a matching `llvm-profdata` on PATH. The first invocation [builds the pinned tsrs 7.1.0 Wasm module](harness/blood/tsrs.blood) with Blood. It uses ThinLTO for both PGO training on TypeScript 5.9.3 declarations and the final build. The job reuses that executable for later invocations.
+The manual [Build tsrs workflow](.github/workflows/tsrs.yml) packages [tsrs 7.1.0](https://github.com/oxc-project/tsrs/tree/v7.1.0) for Linux ARM64 and x64. In a GitHub Actions job, `./harness.sh tsrs-build` produces the package and `tsrs-run` builds on first use. Both use ThinLTO and PGO trained on TypeScript 5.9.3 declarations. See the [build instructions and measurements](harness/TSRS.md) for the native comparison and the effect of Rust and Wasm compiler options.
 
 ```sh
 ./harness.sh tsrs-run "$PROJECT" --noEmit --strict src/main.ts
@@ -647,6 +647,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 ./harness.sh fuzz           # random modules, compared with Wasmtime
 ./harness.sh modules        # valid and damaged modules: does the converter refuse the right ones?
 ./harness.sh converter      # build the converter into target/converter
+./harness.sh tsrs-build     # package the tsrs executable and Wasm module on Linux in GitHub Actions
 ./harness.sh sharing        # zstd and atomic updates with one or two workers
 ./harness.sh speed          # time the converter with different numbers of threads
 ./harness.sh measure        # measure and judge the KPIs, draw the charts
