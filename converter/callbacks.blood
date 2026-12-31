@@ -38,7 +38,8 @@ fn write_callbacks(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
             write_signature(mut out, p.module, p.imports[i], .None, if p.shared { "" } else { "mut m" }, "", "", t, p.asks.func(i))
             if p.shared {
                 // Neither a host method nor the module's allocator runs with the lock held.
-                out.push_str("\n  let request = shared_read(g.shared, p2, p3)\n  let answer = Callbacks.invoke(p0, p1, request)\n  let m: Vec<u8> = []\n")
+                // The wasmify ABI always packs a pair of unsigned 32-bit values.
+                out.push_str("\n  let request = shared_read(g.shared, p2.to_u32().to_u64(), p3.to_u32().to_u64())\n  let answer = Callbacks.invoke(p0, p1, request)\n  let m: Vec<u8> = []\n")
             } else {
                 out.push_str("\n  let answer = callbacks_answer(m, g.pages")
                 write_arguments(mut out, t)

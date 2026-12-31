@@ -126,9 +126,15 @@ fn has_wasi(p: Plan, wasm: [u8]) -> bool {
 /// WASI works with the memory that is exported as `memory`. The functions here get the first one, and pass addresses of 32 bits.
 fn Module.check_wasi(m: Module, wasm: [u8]) fails { Error } {
     if m.heap { for i in 0..m.imported() { if answer_allocator(m, wasm, i) is .Some(_) { fail Error { message: "wasmify callbacks are not supported in a module with garbage collection" } } } }
-    if m.main_memory == 0 && !m.wide { return }
-    let why = if m.wide { "WASI with a 64-bit memory" } else { "WASI with an exported memory that is not the first" }
-    for i in 0..m.imported() { if wasi_call(m, wasm, i) is .Some(_) || answer_allocator(m, wasm, i) is .Some(_) { fail Error { message: "$why is not supported" } } }
+    let wide = !m.memories.is_empty() && m.memories[0].wide
+    if m.main_memory == 0 && !wide { return }
+    for i in 0..m.imported() {
+        let wasi = wasi_call(m, wasm, i) is .Some(_)
+        if m.main_memory != 0 && (wasi || answer_allocator(m, wasm, i) is .Some(_)) {
+            fail Error { message: "WASI or wasmify with an exported memory that is not the first is not supported" }
+        }
+        if wasi && wide { fail Error { message: "WASI with a 64-bit memory is not supported" } }
+    }
 }
 
 /// The runtime, and a function for each import of the module.

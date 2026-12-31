@@ -278,6 +278,8 @@ app.close_files(mut i)
 - The converter looks at every name on the way before it opens a file. If **another program** replaces a directory by a symbolic link in between, the module can get out. So do not give it directories that somebody else can write to whom you do not trust.
 - The time of the last access is always 0, and `fd_allocate` only makes a file longer, without reserving space.
 
+WASI preview 1 uses memory 0 with 32-bit addresses. Other memories can have 64-bit addresses. If the module exports a memory as `memory`, that must be memory 0.
+
 Of WASI preview 1, only sockets and `proc_raise` are missing, and `poll_oneoff` waits for nothing but time: to it, files are always ready. All 72 programs of the [official tests](https://github.com/WebAssembly/wasi-testsuite) pass. Modules for WASI 0.2 and later are components, which wasm2blood does not read.
 
 CI also reruns the 72 programs with `--shared`. It marks the memory in a copy of each binary as shared and makes the implicit wasm32 maximum of 65,536 pages explicit where needed. The code, arguments, files, expected output and exit status stay the same. These runs use one worker. [Separate tests](harness/blood/sharing_tests.blood) check concurrent access during host calls.
@@ -306,7 +308,7 @@ calculator.free(mut lib)
 - The methods of base classes are there for derived classes, too, but only for the first base class of each. wasmify gives a method of the second one the address of the whole object, so that `set_price` might overwrite the name. For the same reason, do not use inherited methods if the derived class has virtual functions and the base class has none.
 - A C++ exception ends the program: `imports.blood` has functions for it that you can fill in, but nothing can catch it.
 
-Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request.
+Without the plugin, callbacks are a single function: the module imports `wasmify.callback_invoke`, for which wasm2blood writes a service, `Callbacks`. Its function gets the number of the object, the number of the method, and the request. The callback ABI uses unsigned 32-bit pointers and lengths even when memory 0 has 64-bit addresses. In that case both the request and answer must start within the first 4 GiB.
 
 ## Performance
 
@@ -487,9 +489,9 @@ By default each 32-bit linear memory reserves 4 GiB + 16 MiB of address space. T
 
 With [`--shared`](#threads), memory 0 reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
 
-A module may have several memories. When all addresses are 32 bits wide, each additional memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
+A module may have several memories. When all addresses are 32 bits wide, each additional memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`.
 
-A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
+A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`. [WASI](#wasi) requires a 32-bit memory 0. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
 
 ### Objects
 
@@ -504,7 +506,7 @@ The collector has to know which objects the functions still use that wait for a 
 The converter and its harness are both written in Blood, and there is no second implementation to compare with. So the checks come from outside:
 
 - **Is the generated code right?** The official tests and random modules run through it, as described [above](#official-test-suite). The [Mutants workflow](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/mutants.yml?query=branch%3Amain) checks that the unmodified converter passes, then applies the [known mistakes](tests/mutants/) one at a time. Each must produce a wrong answer in at least one fixed test or ten random cases. A timeout or compiler crash does not count.
-- **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, addresses 4 GiB apart, page growth, message passing and host calls. For random modules with one memory and a declared maximum, CI also turns on the shared bit and reruns the same calls on one worker. Each return value and memory hash must still agree with Wasmtime.
+- **Do workers see each other's writes?** [Tests with Blood workers](harness/blood/sharing_tests.blood) cover concurrent increments, mixed 32-bit and 64-bit waits, addresses 4 GiB apart, page growth, message passing and host calls. For random modules with a declared maximum on memory 0, CI also marks it as shared and reruns the same calls on one worker. Each return value and the hash of every exported memory must still agree with Wasmtime.
 - **Can an object disappear too soon?** For small heaps, `--collect-often` forces a collection before each allocation during execution. Random modules run this way both before and after restructuring the control flow. This matters for functions without a result, where restructuring can add an explicit `return`.
 - **Does it refuse what is invalid?** It translates all test modules and 4,000 more with a few bytes changed. Whatever it accepts, [wasm-tools](https://github.com/bytecodealliance/wasm-tools) has to find valid, too, and the output must not depend on the number of threads.
 
