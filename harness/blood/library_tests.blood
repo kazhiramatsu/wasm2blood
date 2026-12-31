@@ -1236,13 +1236,21 @@ test "long names fit after adding prefixes and resolving collisions" {
     }
 }
 
+priv fn check_names(name: str, script: str, expected: u64) needs { Machine } fails { Failure } {
+    let t = tools()
+    let dir = t.scratch(name)?
+    write_text("$dir/names.wast", script)?
+    run(t.wasm_tools(["json-from-wast", "$dir/names.wast", "-o", "$dir/names.json", "--wasm-dir", dir.clone()])?)?
+    let outcomes = t.run_tests(Mode { name: name.clone(), arguments: [] }, read_tests(dir, [])?)?
+    assert outcomes.len() == 1 && outcomes[0].passed == expected
+    assert outcomes[0].failures.is_empty() && outcomes[0].skipped.is_empty()
+}
+
 test "script global reads distinguish setters from getters with similar names" {
     provide { Machine } {
-        let t = tools()
-        let dir = t.scratch("global_names")?
         let word = ""
         for _ in 0u64..127u64 { word.push("x") }
-        write_text("$dir/names.wast", r#"(module
+        check_names("global_names", r#"(module
             (global (export "x") i32 (i32.const 11))
             (global (export "set_x") i32 (i32.const 22))
             (global (export "WORD") (mut i32) (i32.const 33))
@@ -1250,11 +1258,35 @@ test "script global reads distinguish setters from getters with similar names" {
             (assert_return (get "x") (i32.const 11))
             (assert_return (get "set_x") (i32.const 22))
             (assert_return (get "WORD") (i32.const 33))
-            (assert_return (get "last") (i32.const 44))"#.replace("WORD", word))?
-        run(t.wasm_tools(["json-from-wast", "$dir/names.wast", "-o", "$dir/names.json", "--wasm-dir", dir.clone()])?)?
-        let outcomes = t.run_tests(Mode { name: "global_names", arguments: [] }, read_tests(dir, [])?)?
-        assert outcomes.len() == 1 && outcomes[0].passed == 4
-        assert outcomes[0].failures.is_empty() && outcomes[0].skipped.is_empty()
+            (assert_return (get "last") (i32.const 44))"#.replace("WORD", word), 4)?
+    }
+}
+
+test "script linking uses the generated names for colliding functions and tags" {
+    provide { Machine } {
+        check_names("linked_names", r#"(module
+            (tag $one (export "e!") (param i32))
+            (tag $two (export "e?") (param i32))
+            (func (export "v!") (result i32) (i32.const 11))
+            (func (export "v?") (result i32) (i32.const 22))
+            (func (export "raise") (throw $two (i32.const 33))))
+          (register "p")
+          (module
+            (import "p" "v!" (func $x (result i32)))
+            (import "p" "v?" (func $y (result i32)))
+            (import "p" "v?" (func $again (result i32)))
+            (import "p" "raise" (func $raise))
+            (import "p" "e?" (tag $b (param i32)))
+            (import "p" "e!" (tag $a (param i32)))
+            (func (export "left") (result i32) (call $x))
+            (func (export "right") (result i32) (i32.add (call $y) (call $again)))
+            (func (export "caught") (result i32)
+              (block $caught (result i32)
+                (try_table (catch $b $caught) (call $raise))
+                (i32.const -1))))
+          (assert_return (invoke "left") (i32.const 11))
+          (assert_return (invoke "right") (i32.const 44))
+          (assert_return (invoke "caught") (i32.const 33))"#, 3)?
     }
 }
 

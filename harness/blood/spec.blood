@@ -62,8 +62,9 @@ struct Unit {
     shared_indices: Vec<u64> = []
 }
 
-/// An exported function: what it is called in Blood and its results, or why it cannot be called. Or a global variable.
-enum Target { Function { name: str, results: Vec<u8>, throws: bool }, Global(str), Missing(str) }
+/// The generated name of a function, global getter or tag constant. Keep
+/// the results of a function or the reason why it cannot be called.
+enum Target { Function { name: str, results: Vec<u8>, throws: bool }, Global(str), Tag(str), Missing(str) }
 
 /// A module of a test: the unit with its exports, or why there is none.
 enum Loaded { Unit { at: u64, exports: Map<str, Target>, stateless: bool }, Missing(str) }
@@ -109,7 +110,7 @@ struct Provider { name: str, package: str, exports: Map<str, Target> }
 
 /// Gives a package its own copy of another one to call the functions of. That is only right for modules without a state: each call
 /// gets a new instance.
-priv fn link(package: str, copy: str, p: Provider, o: Outline) needs { std.sys.Fs } fails { Missing, Failure } {
+priv fn link(package: str, copy: str, p: Provider, o: Outline, stubs: Map<u64, str>, tags: Vec<str>) needs { std.sys.Fs } fails { Missing, Failure } {
     let (old, name) = (file_name(p.package), file_name(copy))
     make_dir(copy)?
     for file in names(p.package) {
@@ -118,18 +119,20 @@ priv fn link(package: str, copy: str, p: Provider, o: Outline) needs { std.sys.F
     }
     let imports = "$package/imports.blood"
     let text = if exists(imports) { read_text(imports)? } else { "" }
-    let raise = if text.contains(" fails { Thrown }") { exception_of(package, copy, name, p, o)? } else { "" }
+    let raise = if text.contains(" fails { Thrown }") { exception_of(package, copy, name, p, o, tags)? } else { "" }
     for import in o.imports {
         if import.module != p.name || import.item == .Tag { continue }
         let (.Some(index), .Some(.Function { name: function, throws, .. })) = (import.index, p.exports.lookup(import.name)) else { fail Missing { why: LINKED } }
-        // Those that nothing calls are not there.
-        let .Some((before, rest)) = cut(text, "fn import_${plain(import.module)}_${plain(import.name)}(") else { continue }
+        // The converter omits unused imports. Distinct fields may have
+        // the same spelling after punctuation is replaced.
+        let .Some(stub) = stubs.lookup(index) else { continue }
+        let .Some((before, rest)) = cut(text, "\npriv fn $stub(") else { fail Failure { message: "$package lacks the stub $stub" } }
         let .Some((head, body)) = cut(rest, " {\n") else { continue }
         let .Some((_, after)) = cut(body, "\n}\n") else { continue }
         let arguments = ""
         for n in 0..o.signatures[o.functions[index]].params.len() { arguments.push(", p$n") }
         let caught = if throws { raise } else { "" }
-        text = "${before}fn import_${plain(import.module)}_${plain(import.name)}($head {\n  let i: $name.Instance = $name.new()\n  $name.$function(mut i$arguments)$caught\n}\n$after"
+        text = "$before\npriv fn $stub($head {\n  let i: $name.Instance = $name.new()\n  $name.$function(mut i$arguments)$caught\n}\n$after"
     }
     if !text.is_empty() { write_text(imports, text)? }
     let manifest = "$package/package.blood"
@@ -139,10 +142,17 @@ priv fn link(package: str, copy: str, p: Provider, o: Outline) needs { std.sys.F
 }
 
 /// What makes an exception of another module one of this module, which has its own numbers for tags.
-priv fn exception_of(package: str, copy: str, name: str, p: Provider, o: Outline) -> str needs { std.sys.Fs } fails { Missing, Failure } {
+priv fn exception_of(package: str, copy: str, name: str, p: Provider, o: Outline, tags: Vec<str>) -> str needs { std.sys.Fs } fails { Missing, Failure } {
     let tag = ""
+    let at = 0u64
     for import in o.imports {
-        if import.module == p.name && import.item == .Tag { tag.push("if e.tag == $name.TAG_${plain(import.name)} { TAG_${plain(import.module)}_${plain(import.name)} } else ") }
+        if import.item != .Tag { continue }
+        if at >= tags.len() { fail Failure { message: "$package lacks the imported tag ${import.name}" } }
+        let local = tags[at]
+        at += 1
+        if import.module != p.name { continue }
+        let .Some(.Tag(other)) = p.exports.lookup(import.name) else { fail Missing { why: LINKED } }
+        tag.push("if e.tag == $name.$other { $local } else ")
     }
     let (mine, theirs) = (read_text("$package/runtime.blood")?, read_text("$copy/runtime.blood")?)
     let values = ""
@@ -152,14 +162,18 @@ priv fn exception_of(package: str, copy: str, name: str, p: Provider, o: Outline
     " catch { e => { g.thrown = Exception { tag: $tag{ -1i32 }$values }; fail Thrown.Thrown } }"
 }
 
-/// As the converter writes names of imports.
-priv fn plain(name: str) -> str {
-    let out = ""
-    for c in name.chars() {
-        let code: u32 = c
-        if code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 { std.text.push_char(mut out, c) } else { out.push("_") }
+/// The wrapper fN calls the stub for the function at index N. Use
+/// that call to recover its name, including any suffix or shortening.
+priv fn import_stubs(library: str) -> Map<u64, str> {
+    let stubs: Map<u64, str> = Map.new()
+    for part in library.split_views("\n@inline(always) priv fn f") {
+        let .Some((before, wrapper)) = cut(part, "(") else { continue }
+        let index = std.num.parse_u64(before) catch { _ => continue }
+        let .Some((_, call)) = cut(wrapper, "import_") else { continue }
+        let .Some((name, _)) = cut(call, "(") else { continue }
+        stubs.insert(index, "import_$name")
     }
-    out
+    stubs
 }
 
 /// The functions that the converter does not support, and why, by index: `warning: traps when called: function #7 (name): reason`
@@ -184,7 +198,16 @@ priv fn digits_at(text: str) -> str {
 priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: Vec<Provider>) -> Map<str, Target> needs { std.sys.Fs } fails { Missing, Failure } {
     if !done.ok { fail Missing { why: reason(done.err.replace("error: ", "")) } }
     for import in o.imports { if import.module != "spectest" && !providers.any({ p => p.name == import.module }) { fail Missing { why: LINKED } } }
-    for n in 0..providers.len() { link(package, "${package}_$n", providers[n], o)? }
+    let library = read_text("$package/lib.blood")?
+    // Tag constants appear in declaration order, imports before exports.
+    let tags: Vec<str> = []
+    for part in library.split_views("\npub const ") {
+        if part.starts_with("TAG_") && cut(part, ":") is .Some((head, _)) { tags.push(head.clone()) }
+    }
+    if !providers.is_empty() {
+        let stubs = import_stubs(library)
+        for n in 0..providers.len() { link(package, "${package}_$n", providers[n], o, stubs, tags)? }
+    }
     // The test host's functions do nothing. Its memory has one page and may get two, and its table has 10 entries and may get 20.
     let imports = "$package/imports.blood"
     if exists(imports) {
@@ -200,7 +223,6 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
 
     let unsupported = done.unsupported()
     // The converter writes the exports in their order, after its own functions.
-    let library = read_text("$package/lib.blood")?
     let .Some((_, own)) = cut(library, "\npub fn memory_pages(") else { fail Failure { message: "$package has no memory_pages" } }
     let written = own.split("\npub fn ")
     let found: Map<str, Target> = Map.new()
@@ -216,6 +238,14 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
             continue
         }
         found.insert(e.name.clone(), .Function { name, results: o.signatures[o.functions[e.index]].results.clone(), throws })
+    }
+    let tag = 0u64
+    for import in o.imports { if import.item == .Tag { tag += 1 } }
+    for e in o.exports {
+        if e.item != .Tag { continue }
+        if tag >= tags.len() { fail Failure { message: "$package lacks the exported tag ${e.name}" } }
+        found.insert(e.name.clone(), .Tag(tags[tag].clone()))
+        tag += 1
     }
     // Then the global variables. Those that can change have a second function.
     for e in o.exports {
@@ -438,7 +468,7 @@ priv fn Suite.read(mut s: Suite, at: u64, source: Test, jobs: [Job], made: [Fini
             continue
         }
         match export {
-            .None => o.skip("not a function")
+            .None | .Some(.Tag(_)) => o.skip("not a function")
             .Some(.Global(name)) => {
                 // The expected value tells the type.
                 let results: Vec<u8> = []
