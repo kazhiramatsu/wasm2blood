@@ -25,6 +25,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--parallel]               check independent projects with 1, 2 and 4 Blood workers
        [--arena]                  compare with wasm2blood's reclaiming allocator
        [--fast]                   compare both arenas and the original allocator, with phase times
+       [--fast --allocations]     trace guest allocations and frees without timing
        [--against CONVERTER]      use a previous converter as the single-threaded control
   extensions [--rounds N] [NAME...]  time only the programs and loops that use SIMD, exceptions, tail calls, 64-bit memory or
                                  objects, or only the programs with these names

@@ -240,6 +240,15 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     let diff = !against.is_empty()
     let presets = options.contains("--tsrs-fast")
     let parallel = options.contains("--parallel")
+    if options.contains("--allocations") {
+        if !bump || parallel || presets || diff || thin || pgo { fail Failure { message: "use tsrs --fast --allocations for a separate untimed trace" } }
+        t.build_converter()?
+        tsrs_inputs(root)?
+        let trace = t.programs("tsrs-stats")
+        t.tsrs_prepare(trace, wasm, t.converter(), .Bump)?
+        t.tsrs_capture_stats(trace, root, native)?
+        return
+    }
     if presets || parallel {
         if arena || diff || (presets && parallel) { fail Failure { message: "choose one comparison, using --pgo and/or --thin to set the build" } }
         let build = TsrsBuild { pgo, thin }

@@ -1,0 +1,102 @@
+namespace tsrs
+
+// Present only in the separate --fast --allocations executable. No counters,
+// maps or branches from this file are part of the timed binaries.
+@derive(Copy)
+priv struct Totals {
+  allocs: u64 = 0
+  requested: u64 = 0
+  frees: u64 = 0
+  freed: u64 = 0
+  resizes: u64 = 0
+  replaced: u64 = 0
+  copied: u64 = 0
+  live: u64 = 0
+  peak: u64 = 0
+}
+
+priv struct Sample { clock: i32, ns: u64, mark: u64, pages: i32, total: Totals }
+priv struct Meter {
+  sizes: Map<i32, u64>
+  total: Totals
+  samples: Vec<Sample> = []
+}
+
+priv fn meter_add(mut m: Meter, p: i32, n: u64) {
+  assert p != 0i32 && m.sizes.lookup(p).is_none()
+  m.sizes.insert(p, n)
+  m.total.allocs += 1
+  m.total.requested += n
+  m.total.live += n
+  if m.total.live > m.total.peak { m.total.peak = m.total.live }
+}
+
+priv fn meter_release(mut m: Meter, p: i32, resize: bool) {
+  if p == 0i32 { return }
+  let .Some(n) = m.sizes.remove(p) else { assert false; return }
+  if resize {
+    m.total.replaced += n
+  } else {
+    m.total.frees += 1
+    m.total.freed += n
+  }
+  m.total.live -= n
+}
+
+priv fn tracked_malloc(move w: [u8], mut g: G, n: i32) -> i32 {
+  let p = heap_malloc(move w, mut g, n)
+  meter_add(mut g.meter, p, n.to_u32().to_u64())
+  p
+}
+
+priv fn tracked_calloc(move w: [u8], mut g: G, count: i32, size: i32) -> i32 {
+  let p = heap_calloc(move w, mut g, count, size)
+  meter_add(mut g.meter, p, count.to_u32().to_u64() * size.to_u32().to_u64())
+  p
+}
+
+priv fn tracked_realloc(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
+  let m = own(mut w)
+  let old = if p == 0i32 { 0u64 } else { ld32(m, p - 8i32, 0u64).to_u32().to_u64() }
+  let q = heap_realloc(move pass(mut m), mut g, p, n)
+  g.meter.total.resizes += 1
+  if q != p { g.meter.total.copied += old }
+  meter_release(mut g.meter, p, true)
+  meter_add(mut g.meter, q, n.to_u32().to_u64())
+  q
+}
+
+priv fn tracked_posix_memalign(move w: [u8], mut g: G, to: i32, align: i32, n: i32) -> i32 {
+  let m = own(mut w)
+  let status = heap_posix_memalign(move pass(mut m), mut g, to, align, n)
+  if status == 0 { meter_add(mut g.meter, ld32(m, to, 0u64), n.to_u32().to_u64()) }
+  status
+}
+
+priv fn sample(mut g: G, clock: i32, ns: u64) {
+  let s = Sample { clock, ns, mark: g.bump.to_u32().to_u64(), pages: g.pages, total: g.meter.total }
+  g.meter.samples.push(s)
+}
+
+// tsrs reads the clock at the start and end of each diagnostic timer.
+// Save snapshots, leaving the clock and the guest's output unchanged.
+priv fn tracked_clock(mut m: [u8], mut g: G, clock: i32, precision: i64, out: i32) -> i32 needs { Wasi } {
+  let status = wasi_clock_time_get(mut m, g.pages, clock, precision, out)
+  if status == 0 { sample(mut g, clock, std.bytes.load_u64_le(m, out.to_u32().to_u64())) }
+  status
+}
+
+pub fn start_log(mut i: Instance) { sample(mut i.g, -1i32, 0u64) }
+
+pub fn end_log(mut i: Instance) -> str {
+  sample(mut i.g, -2i32, 0u64)
+  let samples = i.g.meter.samples
+  let first = samples[0].mark
+  let log = "clock\tns\tbump_bytes\tpages\tallocs\trequested_bytes\tfrees\tfreed_bytes\tresizes\treplaced_bytes\tcopied_bytes\tlive_bytes\tpeak_live_bytes"
+  for s in samples {
+    let t = s.total
+    assert t.live + t.freed + t.replaced == t.requested
+    log.push("\n${s.clock}\t${s.ns}\t${s.mark-first}\t${s.pages}\t${t.allocs}\t${t.requested}\t${t.frees}\t${t.freed}\t${t.resizes}\t${t.replaced}\t${t.copied}\t${t.live}\t${t.peak}")
+  }
+  log
+}
