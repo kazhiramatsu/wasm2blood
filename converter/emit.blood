@@ -1522,7 +1522,7 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
         if !r.include(ir, ir.item(list_id(n.c), i), depth - 1) { return false }
     }
     let b = r.rank - start
-    r.rank = start + std.num.min(a, b)
+    r.rank = start + (a + b + 1) / 2
     true
 }
 
