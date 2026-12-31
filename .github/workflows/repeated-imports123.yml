@@ -1,0 +1,39 @@
+name: Check real repeated imports against Wasmtime and require both mutations to fail
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Have both engines link the same module to a memory and a table
+        run: |
+          set -o pipefail
+          ./harness.sh fuzz --mode normal --seed 1 --count 288 | tee normal.log
+          grep -E '^[1-9][0-9]* modules with repeated memory and table imports' normal.log
+      - name: Require actual wrong answers with separate objects
+        if: runner.os == 'Linux'
+        run: |
+          for item in import-alias table-alias; do
+            patch=tests/mutants/$item.patch
+            git apply "$patch"
+            ./harness.sh fuzz --again --mode normal > mutant.log 2>&1 && exit 1
+            git apply -R "$patch"
+            bad=$(grep '^FAILED .* gave ' mutant.log | grep -cv ' gave crash:' || true)
+            echo "$item made $bad bad answers"
+            tail -4 mutant.log
+            test "$bad" -ge 10
+          done
+      - name: Check the converter and script linker
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Check linking, exceptions and imported bindings
+        if: ${{ !cancelled() }}
+        run: ./harness.sh spec imports imports1 imports2 instance linking exceptions exceptions_old constants
