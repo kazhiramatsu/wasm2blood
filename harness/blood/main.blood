@@ -88,6 +88,37 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "check-handles" => {
+            t.build_converter()?
+            let n = whole(rest[0])?
+            let last = n - 1
+            let dir = t.scratch("many_handles_$n")?
+            let wat = "(module\n"
+            let args = "h"
+            for k in 0..n {
+                wat.push("(memory 1 2 shared)\n")
+                if k > 0 { args.push(", h") }
+            }
+            wat.push(r#" (func (export "relay") (result i32)
+                    (i32.store (i32.const 0) (i32.const 17))
+                    (memory.copy LAST 0 (i32.const 4) (i32.const 0) (i32.const 4))
+                    (i32.load LAST (i32.const 4))))"#.replace("LAST", "$last"))
+            let _ = t.assemble("$dir/crowd", wat)?
+            let body = r#"
+  let a = crowd.new()
+  let h = crowd.memory_handle_LAST(a)
+  let b = crowd.new_in(ARGS)
+  h.release()
+  assert crowd.relay(mut a) == 17
+  assert crowd.read_bytes_LAST(a, 0, 1)[0] == 0u8
+  assert crowd.relay(mut b) == 17
+  crowd.close_instance(move b)
+  assert crowd.read_bytes_LAST(a, 0, 1)[0] == 17u8
+  crowd.close_instance(move a)
+"#.replace("LAST","$last").replace("ARGS",args)
+            run(program(t.build_app(dir, Library { module: "crowd", options: ["--shared"] }, "", body, "")?, []))?
+            say("ok $n handles")
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
