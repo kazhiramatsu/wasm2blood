@@ -16,12 +16,13 @@ jobs:
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
 
+
   tsrs:
     needs: check
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -33,101 +34,19 @@ jobs:
       - name: Prepare Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind strace
-          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
-            echo "TSRS_PERF=$(find -L /usr/lib/linux-tools -name perf -type f -print -quit)" >> "$GITHUB_ENV"
-          fi
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - uses: actions/cache@v6
-        with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-common-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
 
-      - name: Measure the workers against native and verify diagnostics
+      - name: Trace targets on training and source inputs without any timing
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --parallel --rounds 24
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+          ./harness.sh tsrs --trace-indirect
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: always()
         with:
-          name: tsrs-native-${{ runner.arch }}
-          if-no-files-found: ignore
+          name: tsrs-calls
           path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-
-      - uses: actions/checkout@v7
-        with:
-          ref: 25e2dfb06687da1e50a3f536b7f2fdadc2b00386
-          path: control
-          persist-credentials: false
-      - name: Make room for the previous cache
-        run: mv target/harness/tsrs-bench target/harness/current
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            target/harness/tsrs-bench/app/pgo-thin
-            target/harness/tsrs-bench/train-thin.profdata
-            target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-anchored-v1-${{ runner.arch }}-${{ hashFiles('control/converter/**', 'control/runtime/**', 'control/harness/blood.txt', 'control/harness/tsrs/**') }}
-
-          fail-on-cache-miss: true
-      - name: Keep both caches
-        run: |
-          mv target/harness/tsrs-bench target/harness/previous
-          mv target/harness/current target/harness/tsrs-bench
-      - name: Compare a single check
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --profile --reference "$PWD/target/harness/previous/app/pgo-thin" --rounds 36
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: tsrs-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
-
-      - name: Compare both worker pools
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --parallel --reference "$PWD/target/harness/previous/app/pgo-thin" --rounds 24
-      - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ success() }}
-        with:
-          name: tsrs-parallel-${{ runner.arch }}
-          if-no-files-found: ignore
-          path: |
-            target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/workers.tsv
-            target/harness/tsrs-bench/phases.tsv
-            target/harness/tsrs-bench/*.phases.txt
-            target/harness/tsrs-bench/summary.md
-            target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.diagnostics.txt
-            target/harness/tsrs-bench/*.profile.txt
+            target/harness/tsrs-trace/*.tsv

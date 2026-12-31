@@ -108,6 +108,36 @@ test "tsrs host isolates batch requests, preserves both streams and returns the 
     provide { Machine } { tools().tsrs_host_test()? }
 }
 
+fn Tools.tsrs_calls_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("tsrs_calls")?
+    let wasm = t.assemble("$dir/table", r#"(module
+        (type $t (func (param i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs" (func $fs (param i32 i32 i32) (result i32)))
+        (import "tsrs_host" "fs_take" (func $take (param i32)))
+        (memory 1) (table 2 funcref)
+        (func $a (type $t) (local.get 0))
+        (func $b (type $t) (i32.sub (local.get 0) (i32.const 1)))
+        (elem (i32.const 0) $a $b)
+        (func (export "tsrs_input") (param i32) (result i32)
+            (i32.store (i32.const 64) (i32.const 1)) (i32.const 512))
+        (func (export "tsrs_run") (result i32)
+            (drop (call $write (i32.const 1) (i32.const 0) (i32.const 0) (i32.const 16)))
+            (if (i32.eqz (call $fs (i32.const 0) (i32.const 32) (i32.const 0))) (then (call $take (i32.const 0))))
+            (call_indirect (type $t) (i32.const 1) (i32.load (i32.const 64)))))"#)?
+    t.tsrs_prepare(dir, wasm, t.converter())?
+    let kinds = tsrs_instrument_calls(dir)?
+    assert kinds.len() == 1
+    run(t.blood(["build", "app.main", "-o", "app"]).in_dir("$dir/app"))?
+    let p = tsrs_request("$dir/app/app", dir, ["--noEmit"])
+    let _ = tsrs_call_log(dir, "test", p, kinds, [])?
+    assert read_text("$dir/test.calls.tsv")?.ends_with("\t1\t1\n")
+}
+
+test "indirect call log records the chosen table index for each caller" {
+    provide { Machine } { tools().tsrs_calls_test()? }
+}
+
 fn Tools.tsrs_paths_test(t: Tools) needs { Machine } fails { Failure } {
     let dir = t.scratch("tsrs_paths")?
     let root = "$dir/in"
@@ -453,6 +483,25 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
     }
     let wasm = "$dir/wasm/tsrs.wasm"
     say(output(program("sha256sum", [wasm.clone()]))?)
+    if options.contains("--trace-indirect") {
+        t.build_converter()?
+        let trace = t.programs("tsrs-trace")
+        t.tsrs_prepare(trace, wasm, t.converter())?
+        let kinds = tsrs_instrument_calls(trace)?
+        t.tsrs_compile(trace, "trace", [])?
+        let training = tsrs_call_log(trace, "training", tsrs_training(trace, "trace")?, kinds, [])?
+        tsrs_inputs(root, true)?
+        let tracing = tsrs_request("$trace/app/trace", root, [])
+        for (name, entry, _) in tsrs_projects(true) {
+            if entry.is_empty() { continue }
+            for disabled in [false, true] {
+                let task = if disabled { "$name-noCheck" } else { name.clone() }
+                let p = tracing.clone().with(tsrs_task_flags(name, entry, disabled))
+                let _ = tsrs_call_log(trace, task, p, kinds, training)?
+            }
+        }
+        return
+    }
     let diff = !against.is_empty()
     let presets = options.contains("--tsrs-fast")
     let parallel = options.contains("--parallel")

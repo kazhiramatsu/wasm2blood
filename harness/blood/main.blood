@@ -31,6 +31,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--parallel]               compare 1, 2 and 4 workers on independent native and translated checks
        [--wasi-threads]           compare one tsrs program using 1, 2 and 4 checkers on shared memory
        [--against CONVERTER]      use a previous converter as the single-threaded control
+       [--trace-indirect]          count targets at each indirect call in a separate instrumented build
        [--reference EXECUTABLE]   compare with a previous tsrs host accepting the same flags
        [--match-build]            apply the same PGO and link options to both converters
   tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
