@@ -3402,8 +3402,10 @@ const SHARING: str = r##"
 // ordinary accesses and the whole read-modify-write of an atomic instruction.
 // A waiter keeps its own latch so notify can choose exactly how many to wake.
 priv linear struct Registration { at: u64, id: u64, gate: std.sync.Shared<std.sync.Latch> }
-pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv wide: bool, priv serial: u64, priv waiters: Vec<Registration> }
-pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>> }
+pub linear struct SharedBytes { priv bytes: Vec<u8>, priv pages: i32, priv limit: i32, priv waiters: Vec<Registration> }
+// The address width and the lock order are fixed when we create the
+// memory. Keep them on the handle, outside the mutable bytes and queue.
+pub struct SharedMemory { state: std.sync.Shared<std.sync.Mutex<SharedBytes>>, priv wide: bool, priv order: u64 }
 
 /// One zeroed linear memory, in pages of 64 KiB. Use new_in to attach instances.
 pub fn shared_memory(pages: i32, limit: i32) -> SharedMemory {
@@ -3421,11 +3423,12 @@ pub fn shared_memory_for(pages: i32, limit: i32, wide: bool) -> SharedMemory {
   // This package also provides memory for linked clients with different
   // limits. Each handle must cover its own maximum, independent of LEN.
   let length = limit.to_u32().to_u64() << 16u64
-  SharedMemory { state: std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, wide, serial: std.sync.next_unique_id(), waiters: [] }) }
+  let state = std.sync.Shared.new_mutex(SharedBytes { bytes: std.Vec.zeroed_u8(length), pages, limit, waiters: std.Vec.with_capacity(1u64) })
+  SharedMemory { state, wide, order: std.sync.next_unique_id() }
 }
 
 /// Another handle to the same bytes and page count.
-pub fn SharedMemory.share(m: SharedMemory) -> SharedMemory { SharedMemory { state: m.state.share() } }
+pub fn SharedMemory.share(m: SharedMemory) -> SharedMemory { SharedMemory { state: m.state.share(), wide: m.wide, order: m.order } }
 
 priv fn forget_wait(move line: Registration) {
   let Registration { at: _, id: _, gate } = move line
@@ -3433,7 +3436,7 @@ priv fn forget_wait(move line: Registration) {
 }
 
 pub fn SharedMemory.release(move m: SharedMemory) {
-  let SharedMemory { state } = move m
+  let SharedMemory { state, .. } = move m
   std.sync.Shared.release_mutex_with(move state) { move locked =>
     let SharedBytes { waiters, .. } = move locked
     std.Vec.drain_with(move waiters) { move w => forget_wait(move w) }
@@ -3442,13 +3445,12 @@ pub fn SharedMemory.release(move m: SharedMemory) {
 
 /// The current size, maximum size and address width used to check an import.
 pub fn SharedMemory.limits(m: SharedMemory) -> (i32, i32, bool) {
-  m.state.with_mutex { mut ram => (ram.pages, ram.limit, ram.wide) }
+  let wide = m.wide
+  m.state.with_mutex { mut ram => (ram.pages, ram.limit, wide) }
 }
 
 /// Stable across shares. A transfer always takes the earlier lock first.
-pub fn SharedMemory.serial(m: SharedMemory) -> u64 {
-  m.state.with_mutex { mut ram => ram.serial }
-}
+pub fn SharedMemory.serial(m: SharedMemory) -> u64 { m.order }
 
 pub fn SharedMemory.pages(m: SharedMemory) -> i32 { m.state.with_mutex { mut ram => ram.pages } }
 

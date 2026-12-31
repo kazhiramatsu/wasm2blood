@@ -304,31 +304,44 @@ priv fn allocator_fields(p: Plan) -> Vec<Field> {
 /// The one that the allocator and the host functions work with. Modules without any have an empty one.
 priv fn Module.first_memory(m: Module) -> Memory { if m.memories.is_empty() { Memory { pages: 0, max: 65536, host: false } } else { m.memories[0] } }
 
+/// Bound the number of live bindings in the two shared constructors.
+priv fn Plan.many_handles(p: Plan) -> bool { p.shared_indices.len() > INIT_LETS }
+
 /// new() supplies a fresh handle for each shared memory. new_in() checks
 /// all handles before writing the first byte of any active segment.
 priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files: bool) {
     let (args, params) = ("", "")
-    for memory in p.shared_indices {
+    let many = p.many_handles()
+    if many { out.push_str("  let handles: Vec<${p.owner()}SharedMemory> = []\n") }
+    for i in 0..p.shared_indices.len() {
+        let memory = p.shared_indices[i]
         let id = p.handle_suffix(memory)
         let mem = p.module.memories[memory]
         let limits = if mem.host { "${p.module.host_name(p.imports, .Memory(memory))}()" } else { "(${mem.pages}i32, ${mem.max}i32)" }
-        out.push_str("  let (first$id, most$id): (i32, i32) = $limits\n  let h$id = ${p.owner()}shared_memory_for(first$id, most$id, ${mem.wide})\n")
+        if many { out.push_str("  {\n") }
+        out.push_str("  let (first$id, most$id): (i32, i32) = $limits\n")
+        let make = "${p.owner()}shared_memory_for(first$id, most$id, ${mem.wide})"
+        if many { out.push_str("  handles.push($make)\n  }\n") }
+        else { out.push_str("  let h$id = $make\n") }
         if !args.is_empty() { args.push(", "); params.push(", ") }
-        args.push("h$id")
+        args.push(if many { "handles[${i}u64]" } else { "h$id" })
         params.push("owner$id: ${p.owner()}SharedMemory")
     }
     if files { args.push(", directories"); params.push(", directories: Vec<Directory> = []") }
     out.push_str("  let i = new_in($args)\n")
-    for memory in p.shared_indices { out.push_str("  h${p.handle_suffix(memory)}.release()\n") }
+    if many { out.push_str("  std.Vec.drain_with(move handles) { move h => h.release() }\n") }
+    else { for memory in p.shared_indices { out.push_str("  h${p.handle_suffix(memory)}.release()\n") } }
     out.push_str("  i\n}\n\n")
     out.push_str("/// Pass a handle for each shared memory in increasing memory-index order.\n")
     out.push_str("pub fn new_in($params) -> Instance${asks.clause()} {\n")
     for memory in p.shared_indices {
         let mem = p.module.memories[memory]
         let id = numbered(memory.to_u64())
+        if many && memory != 0 { out.push_str("  {\n") }
         out.push_str("  let (pages$id, most_pages$id, wide$id) = owner${p.handle_suffix(memory)}.limits()\n")
         out.push_str("  assert wide$id == ${mem.wide} && pages$id >= ${mem.pages}i32 && most_pages$id <= ${mem.max}i32\n")
         if mem.data_end > mem.pages << 16 { out.push_str("  assert pages$id.to_u32().to_u64() << 16u64 >= ${mem.data_end}u64\n") }
+        if many && memory != 0 { out.push_str("  }\n") }
     }
 }
 
@@ -347,7 +360,9 @@ priv fn write_offsets(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) -> bool {
         let d = p.module.data[i]
         if d.base is .Some(code) {
             let of = p.module.memories[d.memory]
-            let size = if of.host || p.shares(d.memory) { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
+            let size = if p.many_handles() && d.memory != 0 && p.shares(d.memory) {
+                "owner${p.handle_suffix(d.memory)}.pages().to_u32().to_u64() << 16u64"
+            } else if of.host || p.shares(d.memory) { "pages${numbered(d.memory.to_u64())}.to_u32().to_u64() << 16u64" } else { "${of.pages << 16}u64" }
             let narrow = if of.wide { "" } else { ".to_u32()" }
             let place = p.module.code_text(wasm, code, mut out)
             let at = if many { "offsets[${i}u64]" } else { "b$i" }
