@@ -1236,6 +1236,28 @@ test "long names fit after adding prefixes and resolving collisions" {
     }
 }
 
+test "script global reads distinguish setters from getters with similar names" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("global_names")?
+        let word = ""
+        for _ in 0u64..127u64 { word.push("x") }
+        write_text("$dir/names.wast", r#"(module
+            (global (export "x") i32 (i32.const 11))
+            (global (export "set_x") i32 (i32.const 22))
+            (global (export "WORD") (mut i32) (i32.const 33))
+            (global (export "last") i32 (i32.const 44)))
+            (assert_return (get "x") (i32.const 11))
+            (assert_return (get "set_x") (i32.const 22))
+            (assert_return (get "WORD") (i32.const 33))
+            (assert_return (get "last") (i32.const 44))"#.replace("WORD", word))?
+        run(t.wasm_tools(["json-from-wast", "$dir/names.wast", "-o", "$dir/names.json", "--wasm-dir", dir.clone()])?)?
+        let outcomes = t.run_tests(Mode { name: "global_names", arguments: [] }, read_tests(dir, [])?)?
+        assert outcomes.len() == 1 && outcomes[0].passed == 4
+        assert outcomes[0].failures.is_empty() && outcomes[0].skipped.is_empty()
+    }
+}
+
 test "exceptions go through the host in both directions" {
     provide { Machine } {
         let t = tools()

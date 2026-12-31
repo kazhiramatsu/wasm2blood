@@ -223,7 +223,9 @@ priv fn exports(wasm: str, package: str, done: Finished, o: Outline, providers: 
         if next >= written.len() { fail Failure { message: "$package lacks the export ${e.name}" } }
         let name = written[next].split("(")[0].clone()
         next += 1
-        if next < written.len() && written[next].starts_with("set_$name") { next += 1 }
+        // A setter can be shortened, and the next getter can be called
+        // set_x. Only the setter takes a mutable instance and a value.
+        if next < written.len() && cut(written[next], "(") is .Some((_, args)) && args.starts_with("mut i: Instance, value: ") { next += 1 }
         found.insert(e.name.clone(), .Global(name))
     }
     found
