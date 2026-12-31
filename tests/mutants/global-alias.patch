@@ -1,0 +1,11 @@
+--- a/converter/module.blood
++++ b/converter/module.blood
+@@ -327,7 +327,7 @@
+                 if a.ty != b.ty || a.mutable != b.mutable {
+                     fail Error { message: "${text_of(wasm, h.from)}.${text_of(wasm, h.name)} has incompatible global imports" }
+                 }
+-                m.globals[i].storage = first
++                continue
+             }
+             (.Memory(first), .Memory(i)) => {
+                 let (a, b) = (m.memories[first], m.memories[i])

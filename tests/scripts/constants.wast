@@ -132,3 +132,25 @@
 (assert_return (invoke "call" (i32.const 18)) (i32.const 2))
 (assert_return (invoke "call" (i32.const 19)) (i32.const 3))
 (assert_trap (invoke "call" (i32.const 20)) "undefined element")
+
+;; The host supplies one mutable counter. A write must be visible through
+;; the other index even between two reads in one expression.
+(module
+  (import "spectest" "counter" (global $a (mut i32)))
+  (import "spectest" "counter" (global $b (mut i32)))
+  (export "first" (global $a))
+  (export "second" (global $b))
+  (func $set (param i32) (result i32) (global.set $b (local.get 0)) (global.get $a))
+  (func (export "observe") (param i32) (result i32 i32 i32)
+    (global.get $a)
+    (call $set (local.get 0))
+    (global.get $a))
+  (func (export "next") (result i32)
+    (global.set $a (i32.add (global.get $b) (i32.const 1)))
+    (global.get $b)))
+(assert_return (invoke "observe" (i32.const 42)) (i32.const 0) (i32.const 42) (i32.const 42))
+(assert_return (get "first") (i32.const 42))
+(assert_return (invoke "next") (i32.const 43))
+(assert_return (get "second") (i32.const 43))
+(assert_return (invoke "observe" (i32.const -1)) (i32.const 43) (i32.const -1) (i32.const -1))
+(assert_return (invoke "next") (i32.const 0))
