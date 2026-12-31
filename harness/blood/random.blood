@@ -4,9 +4,9 @@ namespace harness
 // that. A single wrong operation therefore shows, which it rarely does in what `wasm-tools smith` writes.
 
 const TYPES: [u8; 5] = [I32, I64, F32, F64, V128]
-/// Global 0 counts down with each call and loop iteration; at zero, functions return at once and loops end.
+/// The fuel counts down with each call and loop iteration. At zero, functions return and loops end.
 const FUEL: i64 = 3000
-/// Globals after the fuel, one of each type.
+/// Variables at indices 1 to 5, one of each type.
 const GLOBALS: u64 = 5
 /// Random bytes at the start of the memory, where most addresses point.
 const DATA: u64 = 4200
@@ -101,6 +101,8 @@ struct Body {
     first_block: u64
     /// Bytes after which only the simplest values and no statements follow, as building takes most of the time.
     budget: u64
+    /// Index of the fuel. When global 0 aliases global 1, the fuel comes last.
+    fuel: u8 = 0
     /// Short values, so that more statements fit in, and most of them nest others.
     branchy: bool
     /// 0 if there is only one table, which never changes. Otherwise there is one more of functions and one of references to the host,
@@ -162,6 +164,7 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
     let typed = other.below(3) == 0
     let shapes: Vec<ObjectShape> = if other.below(3) == 0 { object_shapes(mut other, types) } else { [] }
     let objects = !shapes.is_empty()
+    let fuel: u8 = if !repeated { 0 } else if objects { 8 } else { 6 }
     if wide_first { bodies[TOUCH.to_u64()] = touch(true) }
     bodies.push(if tables > 0 { show() } else { [0, 0x41, 0, 0x0b] })
     // Half of the modules have exceptions.
@@ -252,7 +255,7 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
         }
         let b = Body {
             out: [], random, kinds: callable, heirs, once, hidden: hidden.clone(), all: kinds.view_of()[FIRST..FIRST + count].to_vec(), types, locals, labels: [], witness, result: kind.result, more: kind.more.clone()
-            blocks, first_block: FIRST + 2 * count, budget, branchy, tables, memories, wide, atomics, doubles, typed, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
+            blocks, first_block: FIRST + 2 * count, budget, fuel, branchy, tables, memories, wide, atomics, doubles, typed, exceptions, old, tags: tags.clone(), handlers: [], apart: 0
             shapes: shapes.clone(), first_object
         }
         bodies.push(b.function(kind.params.len()))
@@ -265,7 +268,7 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
         let kind = kinds[FIRST + index].clone()
         let out: Vec<u8> = [0, 0x41]
         signed(mut out, FUEL)
-        out.push_bytes([0x24, 0])
+        out.push_bytes([0x24, fuel])
         for p in 0..kind.params.len() { out.push_bytes([0x20, p.to_u8()]) }
         out.push(0x10)
         unsigned(mut out, FIRST + index)
@@ -276,11 +279,13 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
             signed(mut out, SHOWN)
             out.push_bytes([0x10, SHOW, 0x36, 0, 0])
         } else if repeated {
-            // The active segment fills table 0. Look at the same entry
-            // through table 1 and record whether it is null in memory 0.
+            // Increment the i32 through global 0 and read it back
+            // through global 1. Record it above the table's null bit.
+            out.push_bytes([0x23, 1, 0x41, 1, 0x6a, 0x24, 0])
             out.push(if wide_first { 0x42 } else { 0x41 })
             signed(mut out, SHOWN)
-            out.push_bytes([0x41, (FIRST + index).to_u8(), 0x25, 1, 0xd1, 0x36, 0, 0])
+            out.push_bytes([0x41, (FIRST + index).to_u8(), 0x25, 1, 0xd1])
+            out.push_bytes([0x23, 1, 0x41, 1, 0x74, 0x72, 0x36, 0, 0])
         }
         if objects {
             out.push(0x10)
@@ -362,7 +367,8 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
     if repeated {
         let ram = host_item(if wide_first { "wide" } else { "ram" }, 2, all_memories[0])
         let slots = host_item("slots", 1, all_tables[0])
-        section(mut out, 2, [ram.clone(), slots.clone(), ram, slots])
+        let counter = host_item("counter", 3, [I32, 1])
+        section(mut out, 2, [ram.clone(), slots.clone(), counter.clone(), ram, slots, counter])
     }
     section(mut out, 3, functions)
     if !repeated {
@@ -387,7 +393,16 @@ fn random_module(mut random: Random, old: bool, imports: bool = false) -> Module
         globals.push(object)
         globals.push([EXTERNREF, 1, 0x41, 5, 0xfb, 28, 0xfb, 27, 0x0b])
     }
-    section(mut out, 6, globals)
+    if repeated {
+        // The first two indices now come from the host. Keep the rest
+        // at their original indices, including any object references.
+        let own = globals.view_of()[2..].to_vec()
+        own.push(globals[0].clone())
+        assert own.len() + 1 == fuel
+        section(mut out, 6, own)
+    } else {
+        section(mut out, 6, globals)
+    }
     section(mut out, 7, exports)
     section(mut out, 9, all_elements)
     if tables > 0 { out.push_bytes([12, 1, 2 + memories.to_u8()]) }
@@ -618,7 +633,7 @@ priv fn Body.vector(mut b: Body, op: u8) {
 
 priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
     // Without fuel, return at once.
-    b.put([0x23, 0, 0x45, 0x04, 0x40])
+    b.put([0x23, b.fuel, 0x45, 0x04, 0x40])
     b.constant(b.result)
     for ty in b.more.clone() { b.constant(ty) }
     b.put([0x0f, 0x0b])
@@ -642,7 +657,7 @@ priv fn Body.function(mut b: Body, params: u64) -> Vec<u8> {
 }
 
 /// Uses up some fuel, if there is any: loops look for 0, and would miss it below that.
-priv fn Body.burn(mut b: Body) { b.put([0x23, 0, 0x23, 0, 0x41, 0, 0x47, 0x6b, 0x24, 0]) }
+priv fn Body.burn(mut b: Body) { b.put([0x23, b.fuel, 0x23, b.fuel, 0x41, 0, 0x47, 0x6b, 0x24, b.fuel]) }
 
 /// Leaves the result: a number that depends on every variable.
 priv fn Body.mix(mut b: Body) {
@@ -903,7 +918,7 @@ priv fn Body.bundle(mut b: Body, depth: u64) {
             b.values(params, 2)
             b.value(I32, 2)
             // While there is fuel.
-            b.put([0x23, 0, 0x41, 0, 0x4a, 0x71, 0x0d, 0])
+            b.put([0x23, b.fuel, 0x41, 0, 0x4a, 0x71, 0x0d, 0])
             b.consume(params)
         } else if b.below(2) == 0 {
             b.values(results, 2)
@@ -1222,7 +1237,7 @@ priv fn Body.repeat(mut b: Body, depth: u64) {
         b.labels.push(false)
         leave = 2
     }
-    b.put([0x23, 0, 0x45, 0x0d, leave])
+    b.put([0x23, b.fuel, 0x45, 0x0d, leave])
     b.burn()
     b.local(0x20, counter)
     b.put([0x41, 1, 0x6a])
