@@ -50,3 +50,9 @@
 /// The sums of four lanes of 8 bits.
 @inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
 @inline(always) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_u(a)) }
+
+/// Rounding the absolute value gives a nonnegative result in every
+/// selected lane. Only the input contributes a sign, even for zero.
+@inline(always) priv fn round_sign(rounded: simd<u8, 16>, original: simd<u8, 16>, magnitude: simd<u8, 16>) -> simd<u8, 16> {
+  rounded | (original & ~magnitude)
+}
