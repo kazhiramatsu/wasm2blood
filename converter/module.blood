@@ -275,6 +275,7 @@ fn import_key(wasm: [u8], from: Span, name: Span) -> u64 {
 
 fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
     let seen: Map<u64, u32> = Map.new()
+    let tags: Map<u64, u32> = Map.new()
     for _ in 0..r.u32()? {
         let from = r.name()?
         let name = r.name()?
@@ -300,7 +301,7 @@ fn Module.read_imports(mut m: Module, mut r: Reader) fails { Fault, Error } {
             }
             4 => {
                 m.read_tag(mut r)?
-                m.import_tag(r.bytes, Import { from, name })
+                m.import_tag(r.bytes, Import { from, name }, mut tags)
                 continue
             }
             _ => fail Fault.Type
@@ -376,14 +377,21 @@ priv fn Module.read_tag(mut m: Module, mut r: Reader) fails { Fault } {
 /// How many numbers of 64 bits a value takes in an exception.
 fn words_of(ty: Ty) -> u32 { if ty == .V128 { 2 } else { 1 } }
 
-/// Gives the last tag a name. If another import has the same, they are one.
-priv fn Module.import_tag(mut m: Module, wasm: [u8], name: Import) {
+/// Tags with the same module, field and canonical type share one id.
+priv fn Module.import_tag(mut m: Module, wasm: [u8], name: Import, mut seen: Map<u64, u32>) {
     let last = m.tags.len() - 1
-    for i in 0..last {
+    let ty = m.tags[last].ty
+    let key = import_key(wasm, name.from, name.name) ^ ty.to_u64()
+    while seen.lookup(key) is .Some(i) {
         let other = m.tag_imports[i]
-        let same = std.slice.eq<u8>(other.from.of(wasm), name.from.of(wasm)) && std.slice.eq<u8>(other.name.of(wasm), name.name.of(wasm))
-        if same && m.tags[i].ty == m.tags[last].ty { m.tags[last].id = m.tags[i].id }
+        if m.tags[i].ty == ty && std.slice.eq<u8>(other.from.of(wasm), name.from.of(wasm)) && std.slice.eq<u8>(other.name.of(wasm), name.name.of(wasm)) {
+            m.tags[last].id = m.tags[i].id
+            m.tag_imports.push(name)
+            return
+        }
+        key = key.wrapping_add(1)
     }
+    seen.insert(key, last.to_u32())
     m.tag_imports.push(name)
 }
 

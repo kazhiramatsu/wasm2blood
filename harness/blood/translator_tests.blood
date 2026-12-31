@@ -326,6 +326,27 @@ test "a repeated import keeps the name it received after a collision" {
     }
 }
 
+test "imported tags match both original name components and their canonical type" {
+    provide { Machine } {
+        let t = tools()
+        let wasm = t.assemble("${t.scratch("import_tags")?}/m", r#"(module
+            (type $a (func (param i32))) (type $b (func (param i32)))
+            (import "a_b" "c" (tag (type $a)))
+            (import "a" "b_c" (tag (type $a)))
+            (import "a" "b_c" (tag (param i64)))
+            (import "a" "b_c" (tag (type $b)))
+            (import "a_b" "c" (tag (type $b)))
+            (import "a" "b_c" (tag (param i64))))"#)?
+        let made = t.translate(wasm, [])?
+        assert made.ok
+        let tags: Vec<str> = []
+        for line in made.file("lib.blood").lines() {
+            if line.starts_with("pub const TAG_") && cut(line, " = ") is .Some((_, value)) { tags.push(value.clone()) }
+        }
+        assert tags == ["1i32", "2i32", "3i32", "2i32", "1i32", "3i32"]
+    }
+}
+
 test "the stub of an import says what the module calls it" {
     provide { Machine } {
         let t = tools()
