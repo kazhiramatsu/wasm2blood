@@ -20,6 +20,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
   render --out DIR               draw the charts again from the data in DIR
   speed [--rounds N]             time the converter with different numbers of threads
   tsrs [--rounds N] [--pgo]      compare tsrs runtimes or profile-guided builds on GitHub Actions
+       [--sources]                check implementation files in jsonc-parser, TSDoc and date-fns
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--full]                   compare full LTO with ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts

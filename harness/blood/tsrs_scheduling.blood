@@ -2,7 +2,7 @@ namespace harness
 
 // Keep the parser's parallelism unchanged. Naming the locality assignment
 // disables stealing in checkerpool.rs, while preserving canonical history.
-fn Tools.tsrs_scheduling(t: Tools, dir: str, arch: str, rounds: u64, native: Program, version: str) needs { Machine } fails { Failure } {
+fn Tools.tsrs_scheduling(t: Tools, dir: str, arch: str, rounds: u64, native: Program, version: str, sources: bool) needs { Machine } fails { Failure } {
     let report = "## tsrs $TSRS_VERSION native on $arch, $rounds rounds per setting\n\n"
     report.push("Parser parallelism is unchanged. Only --checkers is fixed at 1 or 4. Each group uses all 24 orders in 24 rounds. Normal = TSRS_FAST=0, local = TSRS_FAST=1 with TSRS_CHECKER_ASSIGNMENT=locality and TSRS_SHARED_RESULTS=0, share = remove TSRS_SHARED_RESULTS=0, auto = remove TSRS_CHECKER_ASSIGNMENT as well. See *.stats.txt for separate sharing counters and diagnostic timers.\n")
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
@@ -21,7 +21,7 @@ fn Tools.tsrs_scheduling(t: Tools, dir: str, arch: str, rounds: u64, native: Pro
         let ratios = "\nElapsed time ratios by step.\n\n| Project | Local / normal | Share / local | Auto / share | Auto / normal |\n|---|---:|---:|---:|---:|\n"
         let sums: Vec<f64> = [0.0, 0.0, 0.0, 0.0]
         let projects = 0u64
-        for (name, entry, minimum) in tsrs_projects() {
+        for (name, entry, minimum) in tsrs_projects(sources) {
             if entry.is_empty() { continue }
             let flags = tsrs_flags(name, entry)
             tsrs_verify(dir, name, entry, minimum, flags, engines)?

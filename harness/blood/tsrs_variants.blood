@@ -1,6 +1,6 @@
 namespace harness
 
-fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x64: bool, move report: str) needs { Machine } fails { Failure } {
+fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x64: bool, sources: bool, move report: str) needs { Machine } fails { Failure } {
     let pin = tsrs_pin()?
     report.push("\nAll processes use logical CPU $pin, one type checker and fresh guests. Every ten rounds balance positions and predecessors. The median includes process startup. A separate --version run is excluded from the geometric means.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
@@ -9,7 +9,7 @@ fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x6
     let counts = "\nMillions of instructions. Separate Cachegrind pass on x64, median hardware counts on ARM64.\n\n| Project | s-s | 3-s | 3-3 | 3-raw |\n|---|---:|---:|---:|---:|\n"
     let sums = Vec.filled(7, 0.0f64)
     let completed = 0u64
-    for (name, entry, minimum) in tsrs_projects() {
+    for (name, entry, minimum) in tsrs_projects(sources) {
         let flags = tsrs_flags(name, entry)
         let startup = name == "startup"
         if !startup { tsrs_verify(dir, name, entry, minimum, flags, engines)? }

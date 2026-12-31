@@ -80,10 +80,7 @@ fn Tools.tsrs_wasm(t: Tools, options: Vec<str>) needs { Machine } fails { Failur
     let trial = if threads { "threads" } else if simd { "simd128" } else if symbols { "symbols" } else { "modules" }
     let out = t.programs("tsrs-$trial")
     make_dir(out)?
-    run(program("git", ["init", "-q", root.clone()]))?
-    upstream(program("git", ["fetch", "--no-tags", "--depth", "1", "https://github.com/oxc-project/tsrs.git", TSRS_REVISION]).in_dir(root))?
-    run(program("git", ["checkout", "-q", "--detach", "FETCH_HEAD"]).in_dir(root))?
-    if output(program("git", ["rev-parse", "HEAD"]).in_dir(root))?.trim() != TSRS_REVISION { fail Failure { message: "wrong tsrs source revision" } }
+    tsrs_checkout(root, "oxc-project/tsrs", TSRS_REVISION)?
     upstream(program("rustup", ["target", "add", target_name.clone()]).in_dir(root))?
     say(output(program("rustc", ["--print", "cfg", "--target", target_name.clone()]).in_dir(root))?)
     let compiler = output(program("rustc", ["--version"]).in_dir(root))?.trim().clone()

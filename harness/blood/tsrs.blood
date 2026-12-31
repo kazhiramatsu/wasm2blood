@@ -164,7 +164,16 @@ priv fn Tools.tsrs_binary(t: Tools, dir: str, b: TsrsBuild) needs { Machine } fa
     t.tsrs_compile(dir, b.label(), flags)?
 }
 
-fn tsrs_projects() -> Vec<(str, str, u64)> {
+fn tsrs_projects(sources: bool) -> Vec<(str, str, u64)> {
+    if sources {
+        return [
+            ("startup", "", 0u64)
+            ("jsonc", "jsonc/src/main.ts", 5u64)
+            ("tsdoc", "tsdoc/tsdoc/src/index.ts", 40u64)
+            ("date-fns", "date-fns/src/index.ts", 200u64)
+            ("locales", "date-fns/src/locale/index.ts", 350u64)
+        ]
+    }
     [
         ("startup", "", 0u64)
         ("type-fest", "type-fest/index.d.ts", 100u64)
@@ -177,6 +186,12 @@ fn tsrs_flags(name: str, entry: str) -> Vec<str> {
     let flags: Vec<str> = ["--noEmit", "--incremental", "false", "--pretty", "false", "--strict", "--target", "ES2022"]
     if name == "startup" {
         return ["--version"]
+    } else if name == "jsonc" || name == "tsdoc" || entry.starts_with("date-fns/") {
+        // Use actual .ts entry points and keep declaration checking out of the
+        // implementation benchmarks. Check every reachable source file.
+        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ES2022,ESNext.Intl", "--skipLibCheck", "true"] {
+            flags.push(flag.clone())
+        }
     } else if name == "effect" {
         // The environment from effect@3.19.4's tsconfig.base.json and
         // packages/effect/tsconfig.src.json, with incremental output off.
@@ -192,6 +207,16 @@ fn tsrs_flags(name: str, entry: str) -> Vec<str> {
     }
     flags.push(entry.clone())
     flags
+}
+
+test "tsrs source benchmarks keep strict checks on .ts files and skip declaration checking" {
+    for (name, entry, _) in tsrs_projects(true) {
+        if name == "startup" { continue }
+        let flags = tsrs_flags(name, entry)
+        assert entry.ends_with(".ts") && !entry.ends_with(".d.ts")
+        assert flags.contains("--strict") && !flags.contains("--noCheck")
+        assert std.text.join(flags, " ").contains("--skipLibCheck true")
+    }
 }
 
 fn tsrs_smoke(root: str, version: str, native: Program, engines: Vec<Engine>) needs { Machine } fails { Failure } {
@@ -266,14 +291,15 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     })?
     let root = "$dir/inputs"
     make_dir(root)?
+    let sources = options.contains("--sources")
     let native = program("$dir/native/tsrs", []).in_dir(root)
     let node = program("node", ["$dir/wasm/bin/tsrs-wasm.js"]).in_dir(root)
     let version = output(native.clone().with(["--version"]))?
     say(version)
     if options.contains("--scheduling") {
         t.build_usage()?
-        tsrs_inputs(root)?
-        t.tsrs_scheduling(dir, arch, rounds, native, version)?
+        tsrs_inputs(root, sources)?
+        t.tsrs_scheduling(dir, arch, rounds, native, version, sources)?
         return
     }
     let wasm = "$dir/wasm/tsrs.wasm"
@@ -319,9 +345,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
             engines.push(Engine { name: variant.clone(), program: p })
         }
         t.build_usage()?
-        tsrs_inputs(root)?
+        tsrs_inputs(root, sources)?
         tsrs_smoke(root, version, native, engines)?
-        t.tsrs_variants(dir, engines, rounds, x64, move report)?
+        t.tsrs_variants(dir, engines, rounds, x64, sources, move report)?
         return
     }
     if presets || parallel {
@@ -333,11 +359,11 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
             t.tsrs_binary(dir, build)?
         }
         t.build_usage()?
-        tsrs_inputs(root)?
+        tsrs_inputs(root, sources)?
         if parallel {
-            t.tsrs_parallel(dir, arch, rounds, native, translated, version, build.label())?
+            t.tsrs_parallel(dir, arch, rounds, native, translated, version, build.label(), sources)?
         } else {
-            t.tsrs_presets(dir, arch, rounds, native, node, translated, version, build.label())?
+            t.tsrs_presets(dir, arch, rounds, native, node, translated, version, build.label(), sources)?
         }
         return
     }
@@ -372,7 +398,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     tsrs_smoke(root, version, native, engines)?
     t.build_usage()?
-    tsrs_inputs(root)?
+    tsrs_inputs(root, sources)?
     let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
@@ -398,7 +424,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     let sums: Vec<f64> = [0.0, 0.0, 0.0]
     let completed = 0u64
-    for (name, entry, minimum) in tsrs_projects() {
+    for (name, entry, minimum) in tsrs_projects(sources) {
         let startup = name == "startup"
         if startup && !compare { continue }
         let flags = tsrs_flags(name, entry)
@@ -444,7 +470,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     say(report)
     if compare && options.contains("--profile") {
         tsrs_hot_code(dir, engines[2].program)?
-        for (name, entry, _) in tsrs_projects() {
+        for (name, entry, _) in tsrs_projects(sources) {
             if entry.is_empty() { continue }
             let flags = tsrs_flags(name, entry)
             for idx in [0u64, 2u64] { tsrs_sample(dir, name, engines[idx], flags)? }
@@ -648,7 +674,26 @@ fn tsrs_instructions(dir: str, name: str, e: Engine, flags: Vec<str>, wanted: st
     fail Failure { message: "no instruction count for $name ${e.name}" }
 }
 
-priv fn tsrs_inputs(root: str) needs { Machine } fails { Failure } {
+// Fetch the exact revisions into the CI scratch area. No package installation
+// or repository build scripts are needed for these source-only inputs.
+fn tsrs_checkout(dir: str, repo: str, revision: str) needs { Machine } fails { Failure } {
+    if !exists("$dir/.git") {
+        run(program("git", ["init", "-q", dir.clone()]))?
+        run(program("git", ["fetch", "--no-tags", "--depth", "1", "https://github.com/$repo.git", revision.clone()]).in_dir(dir))?
+        run(program("git", ["checkout", "-q", "--detach", "FETCH_HEAD"]).in_dir(dir))?
+    }
+    if output(program("git", ["rev-parse", "HEAD"]).in_dir(dir))?.trim() != revision {
+        fail Failure { message: "$repo source revision mismatch" }
+    }
+}
+
+priv fn tsrs_inputs(root: str, sources: bool) needs { Machine } fails { Failure } {
+    if sources {
+        tsrs_checkout("$root/jsonc", "microsoft/node-jsonc-parser", "3c9b4203d663061d87d4d34dd0004690aef94db5")?
+        tsrs_checkout("$root/tsdoc", "microsoft/tsdoc", "b6cf4d23d01bc4536985007a36eea9ba63972e01")?
+        tsrs_checkout("$root/date-fns", "date-fns/date-fns", "313b902b9a72c64501074db9bc2b9897d2db5140")?
+        return
+    }
     npm_package("$root/type-fest", "type-fest", "4.41.0", "TeTSQ6H5YHvpqVwBRcnLDCBnDOHWYu7IvGbHT6N8AOymcr9PJGjc1GTtiWZTYg0NCgYwvnYWEkVChQAr9bjfwA==")?
     npm_package("$root/zod", "zod", "4.1.12", "JInaHOamG8pt5+Ey8kGmdcAcg3OL9reK8ltczgHTAwNhMys/6ThXHityHxVV2p3fkw/c+MAvBHFVYHFZDmjMCQ==")?
     npm_package("$root/effect", "effect", "3.19.4", "gApFffMwpDVgmw/FzCaYWt6zw4m0xAnQf5+cPS0+Sl85AxfeovJeEIsiEQVlk+ZvtBYcoPXxi65GIyruzanQ5g==")?
@@ -682,6 +727,7 @@ test "tsrs keeps project files and distinguishes different standard libraries" {
 // Keep an entry-point and a minimum file count as a guard against doing no work.
 fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, engines: Vec<Engine>) needs { Machine } fails { Failure } {
     let root = "$dir/inputs"
+    let project = "$root/${entry.split("/")[0]}/"
     say("$name: ${std.text.join(flags, " ")}")
     let files: Vec<str> = []
     for e in engines {
@@ -699,7 +745,7 @@ fn tsrs_verify(dir: str, name: str, entry: str, minimum: u64, flags: Vec<str>, e
         let sources = 0u64
         for line in listed.out.lines() {
             if line.trim().is_empty() { continue }
-            if line.starts_with("$root/$name/") && !line.contains("/node_modules/") { sources += 1 }
+            if line.starts_with(project) && !line.contains("/node_modules/") { sources += 1 }
             paths.push(tsrs_filename(dir, line))
         }
         paths.sort()

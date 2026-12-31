@@ -55,7 +55,7 @@ priv fn batch_verify(single: Program, jobs: Vec<Vec<str>>, fast: str, mut trace:
     }
 }
 
-fn Tools.tsrs_parallel(t: Tools, dir: str, arch: str, rounds: u64, native: Program, single: Program, version: str, build: str) needs { Machine } fails { Failure } {
+fn Tools.tsrs_parallel(t: Tools, dir: str, arch: str, rounds: u64, native: Program, single: Program, version: str, build: str, sources: bool) needs { Machine } fails { Failure } {
     let root = single.dir
     let verify: Vec<Engine> = [
         Engine { name: "tsrs-1", program: native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1") }
@@ -64,18 +64,33 @@ fn Tools.tsrs_parallel(t: Tools, dir: str, arch: str, rounds: u64, native: Progr
     tsrs_smoke(root, version, native, verify)?
     write_text("$root/second.ts", "const other: number = 'oops';\n")?
     let projects: Vec<Vec<str>> = []
-    for (name, entry, minimum) in tsrs_projects() {
+    for (name, entry, minimum) in tsrs_projects(sources) {
         if entry.is_empty() { continue }
         let flags = tsrs_flags(name, entry)
         tsrs_verify(dir, name, entry, minimum, flags, verify)?
         projects.push(move flags)
     }
-    let mixed: Vec<Vec<str>> = [projects[2].clone(), projects[0].clone(), projects[1].clone()]
-    let balanced: Vec<Vec<str>> = [projects[0].clone(), projects[1].clone(), projects[0].clone(), projects[1].clone()]
+    let mixed: Vec<Vec<str>> = []
+    let balanced: Vec<Vec<str>> = []
+    let batches = ""
+    if sources {
+        for k in [3u64, 2u64, 1u64, 0u64] { mixed.push(projects[k].clone()) }
+        for locale in ["de", "en-US", "fr", "ja"] {
+            let entry = "date-fns/src/locale/$locale/index.ts"
+            let flags = tsrs_flags(locale, entry)
+            tsrs_verify(dir, locale, entry, 5, flags, verify)?
+            balanced.push(move flags)
+        }
+        batches = "Mixed checks the date-fns locales index, date-fns, TSDoc and jsonc-parser. Balanced checks four separate date-fns entry points (de, en-US, fr, ja)."
+    } else {
+        mixed = [projects[2].clone(), projects[0].clone(), projects[1].clone()]
+        balanced = [projects[0].clone(), projects[1].clone(), projects[0].clone(), projects[1].clone()]
+        batches = "Mixed runs Effect, Type-Fest and Zod once each, largest first. Balanced runs Type-Fest and Zod twice each."
+    }
     let trace = "TSRS_FAST\tjob\twidth\tthread_id\tstatus\n"
     let log = "batch\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## Blood worker pool, tsrs $TSRS_VERSION, $arch, $build, $rounds runs per width\n\n"
-    report.push("One fresh process per batch, one fresh Wasm instance per request. Mixed runs Effect, Type-Fest and Zod once each, largest first. Balanced runs Type-Fest and Zod twice each. No single checker uses multiple threads. Time includes startup and all checks. See workers.tsv for thread IDs from separate output checks.\n\n")
+    report.push("One fresh process per batch, one fresh Wasm instance per request. $batches No single checker uses multiple threads. Time includes startup and all checks. See workers.tsv for thread IDs from separate output checks.\n\n")
     report.push("| Batch | Workers | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---:|---:|---:|---:|---:|---:|\n")
     let ratios = "\nSpeedup over the same batch with one Blood worker. Higher is faster.\n\n| Batch | 2 workers | 4 workers | 4 workers, checks/s |\n|---|---:|---:|---:|\n"
     let counts = ""
