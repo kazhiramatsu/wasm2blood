@@ -702,16 +702,7 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
     for export in p.module.exports {
         if initializer is .Some(func) && func == export.func { continue }
         let t = p.module.func_type(export.func)
-        let ident = identifier(text_of(wasm, export.name))
-        let copies: u32 = 1
-        while reserved.contains(hash_of(ident)) || !taken.insert(ident.clone()) {
-            if ident.len() < LONGEST {
-                ident.push("_")
-            } else {
-                copies += 1
-                ident = "${ident[..SHORTENED]}_$copies"
-            }
-        }
+        let ident = export_name(identifier(text_of(wasm, export.name)), reserved, mut taken)
         if !is_text(wasm, export.name, ident) {
             out.push_str("\n/// Export `")
             write_escaped(mut out, text_of(wasm, export.name))
@@ -741,14 +732,13 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         }
         let constant = "TAG_${plain(name)}"
         if constant.len() >= LONGEST { constant = constant[..SHORTENED].clone() }
-        while !taken.insert(constant.clone()) { constant.push("_") }
+        constant = export_name(constant, reserved, mut taken)
         out.push_str("\n/// What `Exception.tag` is for the tag `")
         write_escaped(mut out, name)
         out.push_str("`.\npub const $constant: i32 = ${p.module.tags[tag].id}i32\n")
     }
     for export in p.module.global_exports {
-        let ident = identifier(text_of(wasm, export.name))
-        while reserved.contains(hash_of(ident)) || !taken.insert(ident.clone()) { ident.push("_") }
+        let ident = export_name(identifier(text_of(wasm, export.name)), reserved, mut taken)
         let global = p.module.globals[export.global]
         out.push_str("\n/// The global variable `")
         write_escaped(mut out, text_of(wasm, export.name))
@@ -756,8 +746,7 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         out.push_str("`.\npub fn $ident(i: Instance) -> ${global.ty.name()} { i.$access")
         out.push_str(if global.ty == .V128 { ".clone() }\n" } else { " }\n" })
         if !global.mutable { continue }
-        let setter = "set_$ident"
-        while reserved.contains(hash_of(setter)) || !taken.insert(setter.clone()) { setter.push("_") }
+        let setter = export_name("set_$ident", reserved, mut taken)
         out.push_str("pub fn $setter(mut i: Instance, value: ${global.ty.name()}) { i.$access = value }\n")
     }
 }
@@ -905,7 +894,8 @@ fn import_names(m: Module, wasm: [u8]) -> Vec<str> {
                 continue
             }
             renamed.insert(key, i)
-            while taken.lookup(name).is_some() { name.push("_$i") }
+            let copies = 1u32
+            while taken.lookup(name).is_some() { disambiguate(mut name, "_$i", mut copies) }
         }
         taken.insert(name.clone(), i)
         names.push(name)
@@ -943,6 +933,26 @@ const KEYWORDS: str = " _ all as assert break buf bundle catch const continue co
 /// Bytes in an identifier: what Blood allows, and what is kept of a longer name to leave room for a number.
 const LONGEST: u64 = 128
 const SHORTENED: u64 = 100
+
+/// Keep the usual suffix while it fits. If several names have the same
+/// prefix, the counter ensures that shortening still makes progress.
+priv fn disambiguate(mut name: str, move suffix: str, mut copies: u32) {
+    if name.len() + suffix.len() <= LONGEST {
+        name.push(suffix)
+    } else {
+        copies += 1
+        name = "${name[..SHORTENED]}_$copies"
+    }
+}
+
+priv fn export_name(move ident: str, reserved: Set<u64>, mut taken: Set<str>) -> str {
+    if ident.len() > LONGEST { ident = ident[..SHORTENED].clone() }
+    let copies = 1u32
+    while reserved.contains(hash_of(ident)) || !taken.insert(ident.clone()) {
+        disambiguate(mut ident, "_", mut copies)
+    }
+    ident
+}
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
