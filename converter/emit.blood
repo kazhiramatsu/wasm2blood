@@ -67,6 +67,7 @@ pub struct Emit {
     shared: bool = false
     /// IR memory number, including the slot before memory 0 for the object heap.
     shared_memory: u32 = 0
+    shared_indices: Vec<u32> = []
     x64: bool
     /// This run of instructions already holds the shared memory lock.
     priv held: bool = false
@@ -827,7 +828,7 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
             if n.b == 1 { e.put(".clone()") }
         }
-        MEM_SIZE => { if e.shares(n.a) { e.put("g.shared.pages()") } else { e.pages(n.a) } }
+        MEM_SIZE => { if e.shares(n.a) { e.handle(n.a); e.put(".pages()") } else { e.pages(n.a) } }
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
         SOME => {
@@ -860,7 +861,8 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
         }
         MEM_GROW => {
             if e.shares(n.b) {
-                e.put("g.shared.grow(")
+                e.handle(n.b)
+                e.put(".grow(")
             } else if n.b == e.shift {
                 e.put("grow(mut g, ")
             } else {
@@ -1270,15 +1272,21 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
 }
 
 /// Memory 0 follows the object heap when the module has one.
-fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory == e.shared_memory }
+fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory >= e.shift && e.shared_indices.contains(memory - e.shift) }
+
+/// g.shared is the first handle. Additional ones use the Wasm memory index.
+fn Emit.handle(mut e: Emit, memory: u32) {
+    e.put("g.shared")
+    if memory != e.shared_memory { e.number(memory - e.shift) }
+}
 
 /// A private memory and a group under the lock both have a slice already.
 fn Emit.start_load(mut e: Emit, memory: u32) {
-    e.put(if e.held || e.shared && memory != e.shared_memory { "_held(" } else if e.strict { "_in(" } else { "(" })
+    e.put(if e.held || e.shared && !e.shares(memory) { "_held(" } else if e.strict { "_in(" } else { "(" })
 }
 
 fn Emit.start_store(mut e: Emit, memory: u32) {
-    e.put(if e.held || e.shared && memory != e.shared_memory { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
+    e.put(if e.held || e.shared && !e.shares(memory) { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
 }
 
 /// The memory, the address and the offset of an access.
@@ -1306,7 +1314,10 @@ fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
 /// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
-    if e.shares(memory) { e.put(if e.held { "ram" } else { "g.shared" }); return }
+    if e.shares(memory) {
+        if e.held { e.put("ram") } else { e.handle(memory) }
+        return
+    }
     e.put(if memory == 0 { "m" } else { "g.m" })
     if memory > 0 { e.number(memory - e.shift) }
 }
@@ -1726,7 +1737,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             if to == from {
                 e.put(if short { "copy16" } else { "copy" })
                 e.start_store(to)
-            } else if e.shares(to) { e.put("copy_to_shared(") }
+            } else if e.shares(to) { e.put(if e.shares(from) { "copy_shared(" } else { "copy_to_shared(" }) }
             else if e.shares(from) { e.put(if to == 0 { "copy_to_slice(mut " } else { "copy_from_shared(mut " }) }
             else { e.put(if e.strict { "copy_between_in(mut " } else { "copy_between(mut " }) }
             e.memory(to)

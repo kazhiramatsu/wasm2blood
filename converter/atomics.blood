@@ -104,10 +104,11 @@ priv fn Lower.atomic_call(mut w: Lower, m: Module, op: u32, place: (u64, u32, u8
     w.before_change(memory)
     let operands = w.popped(count)
     let base = w.aligned(m, w.ir.item(operands, 0), place)
-    // Wait and notify take the address width of the handle. The other
-    // helpers use the widest address in the module.
+    // The owner and its clients can declare their memories in different
+    // orders. Use the full unsigned byte address for every wait and notify.
     let (address, near) = if w.shared && op < FIRST_ACCESS && m.memories[memory].shared && !m.memories[memory].wide {
-        (w.in_memory(base, memory), offset.to_u32())
+        let extended = w.ir.node(Node { kind: I64_EXTEND_U, a: base.raw })
+        (w.in_memory(extended, memory), offset.to_u32())
     } else { w.place(m, base, memory, offset) }
     w.ir.set_item(operands, 0, address)
     w.spill_memory(w.stack.len())
@@ -145,9 +146,10 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
     if e.shares(memory) && n.c < FIRST_ACCESS {
         // Wait must sleep outside the lock. The runtime registers the waiter
         // under the lock and checks the address there, just like notify.
-        e.put(if n.c == NOTIFY { "g.shared.notify(" } else if n.c == WAIT32 { "g.shared.wait32(" } else { "g.shared.wait64(" })
+        e.handle(memory)
+        e.put(if n.c == NOTIFY { ".notify_at(" } else if n.c == WAIT32 { ".wait32_at(" } else { ".wait64_at(" })
         e.value(ir, address)
-        e.put(", ")
+        e.put(".to_u64(), ")
         e.number(n.a)
         for i in 1..ir.count(operands) {
             e.put(", ")
