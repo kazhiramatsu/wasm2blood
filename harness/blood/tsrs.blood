@@ -285,7 +285,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     }
     if rounds == 0 { fail Failure { message: "need at least one round" } }
     if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "run tsrs on GitHub Actions" } }
-    let dir = t.programs("tsrs-bench")
+    let matched = options.contains("--match-build")
+    if matched && against.is_empty() { fail Failure { message: "--match-build requires --against" } }
+    let dir = t.programs(if matched { "tsrs-candidate" } else { "tsrs-bench" })
     let x64 = std.os.host_cpu() is .X86_64
     npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)?
     let arch = if x64 { "x64" } else { "arm64" }
@@ -387,12 +389,12 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         return
     }
     let compare = pgo || thin || full || diff
-    let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
+    let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
-    let before = if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
+    let before = if matched { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
     let blood = before.command(base, root)
     let optimized = after.command(dir, root)
-    if (!diff && !exists(blood.path)) || !exists(optimized.path) {
+    if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
         t.build_converter()?
     }
     if !exists(blood.path) {
@@ -403,7 +405,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
         if diff || !exists("$dir/app/main.blood") { t.tsrs_prepare(dir, wasm, t.converter())? }
         t.tsrs_binary(dir, after)?
     }
-    let control = if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
+    let control = if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
     let label = if pgo || thin || full { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
@@ -424,6 +426,7 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     if compare {
         report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
         report.push("Each block of six rounds uses all six orders.\n\n")
+        if matched { report.push("Both converters use ${build.label()} with separate training data from the same held-out project.\n\n") }
     }
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
     report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
@@ -485,6 +488,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>) needs { Ma
     report.push("${ratios}| Geometric mean (type checks) |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
     report.push("\n$paired$counts")
+    if matched && !x64 {
+        report.push(t.tsrs_conversion(against, dir, wasm, rounds)?)
+    }
     write_text("$dir/summary.md", report)?
     say(report)
     if compare && options.contains("--profile") {

@@ -1,13 +1,53 @@
 namespace harness
 
+// Keep the cost of translating the Wasm input separate from running it.
+// Measure on the same pinned ARM64 processor as the generated programs.
+fn Tools.tsrs_conversion(t: Tools, control: str, dir: str, wasm: str, rounds: u64) -> str needs { Machine } fails { Failure } {
+    let files = "$dir/translate"
+    make_dir(files)?
+    let converters = [control.clone(), t.converter()]
+    let runs: Vec<Vec<Usage>> = [[], []]
+    let log = "round\tposition\tconverter\tms\tpeak_MB\tmillion_instructions\n"
+    for round in 0..rounds+1 {
+        for position in 0u64..2u64 {
+            let n = (round + position) % 2
+            remove("$files/tsrs")?
+            let p = program(converters[n], [wasm.clone(), "-j", "1", "--keep-malloc", "-o", "$files/tsrs"]).set("BLOOD_THREADS", "1")
+            let r = t.measure(p)?
+            if round == 0 { say(r.out); continue }
+            let .Some(instr) = r.minstr else { fail Failure { message: "missing translation counter" } }
+            log.push("$round\t${position+1}\t$n\t${fixed(r.ms, 6)}\t${fixed(r.peak_mb, 6)}\t${fixed(instr, 6)}\n")
+            runs[n].push(move r)
+        }
+    }
+    write_text("$dir/conversion.tsv", log)?
+    let report = "\nSeparate cost of translating tsrs.wasm with one worker, including output to disk.\n\n"
+    report.push("| Input | Converter | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+    for i in 0u64..2u64 {
+        let (line, _) = tsrs_row("tsrs.wasm", if i == 0 { "0 (control)" } else { "1 (candidate)" }, runs[i])
+        report.push(line)
+    }
+    report
+}
+
 // Profile only after all normal timing runs. Some hosted x86 machines expose
 // no PMU. A software CPU clock can still locate time spent in generated code.
 fn tsrs_sample(dir: str, name: str, e: Engine, flags: Vec<str>) needs { Machine } fails { Failure } {
-    let perf = std.sys.Env.var("TSRS_PERF") ?? ""
-    if perf.is_empty() { return }
     let stem = "$dir/$name.${e.name}"
     let data = "$stem.perf.data"
     let p = e.program
+    let stats = finish(p.clone().with(flags).with(["--extendedDiagnostics"]))?
+    if stats.ok { write_text("$stem.phases.txt", "${stats.out}${stats.err}")? }
+    let trace = "/usr/bin/strace"
+    if exists(trace) {
+        let syscalls = program(trace, ["-f", "-c", "-e", "trace=%file", "-o", "$stem.fs.profile.txt", "--", p.path.clone()])
+            .with(p.arguments).with(flags).in_dir(p.dir)
+        syscalls.environment = p.environment.clone()
+        let result = finish(syscalls)?
+        if !result.ok { warn("strace: ${result.err}") }
+    }
+    let perf = std.sys.Env.var("TSRS_PERF") ?? ""
+    if perf.is_empty() { return }
     for event in ["cycles:u", "cpu-clock:u"] {
         let record = program(perf, ["record", "--quiet", "--no-buildid-cache", "-e", event.clone(), "-F", "3999", "-o", data.clone(), "--", p.path.clone()])
             .with(p.arguments).with(flags).in_dir(p.dir)

@@ -15,82 +15,121 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: ./harness.sh check
-  modules:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/cache@v6
-        id: modules
-        with:
-          path: target/harness/tsrs-threads
-          key: tsrs-7.1.0-a65767f-nightly20261125-binaryen133-threads-v1
-      - name: Binaryen 133 used for the upstream release
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
-          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/binaryen-version_133/bin" >> "$GITHUB_PATH"
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
-      - run: ./harness.sh tsrs-wasm --threads
-        if: steps.modules.outputs.cache-hit != 'true'
-      - run: cat target/harness/tsrs-threads/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: tsrs-inputs
-          path: |
-            target/harness/tsrs-threads/summary.md
-            target/harness/tsrs-threads/interface.txt
-
   tsrs:
-    needs: modules
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 100
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      BLOOD_KEEP_SYMS: '1'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
       - name: Prepare Linux
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind strace
+          if sudo apt-get install -y --no-install-recommends linux-tools-generic; then
+            echo "TSRS_PERF=$(find -L /usr/lib/linux-tools -name perf -type f -print -quit)" >> "$GITHUB_ENV"
+          fi
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - uses: actions/cache/restore@v6
+          node --version
+      - uses: actions/checkout@v7
         with:
-          path: target/harness/tsrs-threads
-          key: tsrs-7.1.0-a65767f-nightly20261125-binaryen133-threads-v1
-          fail-on-cache-miss: true
+          ref: ccb130800e93168db6b56aea200734b79b248538
+          path: control
+          persist-credentials: false
       - uses: actions/cache/restore@v6
-        id: app
+        id: previous
         with:
-          path: target/harness/tsrs-thread-bench/app/app
-          key: tsrs-7.1.0-threads-llvm18-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'harness/tsrs_threads/**', 'target/harness/tsrs-threads/*.wasm') }}
-      - name: Check one project with 1, 2 and 4 WASI checker threads
+          path: |
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-${{ hashFiles('control/converter/**', 'control/runtime/**', 'control/harness/blood.txt', 'control/harness/tsrs/**') }}
+      - name: Build the previous converter for translation timing
+        working-directory: control
+        run: ./harness.sh converter
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/harness/tsrs-candidate/app/pgo-thin
+            target/harness/tsrs-candidate/train-thin.profdata
+            target/harness/tsrs-candidate/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-candidate-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+      - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --wasi-threads --rounds 6
-      - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && steps.app.outputs.cache-hit != 'true' && hashFiles('target/harness/tsrs-thread-bench/app/app') != '' }}
-        with:
-          path: target/harness/tsrs-thread-bench/app/app
-          key: ${{ steps.app.outputs.cache-primary-key }}
-      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
-        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+          clang --version
+          llvm-profdata --version
+          valgrind --version
+          ./harness.sh tsrs --pgo --thin --sources --profile --match-build --against "$PWD/control/target/converter/wasm2blood" --rounds 36
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-candidate/summary.md') != '' }}
+        run: cat target/harness/tsrs-candidate/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: tsrs-${{ runner.arch }}
           if-no-files-found: ignore
           path: |
+            target/harness/tsrs-candidate/times.tsv
+            target/harness/tsrs-candidate/conversion.tsv
+            target/harness/tsrs-candidate/phases.tsv
+            target/harness/tsrs-candidate/*.phases.txt
+            target/harness/tsrs-candidate/summary.md
+            target/harness/tsrs-candidate/*.files.txt
+            target/harness/tsrs-candidate/*.diagnostics.txt
+            target/harness/tsrs-candidate/*.profile.txt
+      - name: Check independent source projects in parallel
+        if: runner.arch == 'X64'
+        run: |
+          ulimit -s 262144
+          clang --version
+          llvm-profdata --version
+          valgrind --version
+          ./harness.sh tsrs --pgo --thin --sources --parallel --rounds 24
+      - if: ${{ runner.arch == 'X64' && success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ runner.arch == 'X64' && success() }}
+        with:
+          name: tsrs-parallel-${{ runner.arch }}
+          if-no-files-found: ignore
+          path: |
             target/harness/tsrs-bench/times.tsv
-            target/harness/tsrs-bench/*.stats.txt
+            target/harness/tsrs-bench/workers.tsv
+            target/harness/tsrs-bench/phases.tsv
+            target/harness/tsrs-bench/*.phases.txt
+            target/harness/tsrs-bench/summary.md
+            target/harness/tsrs-bench/*.files.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
+            target/harness/tsrs-bench/*.profile.txt
+      - name: Check the single-threaded compiler and the fast preset
+        if: runner.arch == 'X64'
+        run: |
+          ulimit -s 262144
+          ./harness.sh tsrs --pgo --thin --sources --tsrs-fast --rounds 24
+      - if: ${{ runner.arch == 'X64' && success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
+        run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ runner.arch == 'X64' && success() }}
+        with:
+          name: tsrs-source-${{ runner.arch }}
+          if-no-files-found: ignore
+          path: |
+            target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/presets.tsv
             target/harness/tsrs-bench/phases.tsv
             target/harness/tsrs-bench/*.phases.txt
             target/harness/tsrs-bench/summary.md

@@ -1,5 +1,36 @@
 namespace harness
 
+fn Tools.literal_test(t: Tools) needs { Machine } fails { Failure } {
+    let dir = t.scratch("literal_data")?
+    let expected = std.Vec.zeroed_u8(65536u64)
+    let wat = "(module (memory 1 1)"
+    // Text with an embedded run of every byte, followed by binary data.
+    // Exercise both paths and let the last segment end at the page boundary.
+    for (at, length) in [(11u64, 4096u64), (64000u64, 1536u64)] {
+        wat.push(" (data (i32.const $at) \"")
+        for i in 0..length {
+            let b = if length == 1536 || (i >= 256 && i < 512) { i.to_u8() }
+                else if i % 50 == 0 { 10u8 } else { (65 + i % 26).to_u8() }
+            expected[at + i] = b
+            wat.push("\\${std.enc.hex_str([b])}")
+        }
+        wat.push("\")")
+    }
+    let _ = t.assemble("$dir/letters", "$wat)")?
+    write_bytes("$dir/expected", expected)?
+    let body = r#"
+  let i = letters.new()
+  assert letters.read_bytes(i, 0, 65536) == std.sys.Fs.read("expected")?
+"#
+    run(program(t.build_app(dir, library("letters"), "", body, "")?, []).in_dir(dir))?
+    let data = read_text("$dir/letters/data_0.blood")?
+    assert data.contains("copy_from(mut m[11u64..4107u64]") && data.contains("unpack(mut m, 64001u64")
+}
+
+test "data literals escape arbitrary bytes and fall back to packed binary" {
+    provide { Machine } { tools().literal_test()? }
+}
+
 test "packed data preserves every digit, short tails and adjacent segments" {
     provide { Machine } {
         let t = tools()
