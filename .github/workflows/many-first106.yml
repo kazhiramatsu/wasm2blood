@@ -1,0 +1,24 @@
+name: Check cross-memory copies and wait queues with reversed handles
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check types, lints and tests
+        run: ./harness.sh check
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Verify the fixed zstd binary and the concurrent counter
+        run: ./harness.sh sharing --rounds 21
+      - name: Verify shared WASI
+        if: ${{ !cancelled() }}
+        run: ./harness.sh wasi --shared
