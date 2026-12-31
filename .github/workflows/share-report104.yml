@@ -1,0 +1,25 @@
+name: Check both memory layouts and atomic counters in the sharing benchmark
+on: [push]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04, macos-15]
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Reject an empty sample
+        run: |
+          if ./harness.sh sharing --rounds 0 2>zero.log; then exit 1; fi
+          grep 'at least one round' zero.log
+      - name: Check elapsed time, counters and peak memory
+        run: ./harness.sh sharing --rounds ${{ matrix.os == 'macos-15' && 8 || 21 }}
