@@ -257,14 +257,23 @@ fn Tools.make_random(t: Tools, seed: u64, count: u64) needs { Machine } fails { 
     for (why, times) in refused.entries() { say("$times refused: $why") }
 }
 
-/// Replay the original calls once per eligible memory. A generated module
-/// starts with no shared memory. Change just one flag at a time and leave
-/// the binary that the other modes will use intact.
+/// Keep all calls and memory hashes in their original order for this layout.
+priv fn add_layout(mut steps: Vec<Step>, original: [Step], name: str) {
+    for j in 0..original.len() {
+        let own = original[j].clone()
+        if j == 0 { own.filename = .Some(name.clone()) }
+        own.line = steps.len() + 1
+        steps.push(own)
+    }
+}
+
+/// Replay each eligible memory separately, then all of them together.
+/// Leave the original binary intact so other modes can replay it too.
 fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     remove(dir)?
     make_dir(dir)?
     let tests: Vec<Test> = []
-    let (count, mixed, later) = (0u64, 0u64, 0u64)
+    let (count, mixed, later, together) = (0u64, 0u64, 0u64, 0u64)
     for one in all {
         let steps: Vec<Step> = []
         let start = 0u64
@@ -276,8 +285,8 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
             let .Some(path) = one.binary(one.steps[first]) else { continue }
             let wasm = read_bytes(path)?
             let shape = outline(wasm)?
-            if !shape.imports.is_empty() || shape.shared_memory().is_some() { continue }
-            let eligible = 0u64
+            if !shape.imports.is_empty() || !shape.shared_indices().is_empty() { continue }
+            let eligible: Vec<u64> = []
             for i in 0..shape.memories.len() {
                 let at = shape.memories[i].at
                 let flags = wasm[at]
@@ -286,16 +295,18 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
                 wasm[at] = flags | 2
                 write_bytes("$dir/$name", wasm)?
                 wasm[at] = flags
-                for j in first..start {
-                    let own = one.steps[j].clone()
-                    if j == first { own.filename = .Some(name.clone()) }
-                    own.line = steps.len() + 1
-                    steps.push(own)
-                }
-                eligible += 1
+                add_layout(mut steps, one.steps[first..start], name)
+                eligible.push(at)
                 if i > 0 { later += 1 }
             }
-            if eligible != 0 {
+            if eligible.len() > 1 {
+                let name = "all-${file_name(path)}"
+                for at in eligible { wasm[at] = wasm[at] | 2 }
+                write_bytes("$dir/$name", wasm)?
+                add_layout(mut steps, one.steps[first..start], name)
+                together += 1
+            }
+            if !eligible.is_empty() {
                 count += 1
                 if shape.memories.len() > 1 { mixed += 1 }
             }
@@ -304,6 +315,7 @@ fn shared_cases(all: Vec<Test>, dir: str) -> Vec<Test> needs { std.sys.Fs, std.s
     }
     say("$count modules with one shared memory, including $mixed with private memories")
     say("$later layouts share a memory other than memory 0")
+    say("$together additional layouts share several memories at once")
     tests
 }
 
