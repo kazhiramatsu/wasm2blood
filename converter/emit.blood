@@ -999,7 +999,7 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     if (op == ADD_I32X4 || op == ADD_I64X2 || op == ADD_I16X8) && e.products(ir, n, op) { return }
     if s.count == 2 && e.compare_lanes(ir, n) { return }
     if op == V128_OR && e.turned(ir, n) { return }
-    if e.x64 && op == 16 {
+    if e.x64 && op == 17 {
         let x = ir.get(node_id(n.a))
         if x.kind == 0x6a && ir.get(node_id(x.b)).kind == I32 {
             e.put(match op { 15 => "i8x16_add(", 16 => "i16x8_add(", _ => "i32x4_add(" })
