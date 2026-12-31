@@ -89,7 +89,8 @@ jobs:
           if [ -e /sys/fs/cgroup/cgroup.controllers ] && sudo mkdir "$group" && [ -f "$group/memory.high" ]; then
             echo 12884901888 | sudo tee "$group/memory.high"
             echo 13958643712 | sudo tee "$group/memory.max"
-            echo $ | sudo tee "$group/cgroup.procs"
+            shell_pid=$BASHPID
+            echo "$shell_pid" | sudo tee "$group/cgroup.procs"
           fi
           ulimit -s 262144
           ./harness.sh tsrs --wasi-threads --rounds 6
