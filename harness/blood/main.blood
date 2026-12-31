@@ -88,6 +88,51 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
+        "build-copies" => {
+            t.build_converter()?
+            let dir = t.scratch("copies_${rest[0]}")?
+            let _ = t.assemble("$dir/bridge", r#"(module
+                (memory $bus 2 2 shared)
+                (memory $work i64 2 2)
+                (func (export "take") (param $bytes i32) (param $rounds i32)
+                    (loop $next
+                        (memory.copy $work $bus (i64.const 0) (i32.const 0) (local.get $bytes))
+                        (br_if $next (local.tee $rounds (i32.sub (local.get $rounds) (i32.const 1)))))))"#)?
+            let body = r#"
+  let i = bridge.new()
+  let seed = pattern()
+  for k in 0i32..8i32 { bridge.write_bytes(mut i, k * 16384, seed) }
+  let small = (std.sys.Env.arg(0u64) ?? "") == "word"
+  let size = if small { 4i32 } else { 131072i32 }
+  let count = if small { 200000i32 } else { 2048i32 }
+  let start = std.perf.now_ns()
+  bridge.take(mut i, size, count)
+  let time = std.perf.now_ns() - start
+  let result = bridge.bytes_1(i, 0i64, size.to_i64())
+  assert result == bridge.read_bytes(i, 0, size)
+  let digest = fnv(result)
+  bridge.close_instance(move i)
+  std.sys.Stdio.write_out("${time} $digest\n")?
+"#
+            let lib = Library { module: "bridge", options: ["--shared"] }
+            let _ = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        }
+        "compare-waits" => {
+            t.build_usage()?
+            let expected = ""
+            let versions: Vec<str> = rest[1..rest.len()].to_vec()
+            for round in 0u64..21u64 {
+                for index in 0u64..versions.len() {
+                    let name = versions[(index + round) % versions.len()].clone()
+                    let u = t.measure(t.bench("tests/copies_$name/app/app").with([rest[0].clone()]))?
+                    let values = u.out.trim().split(" ")
+                    if expected.is_empty() { expected = values[1].clone() }
+                    assert expected == values[1]
+                    let instructions = if u.minstr is .Some(v) { fixed(v, 3) } else { "unavailable" }
+                    say("${rest[0]} $name $round: ${values[0]} ns $instructions million instructions, ${fixed(u.peak_mb,3)} MB, answer $expected")
+                }
+            }
+        }
         "check" => return verdict(t.check()?)
         "spec" => {
             let mode = line.test_mode("spec")?
