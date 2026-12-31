@@ -27,6 +27,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--full]                   compare full LTO with ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
+       [--input NAME]             run a speed build from tsrs-wasm using PGO and ThinLTO
        [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
        [--variants --wasmtime]    run the input comparison using precompiled Wasmtime modules
        [--parallel]               compare 1, 2 and 4 workers on independent native and translated checks
@@ -116,7 +117,7 @@ priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { F
         "runtimes" => t.fetch(true, line.words)?
         "blood" => t.releases(line.words.contains("--update"))?
         "converter" => t.build_converter()?
-        "tsrs" => t.tsrs(line.number("--rounds", if rest.is_empty() { 16 } else { 24 })?, line.option("--against") ?? "", rest, line.option("--reference") ?? "")?
+        "tsrs" => t.tsrs(line.number("--rounds", if rest.is_empty() { 16 } else { 24 })?, line.option("--against") ?? "", rest, line.option("--reference") ?? "", line.option("--input") ?? "npm")?
         "tsrs-run" => return t.tsrs_run(rest)?
         "tsrs-wasm" => t.tsrs_wasm(rest)?
         "tsrs-wasmtime" => t.tsrs_wasmtime()?

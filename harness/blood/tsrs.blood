@@ -435,9 +435,13 @@ fn Tools.tsrs_run(t: Tools, words: Vec<str>) -> u8 needs { Machine } fails { Fai
     if result.status is .Code(rc) { rc } else { fail Failure { message: "tsrs terminated without an exit code" } }
 }
 
-fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference: str) needs { Machine } fails { Failure } {
-    let pgo = options.contains("--pgo")
-    let thin = options.contains("--thin")
+fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference: str, selected: str) needs { Machine } fails { Failure } {
+    let custom = selected != "npm"
+    if custom && (!against.is_empty() || options.contains("--variants") || options.contains("--wasi-threads") || options.contains("--scheduling") || options.contains("--trace-indirect")) {
+        fail Failure { message: "select one rebuilt tsrs input or a separate experiment" }
+    }
+    let pgo = options.contains("--pgo") || custom
+    let thin = options.contains("--thin") || custom
     let full = options.contains("--full")
     if thin && full { fail Failure { message: "select only one link mode" } }
     let link: TsrsLink = if full { .Full } else if thin { .Thin } else { .Off }
@@ -604,29 +608,33 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         t.tsrs_variants(dir, engines, rounds, x64, sources, no_check, move report)?
         return
     }
+    let trial = if custom { t.programs("tsrs-$selected") } else { dir.clone() }
+    let input = if custom { t.tsrs_input(selected)? } else { wasm.clone() }
+    let description = if custom { "$selected (${build.label()})" } else { build.label() }
+    if custom { say(output(program("sha256sum", [input.clone()]))?) }
     if presets || parallel {
         if diff || (presets && parallel) { fail Failure { message: "choose one comparison, using --pgo and/or --thin to set the build" } }
-        let translated = build.command(dir, root)
+        let translated = build.command(trial, root)
         if !exists(translated.path) {
             t.build_converter()?
-            t.tsrs_prepare(dir, wasm, t.converter())?
-            t.tsrs_binary(dir, build)?
+            t.tsrs_prepare(trial, input, t.converter())?
+            t.tsrs_binary(trial, build)?
         }
         t.build_usage()?
         tsrs_inputs(root, sources)?
         if parallel {
-            t.tsrs_parallel(dir, arch, rounds, native, translated, version, build.label(), sources, reference)?
+            t.tsrs_parallel(dir, arch, rounds, native, translated, version, description, sources, reference)?
         } else {
-            t.tsrs_presets(dir, arch, rounds, native, node, translated, version, build.label(), sources)?
+            t.tsrs_presets(dir, arch, rounds, native, node, translated, version, description, sources)?
         }
         return
     }
     let compare = pgo || thin || full || diff || external
     let base = if matched { t.programs("tsrs-bench") } else if diff { t.programs("tsrs-control") } else { dir.clone() }
     let after = build
-    let before = if matched { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
+    let before = if matched || custom { build } else if diff { TsrsBuild {} } else if full { TsrsBuild { pgo, link: .Thin } } else { TsrsBuild { pgo: thin && pgo } }
     let blood = if plain { t.tsrs_plain_native(dir)? } else if external { tsrs_request(reference, root, []).set("BLOOD_THREADS", "1") } else { before.command(base, root) }
-    let optimized = after.command(dir, root)
+    let optimized = after.command(trial, root)
     if matched || (!diff && !exists(blood.path)) || !exists(optimized.path) {
         t.build_converter()?
     }
@@ -635,13 +643,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         t.tsrs_binary(base, before)?
     }
     if !exists(optimized.path) {
-        if diff || !exists("$dir/app/main.blood") { t.tsrs_prepare(dir, wasm, t.converter())? }
-        t.tsrs_binary(dir, after)?
+        if diff || !exists("$trial/app/main.blood") { t.tsrs_prepare(trial, input, t.converter())? }
+        t.tsrs_binary(trial, after)?
     }
     let control = if plain { "native-release" } else if external {
         if reference == t.programs("tsrs-wasmtime/runner") { "wasmtime" } else { "reference" }
-    } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
-    let label = if pgo || thin || full { after.label() } else { "candidate" }
+    } else if custom { "npm" } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
+    let label = if custom { selected.clone() } else if pgo || thin || full { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
     if !compare { engines.push(Engine { name: "tsrs", program: native.clone() }) }
@@ -674,7 +682,8 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         if matched { report.push("Both converters use ${build.label()} with separate training data from the same held-out project.\n\n") }
     }
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`.\n\n")
-    if !plain { report.push("Both Wasm hosts use the same module.\n\n") }
+    if custom { report.push("The candidate uses $description. The default Wasm input is the npm release.\n\n") }
+    else if !plain { report.push("Both Wasm hosts use the same module.\n\n") }
     report.push("All timed project commands must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
     let ratios = "\nEach cell divides the two median elapsed times.\n\n"
