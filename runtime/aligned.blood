@@ -23,12 +23,12 @@ priv fn heap_aligned(move w: [u8], mut g: G, align: i32, n: i32) -> i32 {
   let p: i32 = heap_malloc(move pass(mut m), mut g, n + a - 16i32)
   if p == 0i32 { return 0i32 }
   let q: i32 = (p + a - 1i32) & (0i32 - a)
-  let h: i32 = ld32(m, p - 8i32, 0u64)
+  let h: i32 = ld32(m, p - 4i32, 0u64)
   // What is left behind the block goes back into the hole that it came from.
-  let rest: i32 = if g.bump == p - 8i32 + h { h - (q - p) - ((n + 23i32) & (-16i32)) } else { 0i32 }
+  let rest: i32 = if g.bump == p - 4i32 + h { h - (q - p) - ((n + 19i32) & (-16i32)) } else { 0i32 }
   g.bump = g.bump - rest
-  if q != p { st32(mut m, p - 8i32, 0u64, (q - p) | 2i32) }
-  st32(mut m, q - 8i32, 0u64, h - (q - p) - rest)
+  if q != p { st32(mut m, p - 4i32, 0u64, (q - p) | 2i32) }
+  st32(mut m, q - 4i32, 0u64, h - (q - p) - rest)
   live_add(mut m, p, p - q - rest)
   q
 }
@@ -38,7 +38,7 @@ priv fn aligned_run(mut m: [u8], mut g: G, a: i32, n: i32) -> i32 {
   let c: i32 = chunks_take(mut m, mut g, k)
   if c == 0i32 { return 0i32 }
   run_header(mut m, c + 16i32, k)
-  st32(mut m, c + a - 8i32, 0u64, (k << 4i32) | 1i32)
+  st32(mut m, c + a - 4i32, 0u64, (k << 4i32) | 1i32)
   c + a
 }
 @overflow(wrap)
@@ -52,7 +52,7 @@ priv fn far_run(mut m: [u8], mut g: G, a: i32, n: i32) -> i32 {
   if before != 0i32 { chunks_free(mut m, mut g, chunk_index(c), before) }
   let behind: i32 = all - before - 1i32 - k
   if behind != 0i32 { chunks_free(mut m, mut g, chunk_index(p) + k, behind) }
-  st32(mut m, p - 8i32, 0u64, ((k + 1i32) << 4i32) | 1i32)
+  st32(mut m, p - 4i32, 0u64, ((k + 1i32) << 4i32) | 1i32)
   p
 }
 @inline(always) @overflow(wrap)
@@ -62,14 +62,14 @@ priv fn heap_free_any(move w: [u8], mut g: G, p: i32) {
 @inline(never) @overflow(wrap)
 priv fn far_free(move w: [u8], mut g: G, p: i32) {
   let m: [u8] = own(mut w)
-  if p != 0i32 { chunks_free(mut m, mut g, chunk_index(p) - 1i32, ld32(m, p - 8i32, 0u64) >> 4i32) }
+  if p != 0i32 { chunks_free(mut m, mut g, chunk_index(p) - 1i32, ld32(m, p - 4i32, 0u64) >> 4i32) }
 }
 @overflow(wrap)
 priv fn heap_realloc_any(move w: [u8], mut g: G, p: i32, n: i32) -> i32 {
   let m: [u8] = own(mut w)
   let x: i32 = p & 65535i32
   if p == 0i32 || x == 16i32 { return heap_realloc(move pass(mut m), mut g, p, n) }
-  let h: i32 = ld32(m, p - 8i32, 0u64)
+  let h: i32 = ld32(m, p - 4i32, 0u64)
   if (h & 1i32) == 0i32 { return heap_realloc(move pass(mut m), mut g, p, n) }
   let cap: i32 = ((h >> 4i32) << 16i32) - (if x == 0i32 { 65536i32 } else { x })
   if n.to_u32() <= cap.to_u32() { return p }
