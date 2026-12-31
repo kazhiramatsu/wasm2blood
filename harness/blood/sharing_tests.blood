@@ -1328,6 +1328,48 @@ test "the arms of a shared lock group use only their enclosing block" {
     }
 }
 
+test "hundreds of shared handles fit in the two constructors" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("many_handles")?
+        // Private memory 0 keeps the handle indices different from the
+        // Wasm indices. The last active segment needs a run-time size.
+        let wat = r#"(module (import "host" "offset" (global $at i32))
+            (memory 1 1)
+"#
+        let args = "h"
+        for k in 0..256 {
+            wat.push("(memory 1 2 shared)\n")
+            if k > 0 { args.push(", h") }
+        }
+        wat.push(r#" (data (memory 256) (global.get $at) "XY")
+            (func (export "relay") (result i32)
+                (i32.store 1 (i32.const 0) (i32.const 17))
+                (memory.copy 256 1 (i32.const 4) (i32.const 0) (i32.const 4))
+                (i32.load 256 (i32.const 4))))"#)
+        let _ = t.assemble("$dir/crowd", wat)?
+        make_dir("$dir/crowd")?
+        write_text("$dir/crowd/imports.blood", "namespace crowd\npriv fn import_host_offset() -> i32 { 65534i32 }\n")?
+        let body = r#"
+  let a = crowd.new()
+  assert crowd.relay(mut a) == 17
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 0u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.write_bytes_256(mut a, 65534, b"--")
+  let h = crowd.memory_handle_256(a)
+  let b = crowd.new_in(ARGS)
+  h.release()
+  assert crowd.relay(mut b) == 17
+  crowd.close_instance(move b)
+  assert crowd.read_bytes_256(a, 0, 1)[0] == 17u8
+  assert crowd.read_bytes_256(a, 65534, 2) == b"XY"
+  crowd.close_instance(move a)
+"#.replace("ARGS", args)
+        let lib = Library { module: "crowd", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "hundreds of computed segment offsets fit in new_in and the lock is released before start" {
     provide { Machine } {
         let t = tools()
@@ -2067,6 +2109,65 @@ test "lock groups stop at a change of memory even inside a conditional or a loop
         let result = t.batch([program(app, [])], LIMIT)?
         if !result[0].ok { warn(result[0].err) }
         assert result[0].ok && !result[0].late
+    }
+}
+
+test "a notification races growth through an alias and the next wait uses the new page" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("wake_grow")?
+        let _ = t.assemble("$dir/race", r#"(module
+            (memory $a 1 33 shared) (memory $b 1 33 shared)
+            (func (export "sleep_at") (param i32) (result i32)
+                (memory.atomic.wait64 $a (local.get 0) (i64.const 0) (i64.const 5000000000)))
+            (func (export "wake_at") (param i32 i32) (result i32)
+                (memory.atomic.notify $b (local.get 0) (local.get 1)))
+            (func (export "extend") (result i32) (memory.grow $b (i32.const 1))))"#)?
+        observe_waiters(dir, "race")?
+        let body = r#"
+  let memory = race.shared_memory(1, 33)
+  let root = race.new_in(memory, memory)
+  if (std.sys.Env.arg(0u64) ?? "") == "early" {
+    // A count of zero still needs an address in bounds.
+    let _ = race.wake_at(mut root, 65536, 0)
+  }
+  let ready = std.sync.Barrier.new(2)
+  let done = std.sync.Barrier.new(3)
+  provide { std.tasks.PoolTasks } {
+    let _ = std.tasks.run_workers(3) { worker =>
+      let i = race.new_in(memory, memory)
+      for pages in 1i32..33i32 {
+        let at = pages * 65536 - 8
+        if worker == 0 {
+          assert race.sleep_at(mut i, at) == 0
+        } else {
+          let start = std.sync.wait_clock_ns()
+          while race.pending(i) == 0 { assert std.sync.wait_clock_ns() - start < 5000000000u64 }
+          let _ = ready.wait()
+          if worker == 1 {
+            assert race.extend(mut i) == pages
+          } else {
+            assert race.wake_at(mut i, at, 1) == 1
+            assert race.wake_at(mut i, at, -1) == 0
+          }
+        }
+        let _ = done.wait()
+        assert race.memory_pages(i) == pages + 1 && race.memory_pages_1(i) == pages + 1
+      }
+      race.close_instance(move i)
+    }
+  }
+  memory.release()
+  assert race.pending(root) == 0 && race.extend(mut root) == -1
+  assert race.wake_at(mut root, 33 * 65536 - 4, 0) == 0
+  race.close_instance(move root)
+"#
+        let lib = Library { module: "race", options: ["--shared"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        let result = t.batch([program(app, []), program(app, ["early"])], LIMIT)?
+        if !result[0].ok { warn(result[0].err) }
+        assert result[0].ok && !result[0].late
+        assert !result[1].ok && !result[1].late
     }
 }
 
