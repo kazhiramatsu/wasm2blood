@@ -96,9 +96,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
     let diff = !against.is_empty()
     let compare = pgo || diff
     let base = if diff { t.programs("tsrs-control") } else { dir.clone() }
-    let blood = program("$base/app/app", []).in_dir(root).set("TSRS_BENCH_ROOT", root)
+    let blood = program("$base/app/app", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
     let exe = if pgo { "pgo" } else { "app" }
-    let optimized = program("$dir/app/$exe", []).in_dir(root).set("TSRS_BENCH_ROOT", root)
+    let optimized = program("$dir/app/$exe", []).in_dir(root).set("TSRS_BENCH_ROOT", root).set("BLOOD_THREADS", "1")
     if diff && !exists(blood.path) {
         t.tsrs_prepare(base, wasm, against)?
         t.tsrs_compile(base, "app", [])?
@@ -141,8 +141,13 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
 
     t.build_usage()?
     tsrs_inputs(root)?
+    let pin = if compare { tsrs_pin()? } else { "" }
     let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
     let report = "## tsrs $TSRS_VERSION, $arch, $rounds runs per engine\n\n"
+    if compare {
+        report.push("All measured processes inherit affinity to logical CPU $pin. Startup runs `--version` and is excluded from the geometric mean.\n\n")
+        report.push("Each block of six rounds uses all six orders. The paired ratios compare measurements in the same round.\n\n")
+    }
     report.push("Fresh processes with warm file caches. Execution order rotates after each round. Times include startup. The single-threaded native command adds `--singleThreaded` and `RAYON_NUM_THREADS=1`. Both Wasm hosts use the same module.\n\n")
     report.push("All timed type checks must finish with status zero and no diagnostics. Project inputs and the compiler library file names are checked with `--listFiles`.\n\n")
     report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
@@ -155,6 +160,10 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
     }
     ratios.push("|---|---:|---:|---:|\n")
     let counts = ""
+    let paired = ""
+    if compare {
+        paired.push("\n| Project | Faster rounds | Median paired ratio | Peak MB ratio |\n|---|---:|---:|---:|\n")
+    }
     let sums: Vec<f64> = [0.0, 0.0, 0.0]
     let completed = 0u64
     for (name, entry, minimum) in [
@@ -190,7 +199,8 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
         for _ in engines { times.push([]) }
         for r in 0..rounds {
             for pos in 0..engines.len() {
-                let n = (r + pos) % engines.len()
+                let offset = if compare && (r / 3) % 2 == 1 { engines.len() - pos } else { pos }
+                let n = (r + offset) % engines.len()
                 let engine = engines[n]
                 let p = engine.program.clone().with(flags)
                 let u = t.measure(p)?
@@ -220,28 +230,71 @@ fn Tools.tsrs(t: Tools, rounds: u64, pgo: bool, against: str) needs { Machine } 
             if !startup { sums[n] += std.f64.ln(value) }
         }
         ratios.push("\n")
+        if compare { paired.push(tsrs_pairs(name, times[1], times[2])) }
         if !startup { completed += 1 }
         write_text("$dir/times.tsv", log)?
-        write_text("$dir/summary.md", "$report$ratios")?
-        if compare && x64 {
+        write_text("$dir/summary.md", "$report$ratios$paired$counts")?
+        if compare {
+            let before = tsrs_instructions(dir, name, engines[1], flags, wanted, times[1], x64)?
+            let after = tsrs_instructions(dir, name, engines[2], flags, wanted, times[2], x64)?
             if counts.is_empty() {
-                counts.push("\nSeparate Cachegrind run, guest instructions in millions. No instrumentation during timing.\n\n| Project | wasm2blood | $label | $label / wasm2blood |\n|---|---:|---:|---:|\n")
+                let method = if x64 { "Separate Cachegrind runs, guest instructions in millions. No instrumentation during timing." } else { "Median user-mode instructions retired per run, in millions." }
+                counts.push("\n$method\n\n| Project | wasm2blood | $label | $label / wasm2blood |\n|---|---:|---:|---:|\n")
             }
-            let before = tsrs_instructions(dir, name, engines[1], flags, wanted)?
-            let after = tsrs_instructions(dir, name, engines[2], flags, wanted)?
             counts.push("| $name | ${fixed(before, 2)} | ${fixed(after, 2)} | ${fixed(after / before, 3)}× |\n")
         }
     }
     report.push("${ratios}| Geometric mean (type checks) |")
     for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 3)}× |") }
-    report.push("\n$counts")
+    report.push("\n$paired$counts")
     write_text("$dir/summary.md", report)?
     say(report)
 }
 
+priv fn tsrs_pairs(name: str, old: Vec<Usage>, new: Vec<Usage>) -> str {
+    let ratios: Vec<f64> = []
+    let first: Vec<f64> = []
+    let second: Vec<f64> = []
+    let wins = 0u64
+    for j in 0..old.len() {
+        ratios.push(new[j].ms / old[j].ms)
+        first.push(old[j].peak_mb)
+        second.push(new[j].peak_mb)
+        if new[j].ms < old[j].ms { wins += 1 }
+    }
+    let peak = tsrs_median(mut second) / tsrs_median(mut first)
+    "| $name | $wins/${old.len()} | ${fixed(tsrs_median(mut ratios), 4)}× | ${fixed(peak, 4)}× |\n"
+}
+
+// Bind only after building the programs. The launcher, the type checkers
+// and any threads they create inherit the same single CPU, with no command
+// wrapper in the timed region.
+priv fn tsrs_pin() -> str needs { Machine } fails { Failure } {
+    let pid = std.sys.Process.pid()
+    let mask = "Cpus_allowed_list:"
+    for line in read_text("/proc/$pid/status")?.lines() {
+        if !line.starts_with(mask) { continue }
+        let parts = line[mask.len()..line.len()].trim().replace("-", ",").split(",")
+        let cpu = whole(parts[parts.len() - 1])?
+        say(output(program("taskset", ["--all-tasks", "--pid", "--cpu-list", "$cpu", "$pid"]))?)
+        for checked in read_text("/proc/$pid/status")?.lines() {
+            if checked.starts_with(mask) && checked[mask.len()..checked.len()].trim() == "$cpu" { return "$cpu" }
+        }
+    }
+    fail Failure { message: "could not restrict tsrs timing to one CPU" }
+}
+
 // Linux x64 hosted runners may have no virtual PMU. Count the instructions
 // separately and keep the per-function annotation for the next experiment.
-priv fn tsrs_instructions(dir: str, name: str, e: Engine, flags: Vec<str>, wanted: str) -> f64 needs { Machine } fails { Failure } {
+priv fn tsrs_instructions(dir: str, name: str, e: Engine, flags: Vec<str>, wanted: str, runs: Vec<Usage>, x64: bool) -> f64 needs { Machine } fails { Failure } {
+    if !x64 {
+        let counts: Vec<f64> = []
+        for u in runs {
+            let .Some(n) = u.minstr else { fail Failure { message: "missing instruction counter on ARM64" } }
+            counts.push(n)
+        }
+        return tsrs_median(mut counts)
+    }
     let dest = "$dir/$name.${e.name}"
     let p = e.program.clone()
     let count = program("valgrind", [
