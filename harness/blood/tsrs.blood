@@ -19,6 +19,21 @@ priv fn npm_package(dir: str, name: str, version: str, integrity: str) needs { M
     remove("$archive.sha")?
 }
 
+// Leave all compilation outside the measured region. The executable and
+// its private AOT image live side by side in a fresh CI workspace.
+fn Tools.tsrs_wasmtime(t: Tools) needs { Machine } fails { Failure } {
+    if std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Failure { message: "build tsrs on GitHub Actions" } }
+    let .Some(runtime) = t.runtime("wasmtime")? else { fail Failure { message: "run ./harness.sh runtimes wasmtime first" } }
+    let dir = t.programs("tsrs-wasmtime")
+    let exe = "$dir/runner"
+    npm_package("$dir/wasm", "@tsrs/wasm", TSRS_VERSION, TSRS_WASM_INTEGRITY)?
+    run(program("clang++", [
+        "-O2", "-std=c++17", "-I", "$runtime/include", t.at("harness/programs/tsrs_wasmtime.cpp"),
+        "-o", exe.clone(), "-L", "$runtime/lib", "-Wl,-rpath,$runtime/lib", "-lwasmtime"
+    ]))?
+    run(program(exe, ["--compile", "$dir/wasm/tsrs.wasm"]))?
+}
+
 priv fn Tools.tsrs_prepare(t: Tools, dir: str, wasm: str, converter: str) needs { Machine } fails { Failure } {
     make_dir(dir)?
     let package = "$dir/tsrs"
@@ -493,7 +508,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         if diff || !exists("$dir/app/main.blood") { t.tsrs_prepare(dir, wasm, t.converter())? }
         t.tsrs_binary(dir, after)?
     }
-    let control = if external { "reference" } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
+    let control = if external {
+        if reference == t.programs("tsrs-wasmtime/runner") { "wasmtime" } else { "reference" }
+    } else if matched { "control-${before.label()}" } else if before.pgo || before.link != .Off { before.label() } else { "wasm2blood" }
     let label = if pgo || thin || full { after.label() } else { "candidate" }
     let single = native.clone().with(["--singleThreaded"]).set("RAYON_NUM_THREADS", "1")
     let engines: Vec<Engine> = []
@@ -592,7 +609,9 @@ fn Tools.tsrs(t: Tools, rounds: u64, against: str, options: Vec<str>, reference:
         for (name, entry, _) in tsrs_projects(sources) {
             if entry.is_empty() { continue }
             let flags = tsrs_task_flags(name, entry, no_check)
-            for idx in [0u64, 2u64] { tsrs_sample(dir, name, engines[idx], flags)? }
+            for idx in 0u64..3u64 {
+                if idx != 1 || external { tsrs_sample(dir, name, engines[idx], flags)? }
+            }
         }
     }
 }

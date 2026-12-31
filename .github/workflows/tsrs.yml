@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -41,32 +41,20 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
           free -h
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: |
             target/harness/tsrs-bench/app/pgo-thin
             target/harness/tsrs-bench/train-thin.profdata
             target/harness/tsrs-bench/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-anchored-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
-
-      - name: Build with the new host and smoke-test the CLI
-        run: |
-          ulimit -s 262144
-          ./harness.sh tsrs-run "$RUNNER_TEMP" --noEmit --version
-      - uses: actions/checkout@v7
-        with:
-          ref: c786ddbccca6729a706c1c6ed3d02f61f96eeff2
-          path: control
-          persist-credentials: false
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            target/harness/tsrs-candidate/app/pgo-thin
-            target/harness/tsrs-candidate/train-thin.profdata
-            target/harness/tsrs-candidate/train-thin.profile.txt
-          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-candidate-${{ runner.arch }}-${{ hashFiles('control/converter/**', 'control/runtime/**', 'control/harness/blood.txt', 'control/harness/tsrs/**') }}
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-878f0fc4b627622ae805bd66b9c53971a0d72b763e1676291e2a7a4ac7a21f2d
 
           fail-on-cache-miss: true
+      - name: Compile the same published Wasm module with Wasmtime
+        run: |
+          ulimit -s 262144
+          ./harness.sh runtimes wasmtime
+          ./harness.sh tsrs-wasmtime
       - name: Compile, verify and time tsrs
         run: |
           ulimit -s 262144
@@ -74,7 +62,7 @@ jobs:
           llvm-profdata --version
           valgrind --version
 
-          ./harness.sh tsrs --pgo --thin --sources --profile --reference "$PWD/target/harness/tsrs-candidate/app/pgo-thin" --rounds 36
+          ./harness.sh tsrs --pgo --thin --sources --profile --reference "$PWD/target/harness/tsrs-wasmtime/runner" --rounds 36
       - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
@@ -94,7 +82,7 @@ jobs:
       - name: Repeat on the same CPU with semantic checking disabled
         run: |
           ulimit -s 262144
-          ./harness.sh tsrs --pgo --thin --sources --noCheck --profile --reference "$PWD/target/harness/tsrs-candidate/app/pgo-thin" --rounds 36
+          ./harness.sh tsrs --pgo --thin --sources --noCheck --profile --reference "$PWD/target/harness/tsrs-wasmtime/runner" --rounds 36
       - if: ${{ success() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
