@@ -1,0 +1,28 @@
+name: Exercise all four types of state in the original instance consumers
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Run the first two instance consumers with matching host imports
+        run: ./harness.sh check-imports
+      - name: Inspect the bindings in case of failure
+        if: failure()
+        run: |
+          for path in target/harness/tests/instance_imports_*; do
+            grep -E '^pub (fn|const)' "$path/client/lib.blood" || true
+            cat "$path/client/imports.blood" "$path/app/main.blood" || true
+          done
+          head -c 2400 target/harness/officialinstance_imports/instance.json || true
+      - name: Run all API checks
+        if: success()
+        run: ./harness.sh check
