@@ -1,0 +1,26 @@
+name: Check repeated memory imports using eight workers and two address widths
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - name: Check distinct tickets, barrier visibility and exact notification counts
+        run: ./harness.sh shared-epochs
+      - name: Check imported table limits and the alias exported to WASI
+        if: ${{ !cancelled() }}
+        run: ./harness.sh check
+      - name: Validate accepted modules and check thread independence
+        if: ${{ !cancelled() }}
+        run: ./harness.sh modules
+      - name: Check WASI with a shared memory
+        if: ${{ !cancelled() }}
+        run: ./harness.sh wasi --shared
