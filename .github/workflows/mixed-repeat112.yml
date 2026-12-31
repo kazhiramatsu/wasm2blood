@@ -1,0 +1,23 @@
+name: Verify seven shared memory workloads and the memory regression suite
+on: [push]
+permissions:
+  contents: read
+jobs:
+  shared:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check all seven workloads
+        run: ./harness.sh sharing --rounds 21
+      - name: Check every import in both suites
+        run: ./harness.sh spec imports1 imports2 data0 data1 memories wide atomics
+      - name: Verify master build of tests
+        run: ./harness.sh check
