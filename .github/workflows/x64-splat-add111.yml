@@ -1,0 +1,48 @@
+name: Measure moving a constant addition across an integer splat
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 'flags' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Inspect generated code for each variant
+        run: |
+          back=4
+          for name in before words dwords all; do
+            git restore --source="HEAD~$back" -- converter runtime
+            back=$((back-1))
+            echo "Building $name"
+            ./harness.sh build-mask "$name"
+            host="${name}host"
+            if [ "$name" = before ]; then host=native; fi
+            BLOOD_CPU=native ./harness.sh build-mask "$host"
+            for task in splat; do
+              for build in "$name" "$host"; do
+                at="target/harness/tests/loop_${build}_$task"
+                objdump -d -Mintel --no-show-raw-insn "$at/app/app" | sed '1,4d' > "$at/code.asm"
+                sha256sum "$at/code.asm"
+                grep -E 'vpaddw|vpaddd|vpbroadcast' "$at/code.asm" | head -8 || :
+              done
+            done
+          done
+      - name: Check results over 21 rotations and compare instruction counts
+        run: ./harness.sh compare-mask
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-splat
+          path: |
+            target/harness/tests/loop_*/code.asm
+            target/harness/tests/loop_*/*/code_*.blood
+          retention-days: 2
