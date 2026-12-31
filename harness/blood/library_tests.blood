@@ -1204,6 +1204,38 @@ test "a single initializer and a table can each make hundreds of objects" {
     }
 }
 
+test "long names fit after adding prefixes and resolving collisions" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("long_names")?
+        // The first stub, tag constant and global getter are each 127 bytes.
+        let word = ""
+        for _ in 0u64..117u64 { word.push("a") }
+        let wasm = t.assemble("$dir/client", r#"(module
+            (import "a" "WORD!" (func $a))
+            (import "a" "WORD?" (func $b))
+            (func (export "call_both") (call $a) (call $b))
+            (tag (export "WORD01234!"))
+            (tag (export "WORD01234?"))
+            (tag (export "WORD01234."))
+            (global $x (export "WORD012345678!") (mut i32) (i32.const 1))
+            (global $y (export "WORD012345678?") (mut i32) (i32.const 2))
+            (global $z (export "WORD012345678.") (mut i32) (i32.const 3))
+            (func (export "sum") (result i32)
+                (i32.add (global.get $x) (i32.add (global.get $y) (global.get $z)))))"#.replace("WORD", word))?
+        let made = t.translate(wasm, [])?
+        let code = made.file("lib.blood")
+        assert made.ok && count(made.file("imports.blood"), "priv fn import_") == 2
+        assert count(code, "pub const TAG_") == 3
+        let setters = exported(code, "(mut i: Instance, value: i32)")
+        assert setters.len() == 3
+        let body = "  let i = client.new()\n"
+        for name in setters { body.push("  client.$name(mut i, 7i32)\n") }
+        body.push("  assert client.sum(mut i) == 21i32\n")
+        run(program(t.build_app(dir, library("client"), "", body, "")?, []))?
+    }
+}
+
 test "exceptions go through the host in both directions" {
     provide { Machine } {
         let t = tools()
