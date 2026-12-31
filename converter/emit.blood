@@ -236,7 +236,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     e.takes_lanes = false
     e.floats.reset()
     e.scan_all(ir, body)
-    // Without a separate object heap all accesses go through the shared handle.
+    // Additional memories live in G. Only an object heap needs the local view here.
     if e.shared && e.shift == 0 { e.uses_memory = false }
     e.halves.clear()
     let t = match e.hub { .Some(t) => t, .None => m.func_type(func) }
@@ -756,7 +756,7 @@ fn Emit.value(mut e: Emit, ir: Arena, id: NodeId) {
         e.arithmetic(ir, id, n)
     } else if op >= 0x28 && op <= 0x35 {
         e.put(LOADS[op - 0x28])
-        e.start_load()
+        e.start_load(ir.memory_of(node_id(n.b)))
         e.address(ir, node_id(n.b), n.a)
         e.end_access(ir, node_id(n.b))
     } else if op >= VECTOR {
@@ -819,7 +819,7 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             // Blood does not take a vector for a copy: beside `mut g` in a call, it would refuse this one.
             if n.b == 1 { e.put(".clone()") }
         }
-        MEM_SIZE => { if e.shared { e.put("g.shared.pages()") } else { e.pages(n.a) } }
+        MEM_SIZE => { if e.shares(n.a) { e.put("g.shared.pages()") } else { e.pages(n.a) } }
         IN_MEMORY => e.value(ir, node_id(n.a))
         ALIGN => e.aligned(ir, n)
         SOME => {
@@ -851,7 +851,7 @@ fn Emit.other_value(mut e: Emit, ir: Arena, n: Node) {
             e.put(")")
         }
         MEM_GROW => {
-            if e.shared {
+            if e.shares(n.b) {
                 e.put("g.shared.grow(")
             } else if n.b == e.shift {
                 e.put("grow(mut g, ")
@@ -1021,7 +1021,8 @@ priv fn Emit.vector(mut e: Emit, ir: Arena, n: Node) {
     let accesses = s.form is .Load | .Store | .LoadLane | .StoreLane
     e.put(VECTOR_NAMES[n.kind & 255])
     if accesses {
-        if s.form is .Store | .StoreLane { e.start_store() } else { e.start_load() }
+        let memory = ir.memory_of(node_id(n.b))
+        if s.form is .Store | .StoreLane { e.start_store(memory) } else { e.start_load(memory) }
         e.address(ir, node_id(n.b), n.a)
         if op == V128_LOAD && n.c == 1 {
             e.needs_bias = true
@@ -1260,14 +1261,16 @@ priv fn Emit.shuffle(mut e: Emit, ir: Arena, n: Node) {
     e.put(")")
 }
 
-/// Within a group the lock already lends the bytes. A single shared access
-/// takes a handle and locks only after evaluation of its operands.
-fn Emit.start_load(mut e: Emit) {
-    e.put(if e.held { "_held(" } else if e.strict { "_in(" } else { "(" })
+/// Memory 0 follows the object heap when the module has one.
+fn Emit.shares(e: Emit, memory: u32) -> bool { e.shared && memory == e.shift }
+
+/// A private memory and a group under the lock both have a slice already.
+fn Emit.start_load(mut e: Emit, memory: u32) {
+    e.put(if e.held || e.shared && memory != e.shift { "_held(" } else if e.strict { "_in(" } else { "(" })
 }
 
-fn Emit.start_store(mut e: Emit) {
-    e.put(if e.held { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
+fn Emit.start_store(mut e: Emit, memory: u32) {
+    e.put(if e.held || e.shared && memory != e.shift { "_held(mut " } else if e.shared { "_in(" } else if e.strict { "_in(mut " } else { "(mut " })
 }
 
 /// The memory, the address and the offset of an access.
@@ -1285,7 +1288,7 @@ fn Emit.address(mut e: Emit, ir: Arena, address: NodeId, offset: u32) {
 
 /// The end of an access, which comes with the size of the memory in strict mode.
 fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
-    if e.held { e.put(", pages") } else if e.strict && !e.shared {
+    if e.held { e.put(", pages") } else if e.strict && !e.shares(ir.memory_of(address)) {
         e.put(", ")
         e.pages(ir.memory_of(address))
     }
@@ -1295,8 +1298,7 @@ fn Emit.end_access(mut e: Emit, ir: Arena, address: NodeId) {
 /// The first memory has been checked at the start of the function. The others are looked up every time, which LLVM does only once
 /// between calls.
 priv fn Emit.memory(mut e: Emit, memory: u32) {
-    if e.held { e.put("ram"); return }
-    if e.shared { e.put("g.shared"); return }
+    if e.shares(memory) { e.put(if e.held { "ram" } else { "g.shared" }); return }
     e.put(if memory == 0 { "m" } else { "g.m" })
     if memory > 0 { e.number(memory - e.shift) }
 }
@@ -1419,7 +1421,7 @@ priv const GROUP_COST: u32 = 15 * IF_COST
 priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
     let i = 0u32
     while i < ir.count(list) {
-        let (stop, accesses) = lock_until(ir, list, i, if e.state_machines { 0 } else { GROUP_DEPTH })
+        let (stop, accesses) = e.lock_until(ir, list, i, if e.state_machines { 0 } else { GROUP_DEPTH })
         if accesses < 2 { i += 1; continue }
         e.groups[accesses] += 1
         i = stop
@@ -1463,17 +1465,20 @@ priv fn local_operand(ir: Arena, id: NodeId) -> bool {
 }
 
 /// A load, store or atomic update. Waiting and notifying must take the lock themselves.
-priv fn group_access(ir: Arena, v: Node) -> bool {
+priv fn group_access(ir: Arena, v: Node, memory: u32) -> bool {
     if v.kind >= 0x28 && v.kind <= 0x3e {
-        return local_operand(ir, node_id(v.b)) && (v.kind < 0x36 || local_operand(ir, node_id(v.c)))
+        return ir.memory_of(node_id(v.b)) == memory && local_operand(ir, node_id(v.b)) &&
+            (v.kind < 0x36 || local_operand(ir, node_id(v.c)))
     }
     if v.kind >= VECTOR {
         let s = shape_at(v.kind)
         return (s.form is .Load | .Store | .LoadLane | .StoreLane) &&
-            local_operand(ir, node_id(v.b)) && (s.count == 1 || local_operand(ir, node_id(v.c)))
+            ir.memory_of(node_id(v.b)) == memory && local_operand(ir, node_id(v.b)) &&
+            (s.count == 1 || local_operand(ir, node_id(v.c)))
     }
     if v.kind != ATOMIC || v.c < FIRST_ACCESS { return false }
     let operands = list_id(v.b)
+    if ir.memory_of(ir.item(operands, 0)) != memory { return false }
     for i in 0..ir.count(operands) { if !local_operand(ir, ir.item(operands, i)) { return false } }
     true
 }
@@ -1483,24 +1488,24 @@ priv enum GroupItem { Access, Local, Stop }
 
 /// Lower spills operands of shared accesses. Allow only accesses and local
 /// assignments here. LockRange.include checks conditional statements separately.
-priv fn group_item(ir: Arena, id: NodeId) -> GroupItem {
+priv fn group_item(ir: Arena, id: NodeId, memory: u32) -> GroupItem {
     let n = ir.get(id)
     if n.kind == SET_SLOT || n.kind == SET_LOCAL {
         let value = node_id(if n.kind == SET_SLOT { n.c } else { n.b })
-        if group_access(ir, ir.get(value)) { return .Access }
+        if group_access(ir, ir.get(value), memory) { return .Access }
         if local_operand(ir, value) { return .Local }
-    } else if group_access(ir, n) { return .Access }
+    } else if group_access(ir, n, memory) { return .Access }
     .Stop
 }
 
-priv struct LockRange { left: u32, accesses: u32 }
+priv struct LockRange { left: u32, accesses: u32, memory: u32 }
 
 /// Both arms must reach their end without leaving the group. Charge both
 /// against the limit, even though at most one of them will run.
 priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -> bool {
     if r.left == 0 { return false }
     r.left -= 1
-    match group_item(ir, id) {
+    match group_item(ir, id, r.memory) {
         .Access => { r.accesses += 1; return true }
         .Local => return true
         .Stop => ()
@@ -1517,9 +1522,9 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
 
 /// Begin with an unconditional access. Only commit the range after we have
 /// checked the entire next statement, including any nested conditions.
-priv fn lock_until(ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32) {
-    if !(group_item(ir, ir.item(list, first)) is .Access) { return (first, 0) }
-    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1 }
+priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32) {
+    if !(group_item(ir, ir.item(list, first), e.shift) is .Access) { return (first, 0) }
+    let range = LockRange { left: GROUP_LENGTH - 1, accesses: 1, memory: e.shift }
     let (stop, accesses) = (first + 1, 1u32)
     for i in first + 1..ir.count(list) {
         if !range.include(ir, ir.item(list, i), depth) { break }
@@ -1533,7 +1538,7 @@ priv fn lock_until(ir: Arena, list: ListId, first: u32, depth: u32) -> (u32, u32
 priv fn Emit.group(mut e: Emit, ir: Arena, list: ListId, first: u32) -> u32 {
     if e.cost + GROUP_COST > MAX_COST { return first }
     let room = if e.state_machines { 0u32 } else { std.num.min((MAX_COST - e.cost - GROUP_COST) / IF_COST, GROUP_DEPTH) }
-    let (stop, accesses) = lock_until(ir, list, first, room)
+    let (stop, accesses) = e.lock_until(ir, list, first, room)
     if accesses < 2 { return first }
     let lock = e.groups[accesses] > 0
     if lock {
@@ -1562,7 +1567,7 @@ priv fn Emit.shared_loop(mut e: Emit, ir: Arena, label: u32, body: ListId) -> bo
     if jump.kind != BR_IF || jump.a != label || !local_operand(ir, node_id(jump.b)) { return false }
     let accesses = 0u32
     for i in 0..count - 1 {
-        match group_item(ir, ir.item(body, i)) {
+        match group_item(ir, ir.item(body, i), e.shift) {
             .Access => accesses += 1
             .Local => ()
             .Stop => return false
@@ -1626,7 +1631,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
     e.line()
     if n.kind >= 0x36 && n.kind <= 0x3e {
         e.put(STORES[n.kind - 0x36])
-        e.start_store()
+        e.start_store(ir.memory_of(node_id(n.b)))
         e.address(ir, node_id(n.b), n.a)
         e.put(", ")
         e.value(ir, node_id(n.c))
@@ -1694,8 +1699,12 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             let length = ir.get(node_id(n.c))
             let (to, from) = (ir.memory_of(node_id(n.a)), ir.memory_of(node_id(n.b)))
             let short = is_integer(length, 16) && !e.strict && to == from
-            e.put(if short { "copy16" } else if to == from { "copy" } else { "copy_between" })
-            e.start_store()
+            if to == from {
+                e.put(if short { "copy16" } else { "copy" })
+                e.start_store(to)
+            } else if e.shares(to) { e.put("copy_to_shared(") }
+            else if e.shares(from) { e.put("copy_from_shared(mut ") }
+            else { e.put(if e.strict { "copy_between_in(mut " } else { "copy_between(mut " }) }
             e.memory(to)
             e.put(", ")
             if to != from {
@@ -1707,7 +1716,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(", ")
                 e.value(ir, node_id(n.c))
             }
-            if e.strict && !e.shared {
+            if e.strict && !e.shares(to) {
                 e.put(", ")
                 e.pages(to)
             }
@@ -1720,8 +1729,9 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         MEM_INIT => {
             let operands = list_id(n.a)
             e.put("init")
-            e.start_store()
-            e.memory(ir.memory_of(ir.item(operands, 0)))
+            let memory = ir.memory_of(ir.item(operands, 0))
+            e.start_store(memory)
+            e.memory(memory)
             e.put(", ")
             if n.b == DROPPED {
                 e.put("[], 0u64, 0i32")
@@ -1768,8 +1778,9 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
         }
         MEM_FILL => {
             e.put("fill")
-            e.start_store()
-            e.memory(ir.memory_of(node_id(n.a)))
+            let memory = ir.memory_of(node_id(n.a))
+            e.start_store(memory)
+            e.memory(memory)
             e.put(", ")
             e.infix(ir, node_id(n.a), ", ", node_id(n.b))
             e.put(", ")

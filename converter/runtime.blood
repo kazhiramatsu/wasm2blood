@@ -3456,14 +3456,22 @@ pub fn SharedBytes.access<T>(mut ram: SharedBytes, use: (mut [u8], i32) -> T) ->
   use(mut ram.bytes[0..pages.to_u32().to_u64() << 16u64], pages)
 }
 
+// The handle keeps its own address width, even if a client uses wider
+// addresses internally for another memory.
+priv fn wait_address(pages: i32, address: i32, offset: u64, width: u64) -> u64 {
+  let end = pages.to_u32().to_u64() << 16u64
+  let start = address.to_u32().to_u64()
+  assert start <= end && offset <= end - start && width <= end - start - offset
+  let key = start + offset
+  assert key & (width - 1) == 0
+  key
+}
+
 // A notification may wake either width of wait at this byte address. Leave
 // removal to the waiter, and never count an already signalled latch twice.
 pub fn SharedMemory.notify(m: SharedMemory, address: i32, offset: u64, count: i32) -> i32 {
   m.state.with_mutex { mut ram =>
-    assert offset <= ram.bytes.len()
-    let at = within(address, offset, 4u64, ram.pages)
-    let key = at.to_u32().to_u64()
-    assert key & 3u64 == 0
+    let key = wait_address(ram.pages, address, offset, 4u64)
     let n = 0u32
     let i = 0u64
     while i < ram.waiters.len() && n < count.to_u32() {
@@ -3490,11 +3498,8 @@ priv fn shared_wait(m: SharedMemory, address: i32, offset: u64, expected: i64, l
   // Compare and register together. Even an immediate notification before
   // gate.wait will be seen. Only an actual wait needs a latch and an id.
   let registered: Result<Registration, i32> = m.state.with_mutex { mut ram =>
-    assert offset <= ram.bytes.len()
     let width = if wide { 8u64 } else { 4u64 }
-    let at = within(address, offset, width, ram.pages)
-    let key = at.to_u32().to_u64()
-    assert key & (width - 1) == 0
+    let key = wait_address(ram.pages, address, offset, width)
     // A client's address may exceed this package's own RESERVED.
     let found = if wide { std.bytes.load_u64_le(ram.bytes, key).to_i64() } else { std.bytes.load_u32_le(ram.bytes, key).to_i32().to_i64() }
     if found != expected { .Err(1i32) }
@@ -3553,6 +3558,38 @@ pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
     assert from <= ram.len() && bytes.len() <= ram.len() - from
     let _n = std.slice.copy_from(mut ram[from..from + bytes.len()], bytes)
   } }
+}
+"##
+
+const MIXED_MEMORIES: str = r##"
+// One side of the copy belongs to this instance. Borrow the other side
+// under its lock, using the page counts of the two memories independently.
+priv fn copy_to_shared(handle: SharedMemory, from: [u8], d: i32, s: i32, n: i32, from_pages: i32) {
+  handle.state.with_mutex { mut lock => lock.access { mut ram, pages =>
+    copy_between_in(mut ram, from, d, s, n, pages, from_pages)
+  } }
+}
+
+// Blood forbids mutating a captured slice in with_mutex. Return at most a
+// page at a time, checking the entire source and destination before writing
+// a byte. Memories never shrink, and memory.copy is not an atomic operation.
+priv fn copy_from_shared(mut m: [u8], handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
+  let to = d.to_u32().to_u64()
+  let from = s.to_u32().to_u64()
+  let count = n.to_u32().to_u64()
+  let end = pages.to_u32().to_u64() << 16u64
+  assert to <= end && count <= end - to
+  let done = 0u64
+  loop {
+    let take = std.num.min(count - done, 65536u64)
+    let part = handle.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+      assert from <= ram.len() && count <= ram.len() - from
+      ram[from + done..from + done + take].to_vec()
+    } }
+    let _ = std.slice.copy_from(mut m[to + done..to + done + take], part)
+    done += take
+    if done == count { break }
+  }
 }
 "##
 

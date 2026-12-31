@@ -141,7 +141,7 @@ The first three also agree with their [C versions](tests/fixtures/src/objects.c)
 
 ### Threads
 
-Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. The module must declare or import exactly one shared memory. It can have 32-bit or [64-bit addresses](#memory). The host starts the workers and creates one instance per worker. Each has its own globals, tables and object heap.
+Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same linear memory. The module must declare or import memory 0 as shared. It can have 32-bit or [64-bit addresses](#memory). The host starts the workers and creates one instance per worker. Each instance has its own globals, tables, object heap and any additional memories.
 
 Here is the complete module in WebAssembly text format. Assemble it as `bank.wasm` and translate it with the command above. The exported function atomically adds one to a counter at byte zero and returns the old value.
 
@@ -180,12 +180,14 @@ Pass the same handle from `vault.shared_memory(1, 2)` to `reader.new_in(memory)`
 
 - `new()` creates a fresh memory with the module's own limits, even in a package generated with `--shared-with`. Use `bank.memory_handle(i)` to get a handle to it. Close each instance with `close_instance(move i)` and call `release()` once on each handle. The last one frees the memory.
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address.
+- A module can mix address widths. For example, `(memory $bus 1 3 shared) (memory $scratch i64 1 2)` gives every worker access to the same 32-bit memory and a separate 64-bit buffer. Use `bytes_1`, `read_bytes_1`, `write_bytes_1` and `memory_pages_1` for this buffer. Growing it affects only the current instance.
+- `memory.copy` between memories checks both ranges before writing. When copying from shared memory into a private buffer, the worker reads at most 64 KiB under the lock at a time. Synchronize the workers if you need a consistent copy while another worker might write.
 - Each call to `new_in` installs the active data segments and runs the start function again. A segment overwrites every byte in its range, including zeros. Gaps keep their old contents. For one-time initialization, use passive segments and coordinate the workers.
 - A mutex protects the bytes and page count. Consecutive scalar and SIMD loads, stores and atomic updates can share one lock. Each access still checks its bounds, including the width of a single SIMD lane. Atomic instructions also check alignment.
 - A group ends before a call, wait, notification or change to the page count. It can include a local choice (`select` or `if`) if both arms can run to completion under the same lock. Only the chosen arm of an `if` runs. With `--state-machines` the lock is always released before changing states.
 - The [converter](converter/emit.blood) limits each group to 64 statements of intermediate code, counting both arms of a conditional. A short loop with a single branch back to its start can share a lock across iterations. It still checks the branch on every iteration and releases the lock within the same limit, even when polling a value that another worker will change.
 - `memory.atomic.wait32` and `wait64` release the mutex while asleep. They return 0 on notification, 1 on mismatch and 2 on timeout. `memory.atomic.notify` wakes up to the requested number of waiters at that byte address.
-- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
+- Use `read_bytes` and `write_bytes` to copy under the lock. There is no `bytes` view of shared memory. Host functions receive `mut g: G` and can use `g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }` in `imports.blood`. Release the lock before waiting or calling back into Wasm. Use a fresh output directory when changing modes so old import stubs are not reused.
 - `--shared` implies `--strict` and keeps the module's allocator. It excludes `--fast` and `--malloc-fns`. The host starts the workers. There is no built-in implementation of `wasi-threads` or `pthread_create`.
 - [WASI](#wasi) calls and `wasmify.callback_invoke` release the memory lock before calling the host. For example, one worker can read the memory while another waits for input. The higher-level `protoc` plugin still expects ordinary instances.
 
@@ -422,7 +424,7 @@ The table covers WebAssembly 3.0 and several proposals. The [known limits](#know
 | Extended constant expressions | Wasm 3.0 | ✅ works | |
 | Relaxed SIMD | Wasm 3.0 | ✅ works | all 20 instructions, among others for multiplication and addition in one step. `--strict` gives the results of the deterministic profile |
 | Exceptions | Wasm 3.0 | ✅ works | `try_table` as well as the older `try` and `catch`, which many compilers still write; see [Exceptions](#exceptions). Their values may be anything but other exceptions |
-| Threads | own proposal | 🟡 partly | all atomic instructions. With `--shared`, workers can share one 32-bit or 64-bit memory. See [Threads](#threads) |
+| Threads | own proposal | 🟡 partly | all atomic instructions. With `--shared`, workers can share memory 0 (32 or 64 bits) and keep other memories private. See [Threads](#threads) |
 | Tail calls | Wasm 3.0 | ✅ works | loops without a growing stack, see [Tail calls](#tail-calls) |
 | 64-bit memory | Wasm 3.0 | ✅ works | also tables with 64-bit indices; see [below](#memory) |
 | Several memories | Wasm 3.0 | ✅ works | see [below](#memory) for the others than the first |
@@ -454,7 +456,7 @@ The [shared memory tests](harness/blood/sharing_tests.blood) also replay 486 loa
 - **Out-of-bounds accesses**: by default, an access beyond `memory.size` does not trap if it still falls into the reserved range (see [Memory](#memory)). It cannot reach anything outside the instance, but the specification demands a trap. Neither does an atomic access whose address is not a multiple of its size. `--strict` follows the specification, but is slower: zstd and a large JSON document take about 1.7 times as long.
 - **NaN**: by default, arithmetic on a signaling NaN may return a signaling NaN, which the specification does not allow. The same goes for the lanes of vectors, where the minimum and maximum may also return a NaN with other bits than the specification asks for. `--strict` prevents both.
 - **Floating-point comparisons on ARM** can give a wrong answer when LLVM turns `if x > C { x } else { C }` into `fmaxnm` and `x` is a signaling NaN or the operands are zeros of opposite signs. The converter rewrites comparisons with literal constants. When only LLVM sees the constant, for example after inlining, `--strict` protects scalar comparisons. In every mode, `pmin` and `pmax` select the bits of the first operand on ties and unordered comparisons. The converter also protects ordered SIMD comparisons when a [single lane of their mask selects a scalar](tests/scripts/zeros.wast), including when a different lane contains infinity.
-- **Sharing** is limited to one memory per module. Use [`--shared` and `--shared-with`](#threads) to share it across instances and packages. Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
+- **Sharing** is limited to memory 0. Use [`--shared` and `--shared-with`](#threads) to share it across instances and packages. Tables and global variables belong to one instance even if imported. A stub in `imports.blood` can call another package.
 - **Endless recursion**: Blood compiles a call at the end of a function into a jump, and one of a function to itself into a loop. Endless recursion then may run forever instead of overflowing the stack. The specification permits this, as it leaves the maximum call depth to the implementation.
 - **Huge circles of tail calls**: if more than 1,000 functions or 256 KiB of code hand over to each other in a circle, that is too much for one function of Blood. Those tail calls are ordinary calls, which may need stack.
 - **Exception references** can keep objects alive, including references in the payload of a caught exception. The converter does not support `exnref` as a structure field or an array element.
@@ -481,9 +483,9 @@ In Wasm, every case of a `switch` ends a block of its own, so a large `switch` i
 
 By default each 32-bit linear memory reserves 4 GiB + 16 MiB of address space. The generated functions pass it on as a slice in two registers. Any 32-bit address plus a constant offset of up to 8 MiB lies within that slice, so the Blood compiler can remove almost all bounds checks. Physical memory is only used for pages that the program touches.
 
-With [`--shared`](#threads), each memory reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
+With [`--shared`](#threads), memory 0 reserves exactly its maximum size, once for all attached instances. The lock gives each operation a slice that ends at the current page count. This works for both address widths and lets different packages use the same memory even if they specify different limits.
 
-A module may have several memories. Each of the others reserves as much again, but functions look it up in the instance, which costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
+A module may have several memories. When all addresses are 32 bits wide, each additional memory reserves 4 GiB + 16 MiB per instance. Looking it up in the instance costs a few more instructions between two calls. Your program reaches memory 1 with `write_bytes_1`, `read_bytes_1`, `bytes_1` and `memory_pages_1`, and so on. Such a module keeps its own `malloc`, and WASI only works if the memory that is exported as `memory` is the first one.
 
 A memory with 64-bit addresses has no slice that covers them all. So every access compares its address with the end of what is reserved, which takes two instructions, unless LLVM sees that another comparison is enough. A module with such a memory reserves as much as its maximum size, rounded up to a power of two: at least 4 GiB and at most 16 GiB, or 8 GiB if it names no maximum. `memory.grow` returns -1 beyond that. In Blood, addresses and lengths are `i64` for this memory. The module keeps its own `malloc`, and WASI does not work with it. Two programs with such a memory, one with trees and one that finds the shortest routes, took 76–88% of the time that Wasmtime needs on each of the four processors that we tried, and 1.00–1.34 times as long as native code.
 
@@ -530,7 +532,7 @@ The rule for every change: for both running and translating, wasm2blood **must b
 
 Run test suites, random tests, benchmarks and large builds on GitHub Actions. Locally, use `./harness.sh converter` to build the converter or `./harness.sh spec --mode strict NAME` to check a single script you just wrote.
 
-Use `./harness.sh fuzz --mode shared` to check only the eligible random modules with one shared memory. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
+Use `./harness.sh fuzz --mode shared` to mark memory 0 as shared in each eligible random module. The harness compares the results and the contents of all memories, including the private ones, with Wasmtime. Add `--again` to replay the last batch. The `spec` command accepts `strict`, `normal`, `restructured`, `state_machines` and `x64` (SIMD scripts).
 
 Blood is released almost daily. If there is a newer version than the pinned one, a daily run on GitHub Actions tests wasm2blood with it.
 

@@ -962,7 +962,7 @@ priv fn Lower.leave_dead_code(mut w: Lower, m: Module, mut r: Reader) -> bool fa
 fn Lower.before_change(mut w: Lower, memory: u32) { if memory + w.shift != 0 { w.spill_memory(w.stack.len()) } }
 
 @inline
-priv fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
+fn Lower.in_memory(mut w: Lower, address: NodeId, memory: u32) -> NodeId {
     if memory + w.shift == 0 { address } else { w.ir.node(Node { kind: IN_MEMORY, a: address.raw, b: memory + w.shift }) }
 }
 

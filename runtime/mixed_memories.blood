@@ -1,0 +1,30 @@
+
+// One side of the copy belongs to this instance. Borrow the other side
+// under its lock, using the page counts of the two memories independently.
+priv fn copy_to_shared(handle: SharedMemory, from: [u8], d: i32, s: i32, n: i32, from_pages: i32) {
+  handle.state.with_mutex { mut lock => lock.access { mut ram, pages =>
+    copy_between_in(mut ram, from, d, s, n, pages, from_pages)
+  } }
+}
+
+// Blood forbids mutating a captured slice in with_mutex. Return at most a
+// page at a time, checking the entire source and destination before writing
+// a byte. Memories never shrink, and memory.copy is not an atomic operation.
+priv fn copy_from_shared(mut m: [u8], handle: SharedMemory, d: i32, s: i32, n: i32, pages: i32) {
+  let to = d.to_u32().to_u64()
+  let from = s.to_u32().to_u64()
+  let count = n.to_u32().to_u64()
+  let end = pages.to_u32().to_u64() << 16u64
+  assert to <= end && count <= end - to
+  let done = 0u64
+  loop {
+    let take = std.num.min(count - done, 65536u64)
+    let part = handle.state.with_mutex { mut lock => lock.access { mut ram, extent =>
+      assert from <= ram.len() && count <= ram.len() - from
+      ram[from + done..from + done + take].to_vec()
+    } }
+    let _ = std.slice.copy_from(mut m[to + done..to + done + take], part)
+    done += take
+    if done == count { break }
+  }
+}
