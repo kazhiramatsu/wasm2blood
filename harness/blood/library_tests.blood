@@ -387,6 +387,42 @@ test "each memory is on its own" {
     }
 }
 
+test "strict host reads and writes stop at each memory's current size" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("strict_ranges")?
+        let _ = t.assemble("$dir/buffers", r#"(module
+            (memory $wide i64 1 2)
+            (memory $small 0 1)
+            (func (export "grow_wide") (result i64) (memory.grow $wide (i64.const 1)))
+            (func (export "grow_small") (result i32) (memory.grow $small (i32.const 1))))"#)?
+        let body = r#"
+  let i = buffers.new()
+  let action = std.sys.Env.arg(0u64) ?? ""
+  assert buffers.bytes(i, 65536, 0).is_empty()
+  buffers.write_bytes_1(mut i, 0, b"")
+  if action == "wide_write" { buffers.write_bytes(mut i, 65535, b"ab") }
+  if action == "wide_read" { let _ = buffers.read_bytes(i, 65535, 2) }
+  if action == "past_end" { let _ = buffers.bytes(i, 65537, 0) }
+  if action == "overflow" { let _ = buffers.bytes(i, -1i64, 2) }
+  assert buffers.grow_wide(mut i) == 1i64
+  buffers.write_bytes(mut i, 65535, b"ab")
+  assert buffers.read_bytes(i, 65535, 2) == b"ab"
+  if action == "small_write" { buffers.write_bytes_1(mut i, 0, b"z") }
+  if action == "small_read" { let _ = buffers.bytes_1(i, 0, 1) }
+  assert buffers.grow_small(mut i) == 0
+  buffers.write_bytes_1(mut i, 65535, b"z")
+  assert buffers.read_bytes_1(i, 65535, 1) == b"z"
+"#
+        let lib = Library { module: "buffers", options: ["--strict"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        for action in ["wide_write", "wide_read", "past_end", "overflow", "small_write", "small_read"] {
+            assert !finish(program(app, [action.clone()]))?.ok
+        }
+    }
+}
+
 test "a 64-bit memory reaches beyond 4 GiB" {
     provide { Machine } {
         let t = tools()

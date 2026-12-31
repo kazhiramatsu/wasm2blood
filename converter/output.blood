@@ -451,7 +451,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         if first is .Some(func) { out.push_str("  f$func(mut mem, mut g${p.asks.func(func).stack()})${if p.asks.func(func).throws { " catch { _ => { assert false } }" } else { "" }}\n") }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
-    for i in 1..p.module.memories.len() { write_accessors(mut out, i, p.module.memories[i].wide, p.shared) }
+    for i in 1..p.module.memories.len() { p.write_accessors(mut out, i.to_u32(), p.module.memories[i].wide) }
     if p.module.heap { out.push_str(HOLDERS) }
     if p.shared {
         out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
@@ -459,7 +459,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         // As for a private memory, the script harness reads the exports after memory_pages.
         out.push_str("\n/// Current size of the shared memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { i.g.shared.pages() }\n")
     } else {
-        write_copies(mut out, if p.module.heap { ACCESSORS.replace("i.mem", "i.g.m0") } else { ACCESSORS.clone() }, memory.wide, ["at", "len"])
+        p.write_accessors(mut out, 0, memory.wide)
     }
     write_exports(mut out, p, wasm, initializer, wasi)
     out.push_str("\n")
@@ -513,39 +513,22 @@ priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
     }
 }
 
-const ACCESSORS: str = r"/// Copies bytes into linear memory.
-pub fn write_bytes(mut i: Instance, at: i32, bytes: [u8]) {
-  let from: u64 = at.to_u32().to_u64()
-  let _n: u64 = std.slice.copy_from(mut i.mem[from..from + bytes.len()], bytes)
-}
-
-/// Looks at bytes in linear memory without copying them.
-pub fn bytes(i: Instance, at: i32, len: i32) -> [u8] from { i } {
-  let from: u64 = at.to_u32().to_u64()
-  i.mem[from..from + len.to_u32().to_u64()]
-}
-
-/// Copies bytes out of linear memory.
-pub fn read_bytes(i: Instance, at: i32, len: i32) -> Vec<u8> {
-  bytes(i, at, len).to_vec()
-}
-
-/// Current size of linear memory in 64 KiB pages.
-pub fn memory_pages(i: Instance) -> i32 { i.g.pages }
-"
-
-/// What the caller can do with a memory that is not the first.
-priv fn write_accessors(mut out: std.bytes.Bytes, memory: u64, wide: bool, shared: bool) {
+/// Host views of a private memory follow the same page limit as Wasm
+/// accesses in strict mode. Check before adding a possibly 64-bit length.
+priv fn Plan.write_accessors(p: Plan, mut out: std.bytes.Bytes, memory: u32, wide: bool) {
+    let suffix = if memory == 0 { "" } else { "_$memory" }
+    let pages = if memory == 0 { "i.g.pages" } else { "i.g.pages$memory" }
+    let data = "i.${p.module.memory_name(memory)}"
     let (ty, narrow) = if wide { ("i64", "") } else { ("i32", ".to_u32()") }
-    let check = if shared { "  let end = i.g.pages$memory.to_u32().to_u64() << 16u64\n  assert from <= end && " } else { "" }
-    out.push_str("/// Copies bytes into memory $memory.\npub fn write_bytes_$memory(mut i: Instance, at: $ty, bytes: [u8]) {\n  let from: u64 = at$narrow.to_u64()\n")
-    if shared { out.push_str("${check}bytes.len() <= end - from\n") }
-    out.push_str("  let _n: u64 = std.slice.copy_from(mut i.g.m$memory[from..from + bytes.len()], bytes)\n}\n")
-    out.push_str("pub fn bytes_$memory(i: Instance, at: $ty, len: $ty) -> [u8] from { i } {\n  let from: u64 = at$narrow.to_u64()\n")
-    if shared { out.push_str("${check}len$narrow.to_u64() <= end - from\n") }
-    out.push_str("  i.g.m$memory[from..from + len$narrow.to_u64()]\n}\n")
-    out.push_str("pub fn read_bytes_$memory(i: Instance, at: $ty, len: $ty) -> Vec<u8> { bytes_$memory(i, at, len).to_vec() }\n")
-    out.push_str("pub fn memory_pages_$memory(i: Instance) -> i32 { i.g.pages$memory }\n\n")
+    let check = if p.strict { "  let end = $pages.to_u32().to_u64() << 16u64\n  assert from <= end && " } else { "" }
+    out.push_str("/// Copies bytes into memory $memory.\npub fn write_bytes$suffix(mut i: Instance, at: $ty, bytes: [u8]) {\n  let from: u64 = at$narrow.to_u64()\n")
+    if p.strict { out.push_str("${check}bytes.len() <= end - from\n") }
+    out.push_str("  let _n: u64 = std.slice.copy_from(mut $data[from..from + bytes.len()], bytes)\n}\n\n")
+    out.push_str("/// Looks at bytes in memory $memory without copying them.\npub fn bytes$suffix(i: Instance, at: $ty, len: $ty) -> [u8] from { i } {\n  let from: u64 = at$narrow.to_u64()\n")
+    if p.strict { out.push_str("${check}len$narrow.to_u64() <= end - from\n") }
+    out.push_str("  $data[from..from + len$narrow.to_u64()]\n}\n\n")
+    out.push_str("/// Copies bytes out of memory $memory.\npub fn read_bytes$suffix(i: Instance, at: $ty, len: $ty) -> Vec<u8> { bytes$suffix(i, at, len).to_vec() }\n\n")
+    out.push_str("/// Current size of memory $memory in 64 KiB pages.\npub fn memory_pages$suffix(i: Instance) -> i32 { $pages }\n\n")
 }
 
 /// `_initialize` of a WASI reactor runs static constructors and must come before any other call.
