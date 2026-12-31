@@ -41,7 +41,13 @@ priv fn wasm_features(bytes: [u8]) -> Vec<str> fails { Failure } {
             if cursor + size > len { fail Failure { message: "invalid Wasm feature name" } }
             let name = std.text.from_utf8_slice(section[cursor..cursor+size]) catch { _ => fail Failure { message: "non-UTF8 Wasm feature" } }
             cursor += size
-            if prefix == 43 { flags.push(if name == "nontrapping-fptoint" { "--enable-nontrapping-float-to-int" } else { "--enable-$name" }) }
+            if prefix == 43 {
+                flags.push(match name {
+                    "nontrapping-fptoint" => "--enable-nontrapping-float-to-int"
+                    "simd128" => "--enable-simd"
+                    _ => "--enable-$name"
+                })
+            }
         }
         return flags
     }
@@ -51,7 +57,7 @@ priv fn wasm_features(bytes: [u8]) -> Vec<str> fails { Failure } {
 test "tsrs Wasm build enables only features named by the compiler" {
     let bytes = b"\x00asm\x01\x00\x00\x00\x00\x1e\x0ftarget_features\x02+\x07simd128-\x02gc"
     let flags = wasm_features(bytes)?
-    assert flags.len() == 1 && flags[0] == "--enable-simd128"
+    assert flags.len() == 1 && flags[0] == "--enable-simd"
 }
 
 priv fn upstream(p: Program) needs { Machine } fails { Failure } {

@@ -1,0 +1,46 @@
+namespace harness
+
+fn Tools.tsrs_variants(t: Tools, dir: str, engines: Vec<Engine>, rounds: u64, x64: bool, move report: str) needs { Machine } fails { Failure } {
+    let pin = tsrs_pin()?
+    report.push("\nAll processes use logical CPU $pin, one type checker and fresh guests. Every ten rounds balance positions and predecessors. The median includes process startup. A separate --version run is excluded from the geometric means.\n\n")
+    report.push("| Project | Engine | Median ms | Min ms | Max ms | Median peak MB | Median M instructions |\n|---|---|---:|---:|---:|---:|---:|\n")
+    let ratios = "\nTime ratios. Columns 2 through 4 change one input option each.\n\n| Project | 3-s / s-s | 3-3 / 3-s | 3-raw / 3-s | s-s / native | 3-s / native | 3-3 / native | 3-raw / native |\n|---|---:|---:|---:|---:|---:|---:|---:|\n"
+    let log = "project\tround\tposition\tengine\tms\tpeak_MB\tmillion_instructions\n"
+    let counts = "\nMillions of instructions. Separate Cachegrind pass on x64, median hardware counts on ARM64.\n\n| Project | s-s | 3-s | 3-3 | 3-raw |\n|---|---:|---:|---:|---:|\n"
+    let sums = Vec.filled(7, 0.0f64)
+    let completed = 0u64
+    for (name, entry, minimum) in tsrs_projects() {
+        let flags = tsrs_flags(name, entry)
+        let startup = name == "startup"
+        if !startup { tsrs_verify(dir, name, entry, minimum, flags, engines)? }
+        let expected = if startup { output(engines[0].program.clone().with(flags))? } else { "" }
+        let runs = t.tsrs_times(name, engines, flags, rounds, true, expected, mut log)?
+        let ms: Vec<f64> = []
+        for i in 0..engines.len() {
+            let (line, median) = tsrs_row(name, engines[i].name, runs[i])
+            report.push(line)
+            ms.push(median)
+        }
+        let values = [ms[2]/ms[1], ms[3]/ms[2], ms[4]/ms[2], ms[1]/ms[0], ms[2]/ms[0], ms[3]/ms[0], ms[4]/ms[0]]
+        ratios.push("| $name |")
+        for j in 0..values.len() {
+            ratios.push(" ${fixed(values[j], 4)}× |")
+            if !startup { sums[j] += std.f64.ln(values[j]) }
+        }
+        ratios.push("\n")
+        if !startup { completed += 1 }
+        write_text("$dir/times.tsv", log)?
+        write_text("$dir/summary.md", "$report$ratios$counts")?
+        counts.push("| $name |")
+        for i in 1..engines.len() {
+            let n = tsrs_instructions(dir, name, engines[i], flags, expected, runs[i], x64)?
+            counts.push(" ${fixed(n, 2)} |")
+        }
+        counts.push("\n")
+    }
+    report.push("${ratios}| Geometric mean |")
+    for sum in sums { report.push(" ${fixed(std.f64.exp(sum / completed.to_f64()), 4)}× |") }
+    report.push("\n$counts")
+    write_text("$dir/summary.md", report)?
+    say(report)
+}

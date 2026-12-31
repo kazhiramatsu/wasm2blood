@@ -44,27 +44,65 @@ jobs:
           name: tsrs-inputs
           path: target/harness/tsrs-modules/summary.md
 
-  scheduling:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  tsrs:
+    needs: modules
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      BLOOD_KEEP_SYMS: '1'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Linux counters
+      - name: Prepare Linux
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libclang-rt-18-dev valgrind
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.perf_event_paranoid=2
           lscpu
-      - run: ./harness.sh tsrs --scheduling --rounds 24
-      - if: always()
+          free -h
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/harness/tsrs-modules
+          key: tsrs-7.1.0-a65767f-rust11001-binaryen133-inputs-v1
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/harness/tsrs-bench/app/pgo-thin
+            target/harness/tsrs-bench/train-thin.profdata
+            target/harness/tsrs-bench/train-thin.profile.txt
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-sym3-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/harness/tsrs-s-s/app/pgo-thin
+            target/harness/tsrs-3-s/app/pgo-thin
+            target/harness/tsrs-3-3/app/pgo-thin
+            target/harness/tsrs-3-raw/app/pgo-thin
+          key: tsrs-7.1.0-llvm18-ts593-pgo-thin-inputs-v1-${{ runner.arch }}-${{ hashFiles('converter/**', 'runtime/**', 'harness/blood.txt', 'harness/tsrs/**', 'target/harness/tsrs-modules/*.wasm') }}
+      - name: Compile, verify and time tsrs
+        run: |
+          ulimit -s 262144
+          clang --version
+          llvm-profdata --version
+          valgrind --version
+          ./harness.sh tsrs --pgo --thin --variants --rounds 20
+      - if: ${{ !cancelled() && hashFiles('target/harness/tsrs-bench/summary.md') != '' }}
         run: cat target/harness/tsrs-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: tsrs-${{ runner.arch }}
+          if-no-files-found: ignore
           path: |
-            target/harness/tsrs-bench/summary.md
             target/harness/tsrs-bench/times.tsv
+            target/harness/tsrs-bench/summary.md
             target/harness/tsrs-bench/*.files.txt
-            target/harness/tsrs-bench/*.stats.txt
+            target/harness/tsrs-bench/*.diagnostics.txt
+            target/harness/tsrs-bench/*.profile.txt

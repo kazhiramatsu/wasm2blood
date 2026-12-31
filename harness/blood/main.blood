@@ -23,6 +23,7 @@ const USAGE: str = "usage: ./harness.sh COMMAND
        [--thin]                   compare with and without ThinLTO, keeping PGO fixed
        [--tsrs-fast]              compare TSRS_FAST=0 and 1 with the same allocator on all hosts
        [--scheduling]             isolate tsrs checker scheduling and result sharing with 1 and 4 checkers
+       [--variants]               compare the four input modules built by tsrs-wasm with the same Blood options
        [--parallel]               check independent projects with 1, 2 and 4 Blood workers
        [--against CONVERTER]      use a previous converter as the single-threaded control
   tsrs-run ROOT --noEmit ARGS     run translated tsrs on GitHub Actions, with ROOT as its read-only directory
