@@ -1,0 +1,35 @@
+name: Check the cost of local choices in the prefix of a shared block
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/tools
+      - run: |
+          grep -m1 -E 'CPU part|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+      - name: Check each decompression and count the locks in a separate run
+        run: |
+          for item in before:HEAD~2 prefix:HEAD; do
+            variant=${item%:*}
+            git restore --source="${item#*:}" -- converter/emit.blood converter/lower.blood
+            ./harness.sh build-shared-zstd "$variant"
+            path=target/harness/tests/handshake_zstd_$variant/zstd/code_0.blood
+            echo "Generated code for $variant"
+            grep -c 'g.shared.state.with_mutex' "$path"
+            if [ "$variant" = before ]; then
+              grep -B 78 -A 52 -F 'st32_in(g.shared, v5, 332, v11)' "$path" | head -135
+            fi
+            ./harness.sh count-locks | grep -E '^Totals|^Hot '
+          done
+          ./harness.sh compare-waits zstd before prefix
