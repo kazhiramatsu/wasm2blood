@@ -189,7 +189,10 @@ fn tsrs_flags(name: str, entry: str) -> Vec<str> {
     } else if name == "jsonc" || name == "tsdoc" || entry.starts_with("date-fns/") {
         // Use actual .ts entry points and keep declaration checking out of the
         // implementation benchmarks. Check every reachable source file.
-        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ES2022,ESNext.Intl", "--skipLibCheck", "true"] {
+        // date-fns uses console.warn in protectedTokens and includes
+        // the DOM declarations in its own tsconfig.
+        let libs = if entry.starts_with("date-fns/") { "ES2022,ESNext.Intl,DOM" } else { "ES2022" }
+        for flag in ["--module", "ESNext", "--moduleResolution", "bundler", "--lib", libs, "--skipLibCheck", "true"] {
             flags.push(flag.clone())
         }
     } else if name == "effect" {
@@ -216,6 +219,7 @@ test "tsrs source benchmarks keep strict checks on .ts files and skip declaratio
         assert entry.ends_with(".ts") && !entry.ends_with(".d.ts")
         assert flags.contains("--strict") && !flags.contains("--noCheck")
         assert std.text.join(flags, " ").contains("--skipLibCheck true")
+        if entry.starts_with("date-fns/") { assert flags.contains("ES2022,ESNext.Intl,DOM") }
     }
 }
 
