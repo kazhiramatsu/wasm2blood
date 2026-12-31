@@ -1002,9 +1002,9 @@ priv fn is_generated_name(ident: str) -> bool {
     true
 }
 
-priv fn hash_of(name: str) -> u64 {
+fn hash_of(name: [u8]) -> u64 {
     let hash: u64 = 0xcbf2_9ce4_8422_2325
-    for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    for byte in name { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
     hash
 }
 
