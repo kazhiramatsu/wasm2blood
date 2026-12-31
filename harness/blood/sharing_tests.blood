@@ -1848,6 +1848,42 @@ pub fn main() {
     }
 }
 
+test "hundreds of private imports keep their own page limits beside shared memory" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("private_imports")?
+        // Keep every other buffer empty. Only two have room to grow.
+        let wat = r#"(module
+            (import "h" "first" (memory $first 1 2))
+            (import "h" "bus" (memory $bus 1 1 shared))
+"#
+        for k in 0u64..270u64 { wat.push("(import \"h\" \"empty$k\" (memory 0 0))\n") }
+        wat.push(r#" (import "h" "last" (memory $last i64 2 4))
+            (import "h" "tab" (table $t 7 9 funcref))
+            (data (memory $last) (i64.const 131070) "AB")
+            (func (export "transfer") (result i32)
+                (if (i32.ne (memory.grow $first (i32.const 1)) (i32.const 1)) (then unreachable))
+                (if (i64.ne (memory.grow $last (i64.const 2)) (i64.const 2)) (then unreachable))
+                (memory.copy $bus $last (i32.const 0) (i64.const 131070) (i32.const 2))
+                (memory.copy $first $bus (i32.const 131070) (i32.const 0) (i32.const 2))
+                (table.grow $t (ref.null func) (i32.const 2)))
+            (func (export "more") (result i32)
+                (table.grow $t (ref.null func) (i32.const 1))))"#)
+        let _ = t.assemble("$dir/many", wat)?
+        let body = r#"
+  let i = many.new()
+  assert many.memory_pages(i) == 1 && many.memory_pages_1(i) == 1
+  assert many.memory_pages_271(i) == 0 && many.memory_pages_272(i) == 2
+  assert many.transfer(mut i) == 7 && many.more(mut i) == -1
+  assert many.memory_pages(i) == 2 && many.memory_pages_272(i) == 4
+  assert many.bytes(i, 131070, 2) == b"AB"
+  many.close_instance(move i)
+"#
+        let lib = Library { module: "many", options: ["--shared"] }
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+    }
+}
+
 test "a mixed instance reserves each private buffer for its own growth" {
     provide { Machine } {
         let t = tools()
