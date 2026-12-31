@@ -1760,6 +1760,14 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
                 e.put(", ")
                 e.value(ir, node_id(n.c))
             }
+            if to != from && e.shares(to) && e.shares(from) {
+                // Handles stay attached for the whole lifetime of an instance.
+                for memory in [to, from] {
+                    e.put(", g.serial")
+                    let index = memory - e.shift
+                    if index != e.shared_indices[0] { e.number(index) }
+                }
+            }
             if e.strict && !e.shares(to) {
                 e.put(", ")
                 e.pages(to)
