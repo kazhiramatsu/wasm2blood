@@ -80,17 +80,15 @@ priv fn verdict(failed: Vec<str>) -> u8 needs { std.sys.Stdio } {
     if failed.is_empty() { 0 } else { 1 }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { Failure } {
+priv fn dispatch(words: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { Failure } {
     let t = Tools { root: std.sys.Env.var("HARNESS_ROOT") ?? ".", width: std.num.min(std.os.cpu_count(), 8) }
-    // The checkout launcher passes the original working directory before the user's arguments.
-    let cli = args.len() >= 2 && args[0] == "--wasm2blood"
-    let words = if cli { args[2..args.len()].to_vec() } else { args.clone() }
     let command = if words.is_empty() { "" } else { words[0].clone() }
     let rest = if words.is_empty() { [] } else { words[1..words.len()].to_vec() }
     let line = Line { words: rest.clone() }
     let out = line.option("--out") ?? t.at("target/kpi")
-    // Project-local cache cleanup belongs to the development harness.
-    if !cli { t.trim()? }
+    // The public launcher builds the converter before opening the caller's files.
+    // Those files may themselves live under target/.
+    if command != "converter" { t.trim()? }
     match command {
         "setup" => t.setup()?
         "runtimes" => t.fetch(true, line.words)?
@@ -186,7 +184,6 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { Machine, std.os.Libc } fails { Fa
         "build-programs" => t.build_programs()?
         "facts" => t.write_facts()?
         _ => {
-            if cli { return t.command_line(args[1], words)? }
             say(USAGE)
             return 2
         }

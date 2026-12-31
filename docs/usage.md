@@ -4,14 +4,14 @@
 
 ## Translate a module
 
-For the shortest path, run `./wasm2blood example` at the repository root. It builds and runs a zstd example in `target/harness/example/`. To set up your own workspace, the following example assumes `app/` and `vendor/` are new directories under the repository root. It uses the same Wasm module as the quick start.
+To run the bundled program, use `./examples/zstd` at the repository root. It builds and runs a zstd example in `target/harness/example/`. To set up your own workspace, the following example assumes `app/` and `vendor/` are new directories under the repository root. It uses the same Wasm module as the quick start.
 
 ```sh
 mkdir -p app vendor
 ./wasm2blood tests/fixtures/zstd.wasm --strict -o vendor/zstd
 ```
 
-The remaining examples assume you added the checkout to your `PATH` as shown in the [quick start](../README.md#quick-start). Input and output paths are relative to your current directory. Pass `--strict` for bounds checks against the current memory size. Read the [known limits](compatibility.md#known-limits) before choosing a mode.
+The remaining examples use the [standalone converter](#standalone-converter) on your `PATH`. Input and output paths are relative to your current directory. Pass `--strict` for bounds checks against the current memory size. Read the [known limits](compatibility.md#known-limits) before choosing a mode.
 
 List the generated package in `workspace.blood` at the workspace root.
 
@@ -56,26 +56,26 @@ cp examples/zstd.blood app/main.blood
 ./app/demo
 ```
 
-The program prints `394954 bytes`. See the [quick start](../README.md#quick-start) to let the harness set up the workspace for you.
+The program prints `394954 bytes`, the same as the [bundled example](../README.md#decompress-a-file).
 
 ## Standalone converter
 
-For a binary you can use without the checkout, build the converter once. From the repository root, run the following commands and put the resulting binary on your `PATH`.
+The [checkout launcher](../wasm2blood) builds the converter and passes your arguments to it. To use the resulting binary directly, run the following commands from the repository root.
 
 ```sh
-./wasm2blood converter
+./wasm2blood --version
 export PATH="$PWD/target/converter:$PATH"
-wasm2blood --version
+wasm2blood --help
 ```
 
-You can copy `target/converter/wasm2blood` to a directory already on your `PATH`. The binary translates modules without a Blood installation. Building a generated package requires Blood. The `example`, `converter`, `tsrs-build` and `tsrs-run` commands use files in the checkout and are available through its `./wasm2blood` launcher.
+You can copy `target/converter/wasm2blood` to a directory already on your `PATH`. The binary translates modules without a Blood installation. Building a generated package requires Blood.
 
 ## Instances and imports
 
 - `new` creates an instance with its own memory. `write_bytes` and `read_bytes` copy data in and out. By default, `bytes` returns a view without copying. With `--strict`, all three functions check the range against the current size of the selected memory. A zero-length range can start at the very end. See [Threads](threads.md) to share memory between instances.
 - A Blood keyword or an export name already in use gets a trailing `_`, so `buf` becomes `buf_`. The converter shortens long names to fit Blood's 128-byte limit, including prefixes such as `set_` and any suffixes.
 - For modules that use [WASI](#wasi), you choose which host services to provide.
-- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. See the [tsrs example](../README.md#checking-typescript-projects-with-tsrs).
+- For a host function that needs file access, pass `--fs-import MODULE:NAME` when generating a fresh package. The stub and its callers then require `std.sys.Fs`. See the [host import test](../harness/blood/host_files_tests.blood) for direct and indirect calls.
 - Each exported global has a getter. A mutable global also has a setter named `set_NAME`.
 - If the module imports other functions, wasm2blood writes stubs to `imports.blood` for you to fill in. Running it again never overwrites `imports.blood` or `package.blood`.
 - Repeated imports of a function or an immutable global use one stub when the module, field and type agree. Distinct fields such as `v!` and `v?` get different stubs even though replacing punctuation would give both the name `v_`. If you have edited stubs for such a module, generate into an empty directory first and compare the names before moving over your changes.

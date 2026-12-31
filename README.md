@@ -4,7 +4,7 @@
 
 wasm2blood turns a WebAssembly module into a [Blood](https://blood-lang.org) source package you can compile and call like any other Blood library, without FFI.
 
-We owe the core idea and much of the design to [@goccy](https://github.com/goccy) and [wasm2go](https://github.com/goccy/wasm2go). Seeing Wasm modules turn into ordinary Go packages inspired us to bring the same approach to Blood. Thank you, @goccy, for sharing your work.
+> We owe the core idea and much of the design to [@goccy](https://github.com/goccy) and [wasm2go](https://github.com/goccy/wasm2go). Seeing Wasm modules turn into ordinary Go packages inspired us to bring the same approach to Blood. Thank you, @goccy, for sharing your work.
 
 [Quick Start](#quick-start) · [Examples](#examples) · [Performance](#performance) · [Compatibility & Limitations](#compatibility--limitations)
 
@@ -16,62 +16,75 @@ We owe the core idea and much of the design to [@goccy](https://github.com/goccy
 
 ## Quick Start
 
-Use Linux (x86-64 or ARM64) or macOS (Apple Silicon). You need Git, `curl`, `shasum`, `tar` and a native toolchain. On Ubuntu, install `clang` and `lld`. On macOS, install the Xcode Command Line Tools. The first run downloads and verifies the [pinned Blood compiler](harness/blood.txt).
+Use Linux (x86-64 or ARM64) or macOS (Apple Silicon). You need Git, `curl`, `tar`, `shasum` and a native toolchain. On Ubuntu, install `clang` and `lld`. On macOS, install the Xcode Command Line Tools.
+
+### 1. Translate a module
+
+Try the bundled [zstd library](tests/fixtures/zstd.wasm). The first invocation downloads and verifies the [pinned Blood compiler](harness/blood.txt) and builds the converter.
 
 ```sh
 git clone https://github.com/kazhiramatsu/wasm2blood.git
 cd wasm2blood
-./wasm2blood example
+./wasm2blood tests/fixtures/zstd.wasm -o target/zstd --strict
 ```
 
-The last line should read `394954 bytes`. The command translates [zstd.wasm](tests/fixtures/zstd.wasm), compiles the [example](examples/zstd.blood) and decompresses [words.zst](tests/fixtures/words.zst). Look in `target/harness/example/` to see the generated `zstd` package and the `app` that calls it.
+The output directory `target/zstd/` is a Blood package. Its manifest is `package.blood` and its public functions are in `lib.blood`. The directory name determines the package name unless you pass `--name`.
 
-To use `wasm2blood` from any directory, add the checkout to your shell’s `PATH`. The launcher builds the converter for you.
+### 2. Call an export from Blood
+
+[Add the package to your workspace](docs/usage.md#translate-a-module), create an instance and call its exported functions. This helper copies the compressed bytes into the instance and returns the decompressed frame.
+
+```blood
+fn decompress(packed: [u8], limit: i32) -> Vec<u8> {
+    let i: zstd.Instance = zstd.new()
+    let size: i32 = packed.len().to_i32()
+    let from: i32 = zstd.malloc(mut i, size)
+    let to: i32 = zstd.malloc(mut i, limit)
+    zstd.write_bytes(mut i, from, packed)
+    let written: i32 = zstd.ZSTD_decompress(mut i, to, limit, from, size)
+    assert zstd.ZSTD_isError(mut i, written) == 0
+    zstd.read_bytes(i, to, written)
+}
+```
+
+### 3. Choose which host services to provide
+
+The zstd library only needs the bytes you pass in. For modules that read files or use the clock, [choose a WASI layer and directories](#choose-what-the-module-can-access). The `--strict` flag above checks accesses against the current size of linear memory. In default mode some accesses beyond that size may succeed inside the reserved address range. See [known limits](docs/compatibility.md#known-limits).
+
+To use the [standalone converter](docs/usage.md#standalone-converter) from any directory, add the binary built in step 1 to your `PATH`.
 
 ```sh
-export PATH="$PWD:$PATH"
+export PATH="$PWD/target/converter:$PATH"
 wasm2blood --help
 ```
 
-From the directory that contains your own `mylib.wasm`, generate a Blood package in `./mylib/`.
-
-```sh
-wasm2blood mylib.wasm --strict -o mylib
-```
-
-The [package guide](docs/usage.md) shows how to add a generated package to a Blood workspace and call its exports. Use `--strict` for bounds checks against the current size of linear memory. By default, some out-of-bounds accesses inside the reserved address range do not trap. See [known limits](docs/compatibility.md#known-limits).
-
 ## Examples
 
-### Decompressing a zstd frame
+### Decompress a file
 
-The [complete program](examples/zstd.blood) reads a file in Blood. The generated library only sees the bytes copied into its memory. Once you have allocated the input and output buffers, call the Wasm export by name.
-
-```blood
-zstd.write_bytes(mut i, from, packed)
-let written = zstd.ZSTD_decompress(mut i, to, limit, from, size)
-assert zstd.ZSTD_isError(mut i, written) == 0
-let plain = zstd.read_bytes(i, to, written)
-```
-
-### Checking TypeScript projects with tsrs
-
-The [Build tsrs workflow](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/tsrs.yml) packages [tsrs 7.1.0](https://github.com/oxc-project/tsrs/tree/v7.1.0) for Linux ARM64 and x64. See the [tsrs guide](harness/TSRS.md) to run a downloaded build or reproduce the benchmarks.
-
-In a Linux GitHub Actions job, set `PROJECT` to the absolute path of a fixed, trusted source tree. The [read-only host](harness/tsrs/imports.blood) rejects parent traversal and symbolic links below that root.
+The [example program](examples/zstd.blood) reads [words.zst](tests/fixtures/words.zst) and calls the helper above. Run it from the repository root.
 
 ```sh
-./wasm2blood tsrs-run "$PROJECT" --noEmit --strict src/main.ts
-BLOOD_THREADS=4 TSRS_FAST=1 ./wasm2blood tsrs-run "$PROJECT" \
-    --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
+./examples/zstd
 ```
 
-`--blood-next` separates independent checks. Each gets its own instance, and the [worker pool](harness/tsrs/main.blood) returns results in request order. A single check still uses one worker. `TSRS_FAST=1` selects the tsrs `--fast` preset. Both examples keep the Wasm module’s own allocator.
+It prints `394954 bytes`. The [example runner](examples/zstd) creates a complete workspace in `target/harness/example/` so you can inspect both the application and its dependency.
 
-### More projects
+### Use your own Wasm module
 
-- [Wrap C++ classes](docs/usage.md#libraries-wrapped-by-wasmify) with [@goccy’s wasmify](https://github.com/goccy/wasmify) and the [Blood plugin for protoc](wasmify/).
-- [blood-linux](https://github.com/kazhiramatsu/blood-linux) uses wasm2blood to run a Linux kernel inside an ordinary process.
+```sh
+wasm2blood mylib.wasm -o vendor/mylib --strict
+```
+
+The generated package exposes the module’s exports. If it imports functions from your application, fill in the stubs in `vendor/mylib/imports.blood`. Regenerating the package preserves your [host bindings](docs/usage.md#instances-and-imports).
+
+### Built with wasm2blood
+
+| Project | What it does |
+|---|---|
+| [blood-linux](https://github.com/kazhiramatsu/blood-linux) | Runs a Linux kernel inside an ordinary process. |
+| [tsrs](harness/TSRS.md) | Checks TypeScript projects with a read-only host and a pool of Blood workers. |
+| [Blood plugin for protoc](wasmify/) | [Wraps C++ classes](docs/usage.md#libraries-wrapped-by-wasmify) described by [@goccy’s wasmify](https://github.com/goccy/wasmify). |
 
 ## Using Wasm from Blood
 
@@ -175,8 +188,6 @@ Across [eight CI workloads](https://github.com/kazhiramatsu/wasm2blood/blob/kpi/
 
 These figures cover execution. Building large generated packages can take considerably more time and memory. See [all benchmarks](docs/performance.md) for the default-mode comparison, native code, other runtimes and build costs.
 
-In a separate [tsrs benchmark](harness/TSRS.md#one-check-on-one-logical-cpu), the published Wasm translated by wasm2blood took **1.49× the time of the published native binary on ARM64** and **1.48× on x64**. These are geometric means across four TypeScript entry points on one logical CPU.
-
 ## Compatibility & Limitations
 
 wasm2blood reads binary WebAssembly modules. It supports [WASI Preview 1](docs/usage.md#wasi) with a 32-bit memory 0. Sockets, `proc_raise` and WebAssembly components are unsupported. Check the [official test results](docs/compatibility.md#official-test-suite) and [known limits](docs/compatibility.md#known-limits) before choosing a mode.
@@ -218,6 +229,6 @@ See [how it works](docs/how-it-works.md) for the representation of linear memory
 
 ## Development & License
 
-Run `./wasm2blood converter` to build the [standalone converter](docs/usage.md#standalone-converter). The [development guide](docs/development.md) covers the harness, [CI](.github/workflows/ci.yml) and performance checks. Run test suites, benchmarks and large builds on GitHub Actions.
+The [development guide](docs/development.md) covers the harness, [CI](.github/workflows/ci.yml) and performance checks. Run test suites, benchmarks and large builds on GitHub Actions.
 
-This repository has no project-wide license file. The [third-party fixtures](tests/fixtures/README.md) list their sources and licenses. [tsrs archives](harness/TSRS.md) include the upstream `LICENSE` and `NOTICE` files.
+This repository has no project-wide license file. The [third-party fixtures](tests/fixtures/README.md) list their sources and licenses.

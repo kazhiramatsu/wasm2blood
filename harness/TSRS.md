@@ -6,13 +6,13 @@ On four TypeScript entry points, a single check through wasm2blood took **1.49×
 
 Run [Build tsrs](https://github.com/kazhiramatsu/wasm2blood/actions/workflows/tsrs.yml) manually. Choose `npm`, `source` or `simd128`. One x64 job prepares the module and both CPU jobs check its SHA-256 before translating it. Download the `tsrs-linux-ARM64` or `tsrs-linux-X64` artifact, unzip it and extract the tarball. Keep the tarball if you need the build after CI artifacts expire.
 
-The [Blood build script](https://github.com/kazhiramatsu/wasm2blood/blob/main/harness/blood/tsrs_build.blood) runs through the repository’s `./wasm2blood` command. In a clean Ubuntu 24.04 GitHub Actions job with Clang 18, LLD 18, the Clang profile runtime and LLVM 18 on PATH, choose one of these commands.
+The [Blood build script](https://github.com/kazhiramatsu/wasm2blood/blob/main/harness/blood/tsrs_build.blood) runs through the repository harness. In a clean Ubuntu 24.04 GitHub Actions job with Clang 18, LLD 18, the Clang profile runtime and LLVM 18 on PATH, choose one of these commands.
 
 ```sh
 ulimit -s 262144
-./wasm2blood tsrs-build                 # published @tsrs/wasm@7.1.0
-./wasm2blood tsrs-build --from-source   # reproduce the published Wasm on Linux x64
-./wasm2blood tsrs-build --simd128       # rebuild on Linux x64 with +simd128
+./harness.sh tsrs-build                 # published @tsrs/wasm@7.1.0
+./harness.sh tsrs-build --from-source   # reproduce the published Wasm on Linux x64
+./harness.sh tsrs-build --simd128       # rebuild on Linux x64 with +simd128
 ```
 
 Add `--wasm-only` to stop after writing `target/harness/tsrs-input-<module>/tsrs.wasm`. The [source build](https://github.com/kazhiramatsu/wasm2blood/blob/main/harness/blood/tsrs_wasm.blood) uses Git and rustup. It checks out [tsrs a65767f](https://github.com/oxc-project/tsrs/tree/a65767fabed748f84e7293abfa4c853a02f560be) under `RUNNER_TEMP` and follows the [release recipe](https://github.com/oxc-project/tsrs/blob/a65767fabed748f84e7293abfa4c853a02f560be/tools/wasm/build.sh). It uses Rust 1.100.1, `wasm32-wasip1`, `opt-level=s`, fat LTO, one codegen unit and Binaryen 133 `-Os`. The SIMD build adds `-C target-feature=+simd128`.
@@ -36,7 +36,7 @@ BLOOD_THREADS=4 TSRS_FAST=1 "$exe" --blood-batch \
   --noEmit --strict src/main.ts --blood-next --noEmit --strict tests/check.ts
 ```
 
-From the checkout in CI, `./wasm2blood tsrs-run "$PROJECT" --noEmit src/main.ts` reuses the most recently built executable in the job or builds the default on first use. It infers batch mode from `--blood-next`. A separate Wasm instance owns each check and Blood replays output in request order.
+From the checkout in CI, `./harness.sh tsrs-run "$PROJECT" --noEmit src/main.ts` reuses the most recently built executable in the job or builds the default on first use. It infers batch mode from `--blood-next`. A separate Wasm instance owns each check and Blood replays output in request order.
 
 ## One check on one logical CPU
 

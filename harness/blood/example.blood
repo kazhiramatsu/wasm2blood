@@ -1,15 +1,15 @@
 namespace harness
 
-/// Run the quick start with the same compiler and workspace as the library tests.
+/// Run the zstd example with the same compiler and workspace as the library tests.
 fn Tools.zstd_example(t: Tools) -> str needs { Machine } fails { Failure } {
     let dir = t.programs("example")
     make_dir(dir)?
-    run(program(t.converter(), [t.fixture("zstd.wasm"), "-o", "$dir/zstd"]))?
+    run(program(t.converter(), [t.fixture("zstd.wasm"), "--strict", "-o", "$dir/zstd"]))?
     let exe = t.build_workspace(dir, ["zstd"], read_text(t.at("examples/zstd.blood"))?)?
     output(program(exe, []).in_dir(t.root))?
 }
 
-test "the quick start decompresses the bundled zstd frame" {
+test "the example decompresses the bundled zstd frame" {
     provide { Machine } {
         assert tools().zstd_example()? == "394954 bytes\n"
     }

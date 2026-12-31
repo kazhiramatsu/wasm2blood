@@ -1,0 +1,22 @@
+namespace harness
+
+test "the checkout command resolves input and output relative to its caller" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("cli with spaces")?
+        let module: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+        write_bytes("$dir/test input.wasm", module.clone())?
+        let cli = t.at("wasm2blood")
+        run(program(cli, ["test input.wasm", "--strict", "-o", "my_lib"]).in_dir(dir))?
+        assert read_text("$dir/my_lib/package.blood")?.contains("my_lib")
+        let help = output(program(cli, ["--help"]).in_dir(dir))?
+        assert help == output(program(t.converter(), ["--help"]).in_dir(dir))?
+        assert help.contains("--strict") && !help.contains("wasm2blood example")
+        // Even a file named after a development command is an ordinary input.
+        write_bytes("$dir/example", module)?
+        run(program(cli, ["example", "-o", "second"]).in_dir(dir))?
+        assert read_text("$dir/second/package.blood")?.contains("second")
+        let bad = finish(program(cli, ["missing.wasm", "-o", "bad"]).in_dir(dir))?
+        assert bad.code == .Some(1u8) && bad.err.contains("missing.wasm")
+    }
+}

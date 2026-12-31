@@ -1,4 +1,6 @@
 #!/bin/sh
-# harness.sh builds from the checkout. Resolve module paths from the caller.
+# Build in the checkout and run in the caller's working directory.
 set -eu
-exec "$(dirname "$0")/harness.sh" --wasm2blood "$(pwd -P)" "$@"
+root=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+"$root/harness.sh" converter
+exec "$root/target/converter/wasm2blood" "$@"

@@ -113,5 +113,10 @@ fn Tools.tsrs_run(t: Tools, words: Vec<str>) -> u8 needs { Machine } fails { Fai
     let dir = t.programs("tsrs-bench")
     let exe = "$dir/app/pgo-thin"
     if !exists(exe) { t.tsrs_build(dir, t.tsrs_module(.Published)?)? }
-    forward(tsrs_request(exe, root, words[1..words.len()].to_vec()))?
+    let p = tsrs_request(exe, root, words[1..words.len()].to_vec())
+    let c = p.command()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let result = std.sys.Process.run_status(c) catch { e => fail problem(e) }
+    if result.status is .Code(rc) { rc } else { fail Failure { message: "tsrs terminated without an exit code" } }
 }

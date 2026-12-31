@@ -1,0 +1,4 @@
+#!/bin/sh
+# Build and run zstd.blood with the pinned toolchain and bundled test data.
+set -eu
+exec "$(dirname "$0")/../harness.sh" example
