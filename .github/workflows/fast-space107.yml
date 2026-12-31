@@ -1,0 +1,30 @@
+name: Compare fast arena capacity and header placement independently
+on: [push]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+      - uses: ./.github/actions/tools
+      - name: Compare both cJSON inputs on the same runner
+        run: |
+          grep -m1 'CPU part\|model name' /proc/cpuinfo
+          sudo sysctl -w kernel.perf_event_paranoid=2
+          back=4
+          for variant in before space word both; do
+            git restore --source="HEAD~$back" -- runtime/fast.blood runtime/fast_aligned.blood
+            back=$((back-1))
+            ./harness.sh build-arena "$variant"
+          done
+          ./harness.sh build-arena own
+          ./harness.sh compare-arena
+
