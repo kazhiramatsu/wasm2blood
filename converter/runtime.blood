@@ -1024,14 +1024,14 @@ const SIMD: str = r##"
 @inline(always) priv fn f32x4_nearest(a: simd<u8, 16>) -> simd<u8, 16> {
   let (x, limit): (simd<f32, 4>, simd<f32, 4>) = (f32s(a), std.simd.f32x4.splat(8388608.0f32))
   let size: simd<f32, 4> = std.simd.f32x4.abs(x)
-  let r: simd<u8, 16> = v128_bitselect(of_f32((size + limit) - limit), a, of_u32(std.simd.u32x4.splat(2147483647u32)))
+  let r: simd<u8, 16> = round_sign(of_f32((size + limit) - limit), a, of_u32(std.simd.u32x4.splat(2147483647u32)))
   of_f32(std.simd.f32x4.select(size < limit, f32s(r), x))
 }
 /// Numbers below the limit have no digits after the point once it has been added.
 @inline(always) priv fn f64x2_nearest(a: simd<u8, 16>) -> simd<u8, 16> {
   let (x, limit): (simd<f64, 2>, simd<f64, 2>) = (f64s(a), std.simd.f64x2.splat(4503599627370496.0f64))
   let size: simd<f64, 2> = std.simd.f64x2.abs(x)
-  let r: simd<u8, 16> = v128_bitselect(of_f64((size + limit) - limit), a, of_u64(std.simd.u64x2.splat(9223372036854775807u64)))
+  let r: simd<u8, 16> = round_sign(of_f64((size + limit) - limit), a, of_u64(std.simd.u64x2.splat(9223372036854775807u64)))
   of_f64(std.simd.f64x2.select(size < limit, f64s(r), x))
 }
 @inline(always) priv fn f32x4_convert_i32x4_s(a: simd<u8, 16>) -> simd<u8, 16> { of_f32(std.simd.i32x4.to_f32(i32s(a))) }
@@ -1150,6 +1150,11 @@ const SIMD_ANY: str = r##"
 /// The sums of four lanes of 8 bits.
 @inline(always) @overflow(wrap) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { of_i32(std.simd.i8x16.sdot(std.simd.i32x4.splat(0i32), i8s(a), std.simd.i8x16.splat(1i8))) }
 @inline(always) @overflow(wrap) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { of_u32(std.simd.u8x16.udot(std.simd.u32x4.splat(0u32), a, std.simd.u8x16.splat(1u8))) }
+
+/// One bit selection can replace the sign in both lane widths on ARM.
+@inline(always) priv fn round_sign(rounded: simd<u8, 16>, original: simd<u8, 16>, magnitude: simd<u8, 16>) -> simd<u8, 16> {
+  v128_bitselect(rounded, original, magnitude)
+}
 "##
 
 const SIMD_X64: str = r##"
@@ -1204,6 +1209,12 @@ const SIMD_X64: str = r##"
 /// The sums of four lanes of 8 bits.
 @inline(always) priv fn sums_s(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_s(a)) }
 @inline(always) priv fn sums_u(a: simd<u8, 16>) -> simd<u8, 16> { i32x4_extadd_pairwise_i16x8_s(i16x8_extadd_pairwise_i8x16_u(a)) }
+
+/// Rounding the absolute value gives a nonnegative result in every
+/// selected lane. Only the input contributes a sign, even for zero.
+@inline(always) priv fn round_sign(rounded: simd<u8, 16>, original: simd<u8, 16>, magnitude: simd<u8, 16>) -> simd<u8, 16> {
+  rounded | (original & ~magnitude)
+}
 "##
 
 const RELAXED_ANY: str = r##"

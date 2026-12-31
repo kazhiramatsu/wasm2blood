@@ -157,3 +157,18 @@
 (assert_return (invoke "later" (f32.const nan:0x1)) (f32.const 0))
 (assert_return (invoke "later64" (f64.const -0)) (f64.const 0))
 (assert_return (invoke "later64" (f64.const nan:0x1)) (f64.const 0))
+
+;; A magnitude that rounds to zero still takes its sign from the input.
+;; Put it next to ties of both parities and values that need no rounding.
+(module
+  (func (export "near32") (param v128) (result v128) (f32x4.nearest (local.get 0)))
+  (func (export "near64") (param v128) (result v128) (f64x2.nearest (local.get 0))))
+(assert_return (invoke "near32" (v128.const f32x4 -0.5 0.5 -0 0)) (v128.const f32x4 -0 0 -0 0))
+(assert_return (invoke "near32" (v128.const f32x4 1.5 -2.5 -3.5 4.5)) (v128.const f32x4 2 -2 -4 4))
+(assert_return (invoke "near32" (v128.const f32x4 -0x1p-149 0x1p-149 -0x1.fffffep+22 0x1p+23)) (v128.const f32x4 -0 0 -0x1p+23 0x1p+23))
+(assert_return (invoke "near32" (v128.const f32x4 -inf -8388609 inf -0.25)) (v128.const f32x4 -inf -8388609 inf -0))
+(assert_return (invoke "near64" (v128.const f64x2 -0.5 0.5)) (v128.const f64x2 -0 0))
+(assert_return (invoke "near64" (v128.const f64x2 -0 -0x1p-1074)) (v128.const f64x2 -0 -0))
+(assert_return (invoke "near64" (v128.const f64x2 -1.5 2.5)) (v128.const f64x2 -2 2))
+(assert_return (invoke "near64" (v128.const f64x2 -0x1.fffffffffffffp+51 0x1p+52)) (v128.const f64x2 -0x1p+52 0x1p+52))
+(assert_return (invoke "near64" (v128.const f64x2 -inf -4503599627370497)) (v128.const f64x2 -inf -4503599627370497))
