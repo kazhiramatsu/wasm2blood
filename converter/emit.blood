@@ -1515,13 +1515,14 @@ priv fn group_item(ir: Arena, id: NodeId, memory: u32) -> GroupItem {
     .Stop
 }
 
-priv struct LockRange { left: u32, accesses: u32, memory: u32 }
+priv struct LockRange { left: u32, total: u32 = 2 * GROUP_LENGTH - 1, accesses: u32, memory: u32 }
 
-/// Both arms must reach their end without leaving the group. Charge both
-/// against the limit, even though at most one of them will run.
+/// Limit the longest path to GROUP_LENGTH statements. Check both arms and
+/// also bound their combined size, since the compiler sees both of them.
 priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -> bool {
-    if r.left == 0 { return false }
+    if r.left == 0 || r.total == 0 { return false }
     r.left -= 1
+    r.total -= 1
     match group_item(ir, id, r.memory) {
         .Access => { r.accesses += 1; return true }
         .Local => return true
@@ -1529,11 +1530,15 @@ priv fn LockRange.include(mut r: LockRange, ir: Arena, id: NodeId, depth: u32) -
     }
     let n = ir.get(id)
     if n.kind != IF || depth == 0 || !local_operand(ir, node_id(n.a)) { return false }
+    let (start, left) = (r.left, r.left)
     for arm in [list_id(n.b), list_id(n.c)] {
+        r.left = start
         for i in 0..ir.count(arm) {
             if !r.include(ir, ir.item(arm, i), depth - 1) { return false }
         }
+        left = std.num.min(left, r.left)
     }
+    r.left = left
     true
 }
 
@@ -1547,7 +1552,7 @@ priv fn Emit.lock_until(e: Emit, ir: Arena, list: ListId, first: u32, depth: u32
         if !range.include(ir, ir.item(list, i), depth) { break }
         if range.accesses != accesses { stop = i + 1; accesses = range.accesses }
     }
-    (stop, accesses)
+    (stop, std.num.min(accesses, GROUP_LENGTH))
 }
 
 /// A direct borrow of the visible bytes needs only one block expansion
