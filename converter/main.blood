@@ -9,6 +9,8 @@ pub struct Arguments {
     input: str
     @cli.Command(short: "o", value_name: "DIR", help: "Output package directory")
     out: str
+    @cli.Command(value_name: "MODULE:NAME", help: "Pass std.sys.Fs to this host function and its callers")
+    fs_import: Option<str>
     @cli.Command(help: "Blood namespace (default: the directory name)")
     name: Option<str>
     @cli.Command(help: "Use the plain bump arena, see below")
@@ -88,7 +90,7 @@ priv fn run(a: Arguments) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } f
         name, allocator: if a.fast { .Fast } else if a.keep_malloc { .Original } else { .Auto }, family
         allow_unsupported: a.allow_unsupported, strict: a.strict || shared, shared, shared_with: a.shared_with.clone(), x64: a.x64
         state_machines: a.state_machines, restructure: a.restructure, collect_often: a.collect_often
-        threads: if threads == 0 { 1 } else { threads }
+        threads: if threads == 0 { 1 } else { threads }, fs_import: a.fs_import.clone()
     }
     let report = try {
         translate(wasm, options, staging)?
