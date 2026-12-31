@@ -339,8 +339,7 @@ priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
     if e.shared { e.groups = [0u32; 65] }
     e.pending.push(body)
     while (try e.pending.pop()) is .Ok(list) {
-        if e.shared { e.count_groups(ir, list) }
-        e.scan_list(ir, list)
+        if e.shared { e.scan_groups(ir, list) } else { e.scan_list(ir, list) }
     }
     if e.shared { e.limit_groups() }
 }
@@ -451,8 +450,14 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
         }
         IF => {
             e.scan(ir, node_id(n.a))
-            e.pending.push(list_id(n.b))
-            e.pending.push(list_id(n.c))
+            if e.held {
+                // Only reached inside an accepted group, nested at most GROUP_DEPTH deep.
+                e.scan_list(ir, list_id(n.b))
+                e.scan_list(ir, list_id(n.c))
+            } else {
+                e.pending.push(list_id(n.b))
+                e.pending.push(list_id(n.c))
+            }
         }
         _ => ()
     }
@@ -1415,12 +1420,20 @@ priv const GROUP_LENGTH: u32 = 64
 priv const GROUP_DEPTH: u32 = 4
 priv const GROUP_COST: u32 = 15 * IF_COST
 
-priv fn Emit.count_groups(mut e: Emit, ir: Arena, list: ListId) {
+/// Count a group once. Its nested accesses need no separate lock blocks.
+priv fn Emit.scan_groups(mut e: Emit, ir: Arena, list: ListId) {
     let i = 0u32
     while i < ir.count(list) {
         let (stop, accesses) = lock_until(ir, list, i, if e.state_machines { 0 } else { GROUP_DEPTH })
-        if accesses < 2 { i += 1; continue }
+        if accesses < 2 {
+            e.scan(ir, ir.item(list, i))
+            i += 1
+            continue
+        }
         e.groups[accesses] += 1
+        e.held = true
+        for j in i..stop { e.scan(ir, ir.item(list, j)) }
+        e.held = false
         i = stop
     }
 }
