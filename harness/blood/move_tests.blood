@@ -1,0 +1,49 @@
+namespace harness
+
+test "the accumulator drops a copy only if all paths can still use its local" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("moves")?
+        let wasm = t.assemble("$dir/moves", r#"(module
+          (func (export "stable") (param $x i32) (param $c i32) (result i32)
+            local.get $x
+            (if (result i32) (local.get $c)
+              (then (i32.const 30)) (else (i32.const 10)))
+            i32.add)
+          (func (export "changed") (param $x i32) (param $c i32) (result i32)
+            local.get $x
+            (if (local.get $c) (then (local.set $x (i32.const 42))))
+            local.get $x
+            i32.add)
+          (func (export "looped") (param $x i64) (param $n i32) (result i64)
+            local.get $x
+            (loop $next
+              (local.set $x (i64.add (local.get $x) (i64.const 100)))
+              (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+            local.get $x
+            i64.add)
+          (func (export "different") (param $x i32) (param $y i32) (param $c i32) (result i32)
+            (if (result i32) (local.get $c)
+              (then (local.get $x)) (else (local.get $y))))
+          (func (export "equal") (param $x i32) (param $c i32) (result i32)
+            (if (result i32) (local.get $c)
+              (then (local.get $x)) (else (local.get $x)))))"#)?
+        let code = t.translate(wasm, [])?.file("code_0.blood")
+        if !code.contains("(v0 + s1i32)") || count(code, "s0i32 = v0") != 2 || !code.contains("s0i64 = v0") {
+            fail Failure { message: code }
+        }
+        let body = r#"
+  let i = moves.new()
+  assert moves.stable(mut i, 12i32, 0i32) == 22
+  assert moves.stable(mut i, 12i32, 1i32) == 42
+  assert moves.changed(mut i, 12i32, 0i32) == 24
+  assert moves.changed(mut i, 12i32, 1i32) == 54
+  assert moves.looped(mut i, 12i64, 3i32) == 324
+  assert moves.different(mut i, 12i32, 6i32, 1i32) == 12
+  assert moves.different(mut i, 12i32, 6i32, 0i32) == 6
+  assert moves.equal(mut i, 12i32, 0i32) == 12
+  assert moves.equal(mut i, 12i32, 1i32) == 12
+"#
+        run(program(t.build_app(dir, library("moves"), "", body, "")?, []))?
+    }
+}

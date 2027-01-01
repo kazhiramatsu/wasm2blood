@@ -112,7 +112,7 @@ pub struct Lower {
     priv labels: u32 = 0
     structure: Structure = Structure {}
     accumulator: Accumulator = Accumulator {}
-    scalar_loads: u32 = 0
+    moves: bool = false
     /// What may collect objects.
     collects: Reached
     roots: Roots = Roots {}
@@ -123,7 +123,7 @@ pub struct Lower {
 /// Forgets the last function.
 fn Lower.reset(mut w: Lower) {
     w.ir.reset()
-    w.scalar_loads = 0
+    w.moves = false
     w.locals.clear()
     w.labels = 0
     w.reads_zeros = false
@@ -278,6 +278,7 @@ fn Lower.free_slot(mut w: Lower, slot: u32) {
 /// Emits `slot = value`.
 fn Lower.set_slot(mut w: Lower, slot: u32, ty: Ty, value: NodeId) {
     w.free_slot(slot)
+    if w.ir.get(value).kind is LOCAL | SLOT { w.moves = true }
     w.stmt(Node { kind: SET_SLOT, a: slot, b: ty.place().to_u32(), c: value.raw }, 0)
 }
 
@@ -763,7 +764,6 @@ priv fn Lower.instruction(mut w: Lower, m: Module, mut r: Reader) -> Next fails 
     } else if s.count == 1 {
         w.unary(kind, s.out, may_trap(op))
     } else if op >= 0x28 && op <= 0x35 {
-        w.scalar_loads += 1
         let (offset, memory) = r.storage_place(m)?
         let address = w.pop()
         let (id, near) = w.place(m, address.id, memory, offset)

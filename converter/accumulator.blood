@@ -1,110 +1,84 @@
 namespace wasm2blood
 
-// A projection of the expressions onto an accumulator and virtual registers.
-// Only integer values that may repeat a memory access matter here. The
-// accumulator is temporary, local to one basic block, and never emitted.
-//
-// A register can stand for a particular load from another register plus an
-// immediate offset. At a join the *relation* must hold on every incoming
-// edge. The actual address need not be the same on those edges.
-@derive(Copy, Eq)
-priv struct MemoryField { base: u32 = NONE, offset: u32 = 0, op: u32 = 0 }
-
-@derive(Copy, Eq)
-priv struct Binding { reg: u32 = NONE, field: MemoryField = MemoryField {} }
-
+// Register transfers in the lowered stack program. The accumulator in this
+// stream is implicit. No extra variable or dispatch loop goes into the output.
+// Slots of the same height but different types are distinct Blood variables.
 @derive(Copy)
 priv enum AccOp {
-    Unknown
-    Ldar(u32)
-    Star(u32)
-    Load { field: MemoryField, source: NodeId }
-    Store(MemoryField)
-    Barrier
+    Ldar(NodeId)
+    Compute
+    Star { slot: u32, stmt: NodeId }
+    WriteLocal(u32)
 }
 
-// A cache collision may lose a fact but must never create one. The entire
-// register number and address participate in every lookup.
-@derive(Copy)
-priv struct RegisterFile {
-    slots: [Binding; 16] = [Binding {}; 16]
+priv const UNSEEN: u32 = 0xffff_fffe
+
+// Track the first 16 integer stack positions. Other values still execute
+// normally. An untracked read is never available for copy propagation.
+priv fn position(n: Node) -> u32 {
+    if n.a < 16 && n.b < 2 { n.a * 2 + n.b } else { NONE }
 }
+
+@derive(Copy)
+priv struct Aliases { local: [u32; 32] = [NONE; 32] }
+
+@derive(Copy)
+priv struct EntryState {
+    aliases: Aliases = Aliases {}
+    reached: bool = false
+    queued: bool = false
+    pred: u32 = NONE
+    uses: u32 = 0
+    defs: u32 = 0
+    live: u32 = 0
+}
+
+@derive(Copy)
+priv struct Predecessor { block: u32, next: u32 }
 
 pub struct Accumulator {
     priv code: Vec<AccOp> = []
     priv starts: Vec<u32> = []
-    priv entries: Vec<RegisterFile> = []
-    priv reached: Vec<bool> = []
-    priv queued: Vec<bool> = []
+    priv state: Vec<EntryState> = []
+    priv edges: Vec<Predecessor> = []
     priv work: Vec<u32> = []
     priv replace: Vec<u32> = []
     forwarded: u64 = 0
+    removed: u64 = 0
 }
 
-// Slot types are distinct variables in generated Blood. Use the low two
-// bits to separate slots for i32 and i64 from Wasm locals.
-priv fn reg_of(n: Node) -> u32 {
-    if n.kind == LOCAL { return n.a << 2 }
-    if n.kind == SLOT && n.b <= 1 { return (n.a << 2) + 1 + n.b }
-    NONE
-}
-
-priv fn reg_node(reg: u32) -> Node {
-    if reg & 3 == 0 { Node { kind: LOCAL, a: reg >> 2 } }
-    else { Node { kind: SLOT, a: reg >> 2, b: (reg & 3) - 1 } }
-}
-
-priv fn cell(reg: u32) -> u32 { (reg ^ (reg >> 4)) & 15 }
-
-priv fn read_access(ir: Arena, n: Node) -> MemoryField {
-    MemoryField { base: reg_of(ir.get(node_id(n.b))), offset: n.a, op: n.kind }
-}
-
-/// The accumulator after an operation is of interest only if it goes
-/// straight into a register or a memory store.
 priv fn Accumulator.value(mut a: Accumulator, ir: Arena, id: NodeId, keep: bool) {
     let n = ir.get(id)
-    if n.kind == LOCAL || n.kind == SLOT {
-        if keep { a.code.push(.Ldar(reg_of(n))) }
+    if n.kind == LOCAL || n.kind == SLOT && position(n) != NONE {
+        if keep || n.kind == SLOT { a.code.push(.Ldar(id)) }
         return
     }
-    if n.kind >= 0x28 && n.kind <= 0x35 && n.kind != 0x2a && n.kind != 0x2b {
-        let field = read_access(ir, n)
-        if field.base != NONE {
-            a.code.push(.Load { field, source: id })
-            return
-        }
-    }
-    let mask = parts_of(n)
+    let parts = parts_of(n)
     for i in 0u32..3 {
         let raw = if i == 0 { n.a } else if i == 1 { n.b } else { n.c }
-        if mask >> i & 1 != 0 { a.value(ir, node_id(raw), false) }
-        if mask >> (i + 3) & 1 != 0 {
+        if parts >> i & 1 != 0 { a.value(ir, node_id(raw), false) }
+        if parts >> (i + 3) & 1 != 0 {
             let list = list_id(raw)
             for j in 0..ir.count(list) { a.value(ir, ir.item(list, j), false) }
         }
     }
-    if n.kind is CALL | CALL_INDIRECT | ATOMIC | MEM_GROW {
-        a.code.push(.Barrier)
-    } else if keep { a.code.push(.Unknown) }
+    if keep { a.code.push(.Compute) }
 }
 
-priv fn Accumulator.statement(mut a: Accumulator, ir: Arena, n: Node) {
-    if n.kind == SET_LOCAL || n.kind == SET_SLOT && n.b <= 1 {
-        let local = n.kind == SET_LOCAL
-        a.value(ir, node_id(if local { n.b } else { n.c }), true)
-        a.code.push(.Star(if local { n.a << 2 } else { (n.a << 2) + 1 + n.b }))
-    } else if n.kind >= 0x36 && n.kind <= 0x3e {
-        a.value(ir, node_id(n.b), false)
+priv fn Accumulator.statement(mut a: Accumulator, ir: Arena, id: NodeId) {
+    let n = ir.get(id)
+    if n.kind == SET_SLOT && position(n) != NONE {
         a.value(ir, node_id(n.c), true)
-        a.code.push(.Store(read_access(ir, n)))
-    } else {
-        match n.kind {
-            EVAL | RETURN => a.value(ir, node_id(n.a), false)
-            SET_SLOT => a.value(ir, node_id(n.c), false)
-            SET_GLOBAL => a.value(ir, node_id(n.b), false)
-            TRAP | RETURN_VOID => ()
-            _ => a.code.push(.Barrier)
+        a.code.push(.Star { slot: position(n), stmt: id })
+        return
+    }
+    a.value(ir, id, false)
+    if n.kind == SET_LOCAL { a.code.push(.WriteLocal(n.a)) }
+    if n.kind == SET_SLOTS {
+        a.code.push(.Compute)
+        for j in 0..ir.count(list_id(n.a)) {
+            let slot = position(ir.get(ir.item(list_id(n.a), j)))
+            if slot != NONE { a.code.push(.Star { slot, stmt: id }) }
         }
     }
 }
@@ -112,9 +86,15 @@ priv fn Accumulator.statement(mut a: Accumulator, ir: Arena, n: Node) {
 priv fn Accumulator.lower(mut a: Accumulator, ir: Arena, s: Structure) {
     a.code.clear()
     a.starts.clear()
+    a.state.clear()
+    a.edges.clear()
+    a.work.clear()
+    a.replace.clear()
+    for _ in 0..ir.nodes.len() { a.replace.push(UNSEEN) }
     for b in s.blocks {
         a.starts.push(a.code.len().to_u32())
-        for i in b.first..b.last { a.statement(ir, ir.get(s.flow[i])) }
+        a.state.push(EntryState {})
+        for i in b.first..b.last { a.statement(ir, s.flow[i]) }
         match b.end {
             .Branch { cond, .. } => a.value(ir, cond, false)
             .Table { index, .. } => a.value(ir, index, false)
@@ -124,108 +104,154 @@ priv fn Accumulator.lower(mut a: Accumulator, ir: Arena, s: Structure) {
     a.starts.push(a.code.len().to_u32())
 }
 
-// i32.load through i64.store32. The memory operand's offset does not wrap.
-priv const ACCESS_BYTES: [u32; 23] = [4, 8, 4, 8, 1, 1, 2, 2, 1, 1, 2, 2, 4, 4, 4, 8, 4, 8, 1, 2, 1, 2, 4]
-
-priv fn disjoint(x: MemoryField, y: MemoryField) -> bool {
-    if x.base != y.base { return false }
-    if x.offset <= y.offset { y.offset - x.offset >= ACCESS_BYTES[x.op - 0x28] }
-    else { x.offset - y.offset >= ACCESS_BYTES[y.op - 0x28] }
-}
-
-priv fn RegisterFile.assign(mut f: RegisterFile, reg: u32, field: MemoryField) {
-    for i in 0..f.slots.len() {
-        if f.slots[i].field.base == reg { f.slots[i] = Binding {} }
-    }
-    f.slots[cell(reg)] = if field.base == NONE || field.base == reg { Binding {} } else { Binding { reg, field } }
-}
-
-priv fn RegisterFile.store(mut f: RegisterFile, field: MemoryField, reg: u32) {
-    for i in 0..f.slots.len() {
-        let old = f.slots[i]
-        if old.reg != NONE && !disjoint(old.field, field) { f.slots[i] = Binding {} }
-    }
-    // A narrowing store does not preserve every bit of its input.
-    if reg != NONE && field.base != NONE && (field.op == 0x36 || field.op == 0x37) {
-        f.slots[cell(reg)] = Binding { reg, field: MemoryField { op: field.op - 14, ..field } }
-    }
-}
-
-priv fn RegisterFile.read(f: RegisterFile, field: MemoryField) -> u32 {
-    for b in f.slots { if b.reg != NONE && b.field == field { return b.reg } }
-    NONE
-}
-
-priv const UNSEEN: u32 = 0xffff_fffe
-
-priv fn Accumulator.run(mut a: Accumulator, block: u32, mut f: RegisterFile, rewrite: bool) {
-    let acc = Binding {}
+// Follow the accumulator only for a direct transfer. A computed result may
+// trap or have side effects, and is never a candidate for removal.
+priv fn Accumulator.run(mut a: Accumulator, ir: Arena, block: u32, record: bool) -> Aliases {
+    let f = a.state[block].aliases
+    let acc = NONE
     for i in a.starts[block]..a.starts[block + 1] {
         match a.code[i] {
-            .Ldar(reg) => {
-                let b = f.slots[cell(reg)]
-                acc = if b.reg == reg { b } else { Binding { reg } }
-            }
-            .Load { field, source } => {
-                if rewrite {
-                    let reg = f.read(field)
-                    let old = a.replace[source.raw]
-                    // Some expressions have several uses. They must all agree.
-                    a.replace[source.raw] = if old == UNSEEN || old == reg { reg } else { NONE }
+            .Ldar(id) => {
+                let n = ir.get(id)
+                if n.kind == LOCAL { acc = n.a; continue }
+                acc = f.local[position(n)]
+                if record {
+                    let old = a.replace[id.raw]
+                    a.replace[id.raw] = if old == UNSEEN || old == acc { acc } else { NONE }
                 }
-                acc = Binding { field }
             }
-            .Star(reg) => f.assign(reg, acc.field)
-            .Store(field) => f.store(field, acc.reg)
-            .Unknown => acc = Binding {}
-            .Barrier => { f = RegisterFile {}; acc = Binding {} }
+            .Star { slot, .. } => f.local[slot] = acc
+            .WriteLocal(local) => {
+                for j in 0..f.local.len() { if f.local[j] == local { f.local[j] = NONE } }
+            }
+            .Compute => acc = NONE
         }
     }
+    f
 }
 
-priv fn RegisterFile.meet(mut f: RegisterFile, incoming: RegisterFile) -> bool {
+priv fn Aliases.meet(mut f: Aliases, incoming: Aliases) -> bool {
     let changed = false
-    for i in 0..f.slots.len() {
-        if f.slots[i].reg != NONE && f.slots[i] != incoming.slots[i] {
-            f.slots[i] = Binding {}
+    for i in 0..f.local.len() {
+        if f.local[i] != NONE && f.local[i] != incoming.local[i] {
+            f.local[i] = NONE
             changed = true
         }
     }
     changed
 }
 
-priv fn Accumulator.solve(mut a: Accumulator, ir: Arena, mut s: Structure) {
-    a.entries.clear()
-    a.reached.clear()
-    a.queued.clear()
-    a.work.clear()
-    for _ in 0..s.blocks.len() {
-        a.entries.push(RegisterFile {})
-        a.reached.push(false)
-        a.queued.push(false)
-    }
-    a.reached[0] = true
-    a.work.push(0)
+priv fn Accumulator.queue(mut a: Accumulator, block: u32) {
+    if a.state[block].queued { return }
+    a.state[block].queued = true
+    a.work.push(block)
+}
+
+// A slot is a copy of a local only where every predecessor agrees. Visit
+// back edges before deciding which stack operands can read the local.
+priv fn Accumulator.forward(mut a: Accumulator, ir: Arena, mut s: Structure) {
+    a.state[0].reached = true
+    a.queue(0)
     while !a.work.is_empty() {
         let block = take_last(mut a.work)
-        a.queued[block] = false
-        let f = a.entries[block]
-        a.run(block, mut f, false)
+        a.state[block].queued = false
+        let f = a.run(ir, block, false)
         s.successors(ir, block)
         for edge in s.ways {
             let to = edge.to
-            if !a.reached[to] {
-                a.reached[to] = true
-                a.entries[to] = f
-            } else if !a.entries[to].meet(f) { continue }
-            if !a.queued[to] { a.queued[to] = true; a.work.push(to) }
+            if !a.state[to].reached {
+                a.state[to].reached = true
+                a.state[to].aliases = f
+            } else if !a.state[to].aliases.meet(f) { continue }
+            a.queue(to)
+        }
+    }
+    for block in 0..s.blocks.len().to_u32() {
+        if !a.state[block].reached { continue }
+        let _ = a.run(ir, block, true)
+        s.successors(ir, block)
+        for edge in s.ways {
+            a.edges.push(Predecessor { block, next: a.state[edge.to].pred })
+            a.state[edge.to].pred = a.edges.len().to_u32() - 1
         }
     }
 }
 
-/// Rewrites after the fixed point, so a back edge can still invalidate a
-/// proposed replacement. Give up before allocating large per-block states.
-fn Lower.forward_loads(mut w: Lower, body: ListId) {
+// A transfer that feeds another path may still be needed. Compute liveness
+// backwards after substituting the proven register reads.
+priv fn Accumulator.liveness(mut a: Accumulator, ir: Arena) {
+    for block in 0..a.state.len().to_u32() {
+        if !a.state[block].reached { continue }
+        let defs = 0u32
+        let uses = 0u32
+        for i in a.starts[block]..a.starts[block + 1] {
+            match a.code[i] {
+                .Ldar(id) => {
+                    let n = ir.get(id)
+                    if n.kind == SLOT { uses |= (1u32 << position(n)) & ~defs }
+                }
+                .Star { slot, .. } => defs |= 1u32 << slot
+                _ => ()
+            }
+        }
+        a.state[block].defs = defs
+        a.state[block].uses = uses
+        if uses != 0 { a.queue(block) }
+    }
+    while !a.work.is_empty() {
+        let block = take_last(mut a.work)
+        a.state[block].queued = false
+        let b = a.state[block]
+        let before = b.uses | (b.live & ~b.defs)
+        let i = b.pred
+        while i != NONE {
+            let pred = a.edges[i].block
+            if before & ~a.state[pred].live != 0 {
+                a.state[pred].live |= before
+                a.queue(pred)
+            }
+            i = a.edges[i].next
+        }
+    }
+}
+
+priv fn Accumulator.rewrite(mut a: Accumulator, mut ir: Arena) {
+    for op in a.code {
+        if op is .Ldar(id) && a.replace[id.raw] < UNSEEN {
+            ir.set(id, Node { kind: LOCAL, a: a.replace[id.raw] })
+            a.replace[id.raw] = NONE
+            a.forwarded += 1
+        }
+    }
+    a.liveness(ir)
+    let empty = ir.list(0)
+    for block in 0..a.state.len().to_u32() {
+        if !a.state[block].reached { continue }
+        let live = a.state[block].live
+        let i = a.starts[block + 1]
+        while i > a.starts[block] {
+            i -= 1
+            match a.code[i] {
+                .Ldar(id) => {
+                    let n = ir.get(id)
+                    if n.kind == SLOT { live |= 1u32 << position(n) }
+                }
+                .Star { slot, stmt } => {
+                    let mask = 1u32 << slot
+                    let n = ir.get(stmt)
+                    if live & mask == 0 && n.kind == SET_SLOT && ir.get(node_id(n.c)).kind is LOCAL | SLOT {
+                        ir.set(stmt, Node { kind: SEQ, a: empty.raw })
+                        a.removed += 1
+                    }
+                    live &= ~mask
+                }
+                _ => ()
+            }
+        }
+    }
+}
+
+fn Lower.coalesce(mut w: Lower, body: ListId) {
     if w.ir.nodes.len() > 65536 { return }
     let s = std.mem.replace(mut w.structure, Structure {})
     s.read(w.ir, body)
@@ -233,21 +259,8 @@ fn Lower.forward_loads(mut w: Lower, body: ListId) {
     if s.blocks.len() <= 4096 {
         let a = std.mem.replace(mut w.accumulator, Accumulator {})
         a.lower(w.ir, s)
-        a.solve(w.ir, mut s)
-        a.replace.clear()
-        for _ in 0..w.ir.nodes.len() { a.replace.push(UNSEEN) }
-        for block in 0..s.blocks.len().to_u32() {
-            if !a.reached[block] { continue }
-            let f = a.entries[block]
-            a.run(block, mut f, true)
-        }
-        for op in a.code {
-            if op is .Load { source, .. } && a.replace[source.raw] < UNSEEN {
-                w.ir.set(source, reg_node(a.replace[source.raw]))
-                a.replace[source.raw] = NONE
-                a.forwarded += 1
-            }
-        }
+        a.forward(w.ir, mut s)
+        a.rewrite(mut w.ir)
         w.accumulator = move a
     }
     w.structure = move s
