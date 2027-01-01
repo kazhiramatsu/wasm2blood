@@ -46,6 +46,7 @@ pub struct Plan {
     shared: bool = false
     shared_indices: Vec<u32> = []
     shared_with: Option<str> = .None
+    host_state: Option<str> = .None
     x64: bool
     /// The module has instructions for vectors.
     vectors: bool
@@ -159,15 +160,9 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
 
 priv fn Plan.handle_suffix(p: Plan, memory: u32) -> str { if memory == p.shared_indices[0] { "" } else { "$memory" } }
 
-/// Close every share separately. Two indices can refer to the same memory.
 priv fn write_attachments(mut out: std.bytes.Bytes, p: Plan) {
     let ty = "${p.owner()}SharedMemory"
     out.push_str(ATTACHMENT.replace("SharedMemory", ty))
-    out.push_str("\npriv fn release_instance(move i: Instance) {\n  let Instance { mem: _, g } = move i\n  let G { ")
-    for memory in p.shared_indices { out.push_str("shared${p.handle_suffix(memory)}, ") }
-    out.push_str(".. } = move g\n")
-    for memory in p.shared_indices { out.push_str("  shared${p.handle_suffix(memory)}.release()\n") }
-    out.push_str("}\n")
     for memory in p.shared_indices {
         let id = p.handle_suffix(memory)
         let method = if id.is_empty() { "" } else { "_$id" }
@@ -177,6 +172,29 @@ priv fn write_attachments(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str("\n/// Copy bytes from memory $memory while holding its lock.\npub fn read_bytes$suffix(i: Instance, at: $index, len: $index) -> Vec<u8> {\n  shared_read(i.g.shared$id, at$narrow.to_u64(), len$narrow.to_u64())\n}\n")
         out.push_str("\npub fn write_bytes$suffix(mut i: Instance, at: $index, bytes: [u8]) {\n  shared_write(i.g.shared$id, at$narrow.to_u64(), bytes)\n}\n")
     }
+}
+
+/// A linear instance has one consuming operation. Return the host's value
+/// intact, after closing any files and memory shares owned by the guest.
+priv fn write_instance_api(mut out: std.bytes.Bytes, p: Plan, files: bool) {
+    if p.host_state is .Some(ty) {
+        out.push_str("/// Borrow this instance's host state.\npub fn data(i: Instance) -> view $ty from { i } { i.g.host }\n\n")
+        out.push_str("/// Lend the host state exclusively for the duration of f.\npub fn with_data_mut(mut i: Instance, f: (mut $ty) -> ()) { f(mut i.g.host) }\n\n")
+        out.push_str("/// Close the instance and return its host state to the caller.\npub fn into_data(move i: Instance) -> $ty")
+    } else {
+        out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
+    }
+    if files { out.push_str(" needs { std.sys.Fs }") }
+    out.push_str(" {\n")
+    if files { out.push_str("  close_files(mut i)\n") }
+    out.push_str("  let Instance { mem: _, g } = move i\n  let G { ")
+    if p.host_state.is_some() { out.push_str("host, ") }
+    // Release every share separately. Two indices can refer to the same memory.
+    for memory in p.shared_indices { out.push_str("shared${p.handle_suffix(memory)}, ") }
+    out.push_str(".. } = move g\n")
+    for memory in p.shared_indices { out.push_str("  shared${p.handle_suffix(memory)}.release()\n") }
+    if p.host_state.is_some() { out.push_str("  host\n") }
+    out.push_str("}\n\n")
 }
 
 /// Reuse the strict checks on an already borrowed slice. Private memories
@@ -331,6 +349,7 @@ priv fn write_shared_start(mut out: std.bytes.Bytes, p: Plan, asks: Needs, files
         if many { out.push_str("  handles.push($make)\n  }\n") }
         else { out.push_str("  let h$id = $make\n") }
     }
+    if p.host_state is .Some(ty) { args.push(", move host"); params.push(", move host: $ty") }
     if files { args.push(", directories"); params.push(", directories: Vec<Directory> = []") }
     out.push_str("  let i = new_in($args)\n")
     if many { out.push_str("  std.Vec.drain_with(move handles) { move h => h.release() }\n") }
@@ -410,8 +429,9 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let max = memory.max
     if extra > 0 { max = least(max + pages + extra, 65535) }
 
-    let linear = if p.shared { "linear " } else { "" }
+    let linear = if p.shared || p.host_state.is_some() { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
+    if p.host_state is .Some(ty) { out.push_str(", priv host: $ty") }
     for memory in p.shared_indices { out.push_str(", priv shared${p.handle_suffix(memory)}: ${p.owner()}SharedMemory") }
     for f in fields { out.push_str(", priv ${f.name}: i32") }
     let wasi = has_wasi(p, wasm)
@@ -452,7 +472,14 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let grouped = p.module.globals.len() > MAX_LETS
     let parts = if grouped { write_globals(mut out, p.module, wasm, p.imports) } else { 0u64 }
     out.push_str("/// Creates an instance with its data in place and its initializers run.")
-    out.push_str(if files { " It may use the files in `directories`.\npub fn new(directories: Vec<Directory> = []) -> Instance" } else { "\npub fn new() -> Instance" })
+    if files { out.push_str(" It may use the files in `directories`.") }
+    out.push_str("\npub fn new(")
+    if p.host_state is .Some(ty) {
+        out.push_str("move host: $ty")
+        if files { out.push_str(", ") }
+    }
+    if files { out.push_str("directories: Vec<Directory> = []") }
+    out.push_str(") -> Instance")
     let asks = Needs {}
     if p.module.start is .Some(func) { asks = asks.and(p.asks.func(func)) }
     if initializer is .Some(func) { asks = asks.and(p.asks.func(func)) }
@@ -465,6 +492,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if !p.shared { write_sizes(mut out, p.module, p.imports, false) }
     let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
     out.push_str(if memory.host || p.shares(0) { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
+    if p.host_state.is_some() { out.push_str(", host: move host") }
     for memory in p.shared_indices {
         let id = p.handle_suffix(memory)
         out.push_str(", shared$id: owner$id.share()")
@@ -555,10 +583,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     }
     if p.shared && !p.data_files.is_empty() { write_install_data(mut out, p, wasm) }
     if p.module.heap { out.push_str(HOLDERS) }
-    if p.shared {
-        out.push_str("/// Closes this instance and releases its share of the memory.\npub fn close_instance(move i: Instance)")
-        out.push_str(if files { " needs { std.sys.Fs } { close_files(mut i); release_instance(move i) }\n" } else { " { release_instance(move i) }\n" })
-    }
+    if p.shared || p.host_state.is_some() { write_instance_api(mut out, p, files) }
     // The script harness reads the exports after memory_pages, whatever the layout.
     if p.shares(0) {
         out.push_str("\n/// Current size of the shared memory in 64 KiB pages.\npub fn memory_pages(i: Instance) -> i32 { i.g.shared.pages() }\n")
@@ -696,6 +721,9 @@ priv fn initializer_of(m: Module, wasm: [u8]) -> Option<u32> {
 
 priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer: Option<u32>, wasi: bool) {
     let reserved = reserved_names(p, wasi)
+    if p.host_state is .Some(ty) {
+        for name in [ty.clone(), "data", "with_data_mut", "into_data"] { let _ = reserved.insert(hash_of(name)) }
+    }
     for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
     if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
     let taken: Set<str> = Set.new()
@@ -826,6 +854,10 @@ fn has_imports(p: Plan, wasm: [u8]) -> bool {
 
 fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     out.push_str("// What this module expects from its host. Fill it in; wasm2blood does not overwrite this file.\nnamespace ${p.name}\n")
+    if p.host_state is .Some(ty) {
+        out.push_str("\n// Pass this value to new. Host functions can read and update g.host.\n")
+        out.push_str("// Use a linear struct for resources that the caller must reclaim with into_data.\npub struct $ty {}\n")
+    }
     if p.shared {
         for memory in p.shared_indices { out.push_str("\n// Memory $memory is shared through g.shared${p.handle_suffix(memory)}.") }
         if !p.shares(0) { out.push_str(" The argument m is the private memory 0.") }
@@ -933,6 +965,19 @@ const KEYWORDS: str = " _ all as assert break buf bundle catch const continue co
 /// Bytes in an identifier: what Blood allows, and what is kept of a longer name to leave room for a number.
 const LONGEST: u64 = 128
 const SHORTENED: u64 = 100
+
+/// The type name goes straight into both the generated package and the editable stub.
+fn check_host_state(name: str, p: Plan, wasm: [u8]) fails { Error } {
+    if name.is_empty() || name.len() > LONGEST || name.byte(0) < 'A' || name.byte(0) > 'Z' || plain(name) != name {
+        fail Error { message: "--host-state expects a local Blood type name such as HostState (uppercase first, ASCII letters, digits and _, at most $LONGEST characters)" }
+    }
+    let reserved = reserved_names(p, has_wasi(p, wasm))
+    for text in [ATOMICS, OBJECTS, WASI, WASI_FILES] { reserve_after(mut reserved, text, "const ") }
+    for ty in ["Vec", "Option", "Result", "Map", "Set", "Box", "Copy"] { let _ = reserved.insert(hash_of(ty)) }
+    if is_generated_name(name) || reserved.contains(hash_of(name)) {
+        fail Error { message: "--host-state: $name is reserved, choose another type name" }
+    }
+}
 
 /// Keep the usual suffix while it fits. If several names have the same
 /// prefix, the counter ensures that shortening still makes progress.

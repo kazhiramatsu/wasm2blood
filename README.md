@@ -78,6 +78,8 @@ wasm2blood mylib.wasm -o vendor/mylib --strict
 
 The generated package exposes the module’s exports. If it imports functions from your application, fill in the stubs in `vendor/mylib/imports.blood`. Regenerating the package preserves your [host bindings](docs/usage.md#instances-and-imports).
 
+If those functions need to keep a buffer, a cache or a file handle between calls, add [`--host-state HostState`](docs/usage.md#host-state). Define the fields in `imports.blood`, pass the value to `new` and use `g.host` in the imports. Each instance owns its state.
+
 ### Built with wasm2blood
 
 | Project | What it does |

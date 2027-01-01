@@ -6,6 +6,8 @@ Use `wasm2blood bank.wasm --shared -o bank` to let Blood workers use the same li
 
 The [counter example in the README](../README.md#threads) shows the module and its caller. The exported function atomically increments the counter at byte zero and returns the old value.
 
+With [`--host-state TYPE`](usage.md#host-state), each worker also owns its host state. Use `new(move state)` or `new_in(memory, move state)`. Where the examples call `close_instance(move i)`, call `into_data(move i)` to release the memory shares and recover that worker's state.
+
 ## Sharing one memory across packages
 
 To use one memory in different modules, generate one package with `--shared` and name it in the others. For example, put these three packages and your application in the same Blood workspace.

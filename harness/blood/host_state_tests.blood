@@ -1,0 +1,125 @@
+namespace harness
+
+test "host state survives start, reactor initialization and indirect calls with an owned file" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("host_state")?
+        let path = t.assemble("$dir/meter", r#"(module
+            (type $t (func (param i32) (result i32)))
+            (import "env" "add" (func $add (type $t)))
+            (memory 1)
+            (table 1 funcref)
+            (elem (i32.const 0) $add)
+            (func $start (drop (call $add (i32.const 1))))
+            (start $start)
+            (func (export "_initialize") (drop (call $add (i32.const 2))))
+            (func (export "data") (param i32) (result i32)
+                (call_indirect (type $t) (local.get 0) (i32.const 0)))
+            (export "into_data" (func $add))
+            (export "with_data_mut" (func $add))
+            (export "Ledger" (func $add)))"#)?
+        let lib = Library { module: "meter", options: ["--host-state", "Ledger", "--fs-import", "env:add"] }
+        run(program(t.converter(), [path, "-o", "$dir/meter"]).with(lib.options))?
+        let file = "$dir/meter/imports.blood"
+        assert read_text(file)?.contains("pub struct Ledger {}")
+        let host = r#"namespace meter
+pub linear struct Ledger { total: i32, file: std.os.Fd }
+pub fn ledger(total: i32, move file: std.os.Fd) -> Ledger { Ledger { total, file } }
+pub fn recover(move value: Ledger) -> (i32, std.os.Fd) {
+  let Ledger { total, file } = move value
+  (total, file)
+}
+priv fn import_env_add(mut m: [u8], mut g: G, n: i32) -> i32 needs { std.sys.Fs } {
+  g.host.total += n
+  m[0] = g.host.total.to_u8()
+  g.host.total
+}
+"#
+        write_text(file, host)?
+        let body = r#"
+  let file = std.sys.Fs.open("FIXTURES/words.zst", .Read)?
+  let i = meter.new(meter.ledger(10, move file))
+  assert meter.data(i).total == 13
+  meter.with_data_mut(mut i) { mut state => state.total *= 2 }
+  assert meter.data_(mut i, 4) == 30
+  assert meter.into_data_(mut i, 1) == 31
+  assert meter.with_data_mut_(mut i, 1) == 32
+  assert meter.Ledger_(mut i, 1) == 33
+  assert meter.read_bytes(i, 0, 1) == [33u8]
+  let (total, recovered) = meter.recover(meter.into_data(move i))
+  defer std.sys.Fs.close_quiet(move recovered)
+  assert total == 33
+  let bytes = std.bytes.Bytes.new()
+  let _ = std.sys.Fs.read_at(recovered, 0, 1, mut bytes)?
+  assert bytes.len() == 1
+"#
+        // build_app regenerates the library over the host implementation.
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+        assert read_text(file)? == host
+    }
+}
+
+test "instances sharing memory keep independent host state and WASI directories" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("host_shared")?
+        let wat = read_text(t.fixture("files.wat"))?.replace("(memory (export \"memory\") 1)", r#"
+  (import "env" "tick" (func $tick (result i32)))
+  (memory (export "memory") 1 2 shared)
+  (export "tick" (func $tick))"#)
+        let _ = t.assemble("$dir/files", wat)?
+        make_dir("$dir/files")?
+        write_text("$dir/files/imports.blood", r#"namespace files
+pub struct Counter { value: i32 }
+priv fn import_env_tick(mut g: G) -> i32 {
+  g.host.value += 1
+  g.host.value
+}
+"#)?
+        let body = r#"
+  provide { files.Wasi.Nothing, std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("data")?
+    let a = files.new(files.Counter { value: 4 }, [files.Directory { name: "/", path: "data", writable: true }])
+    let h = files.memory_handle(a)
+    let b = files.new_in(h, files.Counter { value: 40 })
+    h.release()
+    assert files.tick(mut a) == 5 && files.tick(mut b) == 41
+    assert open(mut a, 3, "log", 9) == 4
+    assert files.close(mut b, 4) == 8
+    // Leave the file open in a. Returning the counter also closes the guest's file.
+    let first = files.into_data(move a)
+    assert first.value == 5
+    assert files.read_bytes(b, 0, 3) == b"log"
+    assert files.tick(mut b) == 42
+    let second = files.into_data(move b)
+    assert second.value == 42
+  }
+"#
+        let lib = Library { module: "files", options: ["--shared", "--host-state", "Counter"] }
+        let helpers = FILE_HELPERS.replace("files.bytes(i,", "files.read_bytes(i,")
+        run(program(t.build_app(dir, lib, helpers, body, "")?, []))?
+    }
+}
+
+test "host state is opt-in and only a local type name can enter generated code" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("host_type")?
+        let path = t.assemble("$dir/plain", r#"(module (func (export "data")))"#)?
+        let ordinary = t.translate(path, [])?
+        assert ordinary.ok && ordinary.file("imports.blood").is_empty()
+        assert ordinary.file("lib.blood").contains("pub fn data(mut i: Instance)")
+        assert !ordinary.file("lib.blood").contains("into_data")
+        let lib = Library { module: "plain", options: ["--host-state", "Request"] }
+        let body = "  let i = plain.new(plain.Request {})\n  plain.data_(mut i)\n  let _ = plain.into_data(move i)\n"
+        run(program(t.build_app(dir, lib, "", body, "")?, []))?
+        let before = read_text("$dir/plain/lib.blood")?
+        let long = "A"
+        for _ in 0..128 { long.push("b") }
+        for ty in ["not_a_type", "Foo.bar", "State<i32>", "State }\nfn bad() {", "G", "Instance", "Vec", long] {
+            let bad = finish(program(t.converter(), [path.clone(), "-o", "$dir/plain", "--host-state", ty.clone()]))?
+            assert !bad.ok && bad.err.contains("--host-state")
+        }
+        assert read_text("$dir/plain/lib.blood")? == before
+    }
+}

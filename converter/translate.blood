@@ -26,6 +26,8 @@ pub struct Options {
     /// Collect garbage as often as possible.
     collect_often: bool
     fs_import: Option<str> = .None
+    /// Name of a host-defined type in the output package.
+    host_state: Option<str> = .None
     threads: u64
 }
 
@@ -207,7 +209,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let imports = import_names(m, wasm)
     Plan {
         module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
-        shared_with: options.shared_with.clone(), shared_indices
+        shared_with: options.shared_with.clone(), shared_indices, host_state: options.host_state.clone()
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
     }
@@ -258,7 +260,7 @@ priv fn all_jobs(p: Plan, wasm: [u8]) -> Jobs {
     all.add(.Manifest, 1024)
     if has_wasi(p, wasm) { all.add(.Wasi, 1024) }
     if has_callbacks(p, wasm) { all.add(.Callbacks, 1024) }
-    if has_imports(p, wasm) { all.add(.Imports, 1024) }
+    if p.host_state.is_some() || has_imports(p, wasm) { all.add(.Imports, 1024) }
     all
 }
 
@@ -414,6 +416,7 @@ fn translate(wasm: [u8], options: Options, dir: str) -> Report needs { std.sys.F
     let choice = choose_allocator(m, wasm, calls, options)?
     let note = choice.note.clone()
     let plan = make_plan(move m, wasm, calls, options, move choice, move shared_indices)?
+    if plan.host_state is .Some(name) { check_host_state(name, plan, wasm)? }
 
     let all = all_jobs(plan, wasm)
     let queue = Queue.new(all.jobs.len())

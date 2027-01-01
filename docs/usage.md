@@ -86,6 +86,62 @@ When you build your program, `blood build --release --lto thin` is worth a try. 
 
 `wasm2blood --help` lists all options.
 
+## Host state
+
+Use `--host-state TYPE` when host functions need to remember something across calls. For example, this module calls a host counter once during initialization and again when you call `next`.
+
+```wat
+(module
+  (import "env" "tick" (func $tick (result i32)))
+  (func $init (drop (call $tick)))
+  (start $init)
+  (export "next" (func $tick)))
+```
+
+Save it as `counter.wat`, then run
+
+```sh
+wasm-tools parse counter.wat -o counter.wasm
+wasm2blood counter.wasm -o counter --host-state Counter
+```
+
+Fill in `counter/imports.blood`. The converter creates the empty type and the function stub on the first run. If this file already exists, add the type yourself. Choose a local Blood type name starting with an uppercase letter, using up to 128 ASCII letters, digits and underscores.
+
+```blood
+namespace counter
+
+pub struct Counter { value: i32 }
+
+priv fn import_env_tick(mut m: [u8], mut g: G) -> i32 {
+  g.host.value += 1
+  g.host.value
+}
+```
+
+In the [calling package](#translate-a-module), give each instance its own initial value.
+
+```blood
+let i = counter.new(counter.Counter { value: 10 })
+assert counter.data(i).value == 11
+counter.with_data_mut(mut i) { mut state => state.value *= 2 }
+assert counter.next(mut i) == 23
+let final_state = counter.into_data(move i)
+assert final_state.value == 23
+```
+
+The API follows Wasmtime’s [`Store<T>`](https://docs.rs/wasmtime/latest/wasmtime/struct.Store.html#type-parameter-t) and [`Caller<T>`](https://docs.rs/wasmtime/latest/wasmtime/struct.Caller.html#method.data_mut). A Wasmtime store can hold many instances. Here the generated `Instance` owns one value, and host functions already receive the caller’s globals as `mut g: G`.
+
+| In Wasmtime | In the generated Blood package |
+|---|---|
+| `Store::new(engine, state)` followed by instantiation | `new(move state)` installs the value before the Wasm start function and the reactor's `_initialize`. |
+| `Caller::data` and `Caller::data_mut` | Read or update `g.host` in a host function. |
+| `Store::data` and `Store::data_mut` | `data(i)` borrows the value. `with_data_mut(mut i)` gives a closure exclusive access. |
+| `Store::into_data` | `into_data(move i)` consumes the instance and returns the owned value. |
+
+With this option, `Instance` is linear. Call `into_data` once, even if you only want to discard an ordinary value. For resources such as `std.os.Fd`, use a `pub linear struct` and define its constructor and cleanup function in the same namespace. The caller is responsible for the returned resources. See the [file ownership test](../harness/blood/host_state_tests.blood).
+
+With [shared memory](threads.md), pass the state after all memory handles in `new_in(memory, move state)`. Optional WASI directories come last in both constructors. `into_data` releases the instance's shares and closes any remaining WASI files, which requires `std.sys.Fs` for modules that can open files. Giving an instance host state grants no capabilities. Use `--fs-import` for a host function that needs file access.
+
 ## References
 
 The generated API represents function and host references as numbers. Zero represents a null reference for both types.
@@ -196,7 +252,7 @@ app.close_files(mut i)
 - The host rejects `..`, absolute names and symbolic links that lead outside the directory. Access is read-only unless you pass `writable: true`.
 - As files go through Blood's own service, `provide { std.sys.MemFs() }` keeps them in memory, for tests for example.
 - `close_files` closes what the module has left open. Without directories, there is nothing to close.
-- With [`--shared`](threads.md), pass directories to `new` or `new_in(memory, directories)` for each instance. Sharing bytes gives another instance no file descriptors or directory permissions. For modules that can open files, `close_instance(move i)` needs `std.sys.Fs` and closes any remaining files itself.
+- With [`--shared`](threads.md), pass directories to `new` or `new_in(memory, directories)` for each instance. Sharing bytes gives another instance no file descriptors or directory permissions. For modules that can open files, `close_instance(move i)` needs `std.sys.Fs` and closes any remaining files itself. With [host state](#host-state), `into_data(move i)` performs this cleanup.
 - The converter looks at every name on the way before it opens a file. If **another program** replaces a directory by a symbolic link in between, the module can get out. So do not give it directories that somebody else can write to whom you do not trust.
 - The time of the last access is always 0, and `fd_allocate` only makes a file longer, without reserving space.
 
