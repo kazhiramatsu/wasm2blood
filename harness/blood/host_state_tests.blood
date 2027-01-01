@@ -1,5 +1,36 @@
 namespace harness
 
+test "the host state example in the usage guide runs as written" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("host_guide")?
+        let guide = read_text(t.at("docs/usage.md"))?
+        let .Some((_, section)) = cut(guide, "## Host state\n") else { fail Failure { message: "missing host state example" } }
+        let .Some((_, module)) = cut(section, "```wat\n") else { fail Failure { message: "missing counter module" } }
+        let blocks = module.split("```blood\n")
+        let _ = t.assemble("$dir/counter", blocks[0].split("```")[0])?
+        make_dir("$dir/counter")?
+        write_text("$dir/counter/imports.blood", blocks[1].split("```")[0])?
+        let lib = Library { module: "counter", options: ["--host-state", "Counter"] }
+        run(program(t.build_app(dir, lib, "", blocks[2].split("```")[0], "")?, []))?
+    }
+}
+
+test "the host must consume an instance exactly once even when the state is empty" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("host_ownership")?
+        let path = t.assemble("$dir/guest", "(module)")?
+        run(program(t.converter(), [path, "-o", "$dir/guest", "--host-state", "HostState"]))?
+        let start = "namespace app\npub fn main() {\n  let i = guest.new(guest.HostState {})\n"
+        let missing = finish(t.prepare_workspace(dir, ["guest"], "$start  assert guest.memory_pages(i) == 0\n}\n")?)?
+        assert !missing.ok && missing.err.contains("linear")
+        let take = "  let _ = guest.into_data(move i)\n"
+        let twice = finish(t.prepare_workspace(dir, ["guest"], "$start$take$take}\n")?)?
+        assert !twice.ok && twice.err.contains("move")
+    }
+}
+
 test "host state survives start, reactor initialization and indirect calls with an owned file" {
     provide { Machine } {
         let t = tools()
