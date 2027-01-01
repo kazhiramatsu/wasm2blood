@@ -779,11 +779,50 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
     }
 }
 
+/// Thresholds for compacting a sparse `call_indirect` table into a dense `match`.
+const SPARSE_TARGETS: u64 = 8
+const MAX_DISPATCH_BYTES: u64 = 48 << 10
+/// Printable ASCII tags `33..=255` skipping `"`, `$` and `\`, leaving `32` (`' '`) for empty slots.
+const MAX_U8_TAGS: u64 = 220
+/// Contiguous `u16` tags starting at `0x2021`, with `0x2020` (`"  "`) for empty slots.
+const MAX_U16_TAGS: u64 = 57000
+const EMPTY_U8_TAG: u8 = 32u8
+const EMPTY_U16_TAG: u16 = 0x2020u16
+
+priv fn dense_u8_tag(k: u32) -> u8 {
+    let t = 33u32 + k
+    if t >= 34u32 { t += 1u32 }
+    if t >= 36u32 { t += 1u32 }
+    if t >= 92u32 { t += 1u32 }
+    t.to_u8()
+}
+
+priv fn write_map_byte(mut out: std.bytes.Bytes, b: u8) {
+    if b >= 32u8 && b <= 126u8 && b != 34u8 && b != 36u8 && b != 92u8 {
+        out.push_byte(b)
+    } else {
+        out.push_str("\\x")
+        out.push_hex(b.to_u64(), 2, .Lower)
+    }
+}
+
+priv fn write_dispatch_call(mut out: std.bytes.Bytes, p: Plan, t: FuncType, func: u32) {
+    out.push_str(if func < p.module.imported() { "f" } else { "x" })
+    out.push_u64(func.to_u64())
+    out.push_str(if func < p.module.imported() { "(mut w, mut g" } else { "(move w, mut g" })
+    if p.asks.func(func).collects { out.push_str(", sp") }
+    write_arguments(mut out, t)
+    out.push_str(if p.asks.func(func).throws { ")?\n" } else { ")\n" })
+}
+
 /// `call_indirect` as a `match` over the table, which the compiler turns into a jump table. The index comes last, so that
 /// the arguments are already where the called function wants them. If the table changes, the `match` is over all functions that may
-/// get into one, and takes a reference in place of an index.
+/// get into one, and takes a reference in place of an index. Sparse tables map indices to dense tags first so LLVM still builds a jump table.
 priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let choices: Vec<Entry> = []
+    let targets: Vec<u32> = []
+    let entry_tags: Vec<u32> = []
+    let seen_tag: Vec<u32> = []
     for way in p.live.indirect {
         let t = p.module.types[way >> 1]
         if t.unsupported { continue }
@@ -797,17 +836,86 @@ priv fn write_dispatchers(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         out.push_str(if asks.throws { ", index)? }\n" } else { ", index) }\n" })
         if way < p.outlined_tables.len() && p.outlined_tables[way] { out.push_str("@inline(never) ") }
         write_signature(mut out, p.module, if way & 1 == 0 { "xci" } else { "xcr" }, .Some(way >> 1), "move w", "", ", index: i32", t, asks)
-        out.push_str("\n  match index {\n")
         p.module.choices(way, mut choices)
-        for e in choices {
-            out.push_str("    ")
-            out.push_u64(e.index.to_u64())
-            out.push_str(if e.func < p.module.imported() { "i32 => f" } else { "i32 => x" })
-            out.push_u64(e.func.to_u64())
-            out.push_str(if e.func < p.module.imported() { "(mut w, mut g" } else { "(move w, mut g" })
-            if p.asks.func(e.func).collects { out.push_str(", sp") }
-            write_arguments(mut out, t)
-            out.push_str(if p.asks.func(e.func).throws { ")?\n" } else { ")\n" })
+        let span = if choices.is_empty() { 0u64 } else { choices[choices.len() - 1].index.to_u64() - choices[0].index.to_u64() + 1u64 }
+        let dense = false
+        if choices.len() >= SPARSE_TARGETS && span > choices.len() * 2u64 && span <= MAX_DISPATCH_BYTES {
+            if seen_tag.is_empty() { seen_tag = Vec.filled(p.module.funcs.len(), 0u32) }
+            targets.clear()
+            entry_tags.clear()
+            entry_tags.reserve(choices.len())
+            for e in choices {
+                let tag = seen_tag[e.func]
+                if tag == 0u32 {
+                    targets.push(e.func)
+                    tag = targets.len().to_u32()
+                    seen_tag[e.func] = tag
+                }
+                entry_tags.push(tag - 1u32)
+            }
+            for func in targets { seen_tag[func] = 0u32 }
+            let unique = targets.len()
+            let use_u8 = unique >= SPARSE_TARGETS && unique <= MAX_U8_TAGS
+            let use_u16 = !use_u8 && unique >= SPARSE_TARGETS && unique <= MAX_U16_TAGS && span * 2u64 <= MAX_DISPATCH_BYTES
+            if use_u8 || use_u16 {
+                dense = true
+                let min = choices[0].index
+                out.push_str("\n  let map: [u8] = b\"")
+                let pos = min.to_u64()
+                for k in 0..choices.len() {
+                    let at = choices[k].index.to_u64()
+                    while pos < at {
+                        out.push_byte(EMPTY_U8_TAG)
+                        if use_u16 { out.push_byte(EMPTY_U8_TAG) }
+                        pos += 1u64
+                    }
+                    if use_u8 {
+                        write_map_byte(mut out, dense_u8_tag(entry_tags[k]))
+                    } else {
+                        let v = EMPTY_U16_TAG.to_u32() + 1u32 + entry_tags[k]
+                        write_map_byte(mut out, (v & 255u32).to_u8())
+                        write_map_byte(mut out, (v >> 8u32).to_u8())
+                    }
+                    pos += 1u64
+                }
+                out.push_str("\"\n  let i: u64 = index.to_u32().wrapping_sub(")
+                out.push_u64(min.to_u64())
+                out.push_str("u32).to_u64()\n")
+                if use_u8 {
+                    out.push_str("  let tag: u8 = if i < ")
+                    out.push_u64(span)
+                    out.push_str("u64 { map[i] } else { ")
+                    out.push_u64(EMPTY_U8_TAG.to_u64())
+                    out.push_str("u8 }\n  match tag {\n")
+                    for k in 0..unique {
+                        out.push_str("    ")
+                        out.push_u64(dense_u8_tag(k.to_u32()).to_u64())
+                        out.push_str("u8 => ")
+                        write_dispatch_call(mut out, p, t, targets[k])
+                    }
+                } else {
+                    out.push_str("  let tag: u16 = if i < ")
+                    out.push_u64(span)
+                    out.push_str("u64 { std.bytes.load_u16_le(map, i << 1u64) } else { ")
+                    out.push_u64(EMPTY_U16_TAG.to_u64())
+                    out.push_str("u16 }\n  match tag {\n")
+                    for k in 0..unique {
+                        out.push_str("    ")
+                        out.push_u64(EMPTY_U16_TAG.to_u64() + 1u64 + k)
+                        out.push_str("u16 => ")
+                        write_dispatch_call(mut out, p, t, targets[k])
+                    }
+                }
+            }
+        }
+        if !dense {
+            out.push_str("\n  match index {\n")
+            for e in choices {
+                out.push_str("    ")
+                out.push_u64(e.index.to_u64())
+                out.push_str("i32 => ")
+                write_dispatch_call(mut out, p, t, e.func)
+            }
         }
         out.push_str("    _ => { assert false")
         if t.results > 0 {

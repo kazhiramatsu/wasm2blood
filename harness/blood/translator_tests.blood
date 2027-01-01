@@ -581,6 +581,81 @@ test "huge circles of tail calls stay calls" {
     }
 }
 
+// Sparse indirect-call tables compact into dense lookup maps (u8 and u16) while dense or tiny tables stay direct.
+test "sparse indirect tables compact into dense dispatch" {
+    provide { Machine } {
+        let t = tools()
+        // 1. Sparse u8 table with 10 unique targets, one duplicate entry and a wrong-type hole.
+        let dir8 = t.scratch("sparse_u8")?
+        let wat8 = "(module (type $$t (func (param i32) (result i32))) (type $$other (func)) (table 100 funcref)\n"
+        wat8.push("  (func $$other (type $$other))\n")
+        for k in 0..10 {
+            wat8.push("  (func $$f$k (type $$t) (i32.add (local.get 0) (i32.const ${(k + 1) * 10})))\n")
+        }
+        wat8.push("  (elem (i32.const 15) $$other)\n")
+        for k in 0..10 { wat8.push("  (elem (i32.const ${5 + k * 9}) $$f$k)\n") }
+        wat8.push("  (elem (i32.const 92) $$f0)\n")
+        wat8.push("  (func (export \"call_it\") (param i32 i32) (result i32) (call_indirect (type $$t) (local.get 1) (local.get 0))))\n")
+        let wasm8 = t.assemble("$dir8/sparse_u8", wat8)?
+        let lib8 = t.translate(wasm8, [])?.file("lib.blood")
+        assert lib8.contains("let map: [u8] = b\"") && lib8.contains("let tag: u8 = ") && !lib8.contains("match index {")
+        let app8 = t.build_app(dir8, library("sparse_u8"), "", r#"
+  let args = std.os.args()
+  let idx = std.num.parse_i64(args[0]) catch { _ => -99i64 }
+  let i = sparse_u8.new()
+  let r = sparse_u8.call_it(mut i, idx.to_i32(), 3i32)
+  std.sys.Stdio.write_out("$r\n")?
+"#, ", std.sys.Env")?
+        for k in 0..10 {
+            assert output(program(app8, ["${5 + k * 9}"]))? == "${3 + (k + 1) * 10}\n"
+        }
+        assert output(program(app8, ["92"]))? == "13\n"
+        for bad in ["0", "4", "6", "15", "93", "-1"] {
+            let res = finish(program(app8, [bad.clone()]))?
+            assert !res.ok
+        }
+
+        // 2. Sparse u16 table with 225 unique targets (> MAX_U8_TAGS).
+        let dir16 = t.scratch("sparse_u16")?
+        let wat16 = "(module (type $$t (func (result i32))) (table 700 funcref)\n"
+        for k in 0..225 {
+            wat16.push("  (func $$f$k (type $$t) (i32.const ${1000 + k}))\n")
+            wat16.push("  (elem (i32.const ${10 + k * 3}) $$f$k)\n")
+        }
+        wat16.push("  (func (export \"call_it\") (param i32) (result i32) (call_indirect (type $$t) (local.get 0))))\n")
+        let wasm16 = t.assemble("$dir16/sparse_u16", wat16)?
+        let lib16 = t.translate(wasm16, [])?.file("lib.blood")
+        assert lib16.contains("std.bytes.load_u16_le(map, i << 1u64)") && lib16.contains("let tag: u16 = ")
+        let app16 = t.build_app(dir16, library("sparse_u16"), "", r#"
+  let args = std.os.args()
+  let idx = std.num.parse_i64(args[0]) catch { _ => -99i64 }
+  let i = sparse_u16.new()
+  let r = sparse_u16.call_it(mut i, idx.to_i32())
+  std.sys.Stdio.write_out("$r\n")?
+"#, ", std.sys.Env")?
+        for k in [0u64, 1, 90, 91, 219, 220, 224] {
+            assert output(program(app16, ["${10 + k * 3}"]))? == "${1000 + k}\n"
+        }
+        for bad in ["9", "11", "683", "-1"] {
+            let res = finish(program(app16, [bad.clone()]))?
+            assert !res.ok
+        }
+
+        // 3. Dense table (10 contiguous slots) and tiny sparse table (4 slots) keep direct `match index`.
+        let dense_wat = "(module (type $$t (func (result i32))) (table 10 funcref)\n"
+        for k in 0..10 { dense_wat.push("  (func $$f$k (type $$t) (i32.const $k)) (elem (i32.const $k) $$f$k)\n") }
+        dense_wat.push("  (func (export \"f\") (param i32) (result i32) (call_indirect (type $$t) (local.get 0))))\n")
+        let dense_lib = t.translate(t.assemble("${t.scratch("dense_tbl")?}/m", dense_wat)?, [])?.file("lib.blood")
+        assert dense_lib.contains("match index {") && !dense_lib.contains("let map:")
+
+        let tiny_wat = "(module (type $$t (func (result i32))) (table 110 funcref)\n"
+        for k in 0..4 { tiny_wat.push("  (func $$f$k (type $$t) (i32.const $k)) (elem (i32.const ${5 + k * 30}) $$f$k)\n") }
+        tiny_wat.push("  (func (export \"f\") (param i32) (result i32) (call_indirect (type $$t) (local.get 0))))\n")
+        let tiny_lib = t.translate(t.assemble("${t.scratch("tiny_tbl")?}/m", tiny_wat)?, [])?.file("lib.blood")
+        assert tiny_lib.contains("match index {") && !tiny_lib.contains("let map:")
+    }
+}
+
 // The run that applies them takes long, so it does not start for every change of what they patch.
 test "known mistakes can still be made" {
     provide { Machine } {
