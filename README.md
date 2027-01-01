@@ -190,6 +190,8 @@ Across [eight CI workloads](https://github.com/kazhiramatsu/wasm2blood/blob/kpi/
 
 These figures cover execution. Building large generated packages can take considerably more time and memory. See [all benchmarks](docs/performance.md) for the default-mode comparison, native code, other runtimes and build costs.
 
+In a separate [TypeScript benchmark](https://github.com/kazhiramatsu/blood-tsrs/blob/main/BENCHMARKS.md#wasmer-and-wasmtime-results), the generated tsrs checker took **58.0% of Wasmer's time and 75.2% of Wasmtime's time on ARM64**. On x64 the figures were **59.2% and 71.3%**. All three used the same tsrs 7.1.0 Wasm. These are geometric means over four full checks on one logical CPU. Timing includes process startup and excludes compilation. The native Rust release was fastest on both CPUs.
+
 ## Compatibility & Limitations
 
 wasm2blood reads binary WebAssembly modules. It supports [WASI Preview 1](docs/usage.md#wasi) with a 32-bit memory 0. Sockets, `proc_raise` and WebAssembly components are unsupported. Check the [official test results](docs/compatibility.md#official-test-suite) and [known limits](docs/compatibility.md#known-limits) before choosing a mode.

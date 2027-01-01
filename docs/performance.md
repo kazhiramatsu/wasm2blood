@@ -2,7 +2,9 @@
 
 [Back to wasm2blood](../README.md)
 
-On our eight workloads, the generated code ran faster, used less peak memory and executed fewer instructions than both modes of [wasm2go v0.9.1](https://github.com/goccy/wasm2go/tree/v0.9.1). Its `-pure` mode writes Go source. Its default mode runs the Go compiler during translation and keeps its output as assembly. See the [blood-tsrs measurements](https://github.com/kazhiramatsu/blood-tsrs/blob/main/BENCHMARKS.md#one-check-on-one-logical-cpu) for a separate comparison with a native Rust executable.
+On our eight workloads, the generated code ran faster, used less peak memory and executed fewer instructions than both modes of [wasm2go v0.9.1](https://github.com/goccy/wasm2go/tree/v0.9.1). Its `-pure` mode writes Go source. Its default mode runs the Go compiler during translation and keeps its output as assembly.
+
+The separate [blood-tsrs benchmark](https://github.com/kazhiramatsu/blood-tsrs#performance) compares a TypeScript checker built with wasm2blood, Wasmer LLVM and Wasmtime against the native Rust release. All three Wasm hosts use the same published module. Each check starts a process on one logical CPU. The [method](https://github.com/kazhiramatsu/blood-tsrs/blob/main/BENCHMARKS.md#comparing-wasmer-and-wasmtime) explains which costs enter the timing and how the hosts differ.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kazhiramatsu/wasm2blood/kpi/comparison-dark.svg">
