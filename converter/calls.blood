@@ -301,6 +301,25 @@ fn break_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<boo
     chosen
 }
 
+/// Keep heavy or calling arms out of large indirect dispatchers so their register saves
+/// and stack frames are not hoisted onto tiny leaf arms. Small leaf arms stay inline.
+const LARGE_DISPATCH: u64 = 16
+const SMALL_LEAF: u32 = 128
+
+fn outline_heavy_table_entries(g: Calls, m: Module, live: Live, cut: Vec<u32>, mut outlined: Vec<bool>) {
+    let choices: Vec<Entry> = []
+    for way in live.indirect {
+        m.choices(way, mut choices)
+        if choices.len() < LARGE_DISPATCH { continue }
+        for e in choices {
+            if e.func < m.imported() || cut.contains(e.func) || g.sites[e.func] > 1 { continue }
+            if g.start(e.func) != 0 || size_of(m, e.func) > SMALL_LEAF {
+                outlined[e.func] = true
+            }
+        }
+    }
+}
+
 /// The indirect calls whose dispatchers are to be kept out of line for the same reason: those from which small functions
 /// alone lead to another call through the table, which might be one of the same type.
 fn break_table_circles(g: Calls, m: Module, live: Vec<bool>, cut: Vec<u32>) -> Vec<bool> {

@@ -581,6 +581,41 @@ test "huge circles of tail calls stay calls" {
     }
 }
 
+// Large dispatchers outline heavy or calling targets (with at most one direct site) while keeping tiny leaves inline.
+test "large dispatchers outline only heavy or calling arms" {
+    provide { Machine } {
+        let t = tools()
+        let wat = "(module (type $$t (func (param i32) (result i32))) (table 20 funcref)\n"
+        // func 0: helper called by calling arm
+        wat.push("  (func $$helper (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))\n")
+        // funcs 1..15: 15 tiny leaf arms (must stay inline, not @inline(never))
+        for k in 0..15 {
+            wat.push("  (func $$leaf$k (type $$t) (i32.add (local.get 0) (i32.const $k)))\n")
+            wat.push("  (elem (i32.const $k) $$leaf$k)\n")
+        }
+        // func 16: calling arm with 0 direct sites (must be @inline(never))
+        wat.push("  (func $$caller (type $$t) (call $$helper (local.get 0))) (elem (i32.const 15) $$caller)\n")
+        // func 17: calling arm with 1 direct site (must be @inline(never), not forced @inline(always))
+        wat.push("  (func $$caller1 (type $$t) (call $$helper (i32.add (local.get 0) (i32.const 2)))) (elem (i32.const 16) $$caller1)\n")
+        // func 18: calling arm with 2 direct sites (must NOT be outlined so direct callers can inline)
+        wat.push("  (func $$caller2 (type $$t) (call $$helper (i32.add (local.get 0) (i32.const 3)))) (elem (i32.const 17) $$caller2)\n")
+        // func 19: large leaf arm (> 128 bytes of Wasm, 0 calls -> must be @inline(never))
+        let big = "(local.get 0)"
+        for _ in 0..60 { big = "(i32.add $big (i32.const 1))" }
+        wat.push("  (func $$bigleaf (type $$t) $big) (elem (i32.const 18) $$bigleaf)\n")
+        // export drives direct calls + indirect call
+        wat.push("  (func (export \"run\") (param i32 i32) (result i32) (i32.add (call $$caller1 (local.get 0)) (i32.add (call $$caller2 (local.get 0)) (i32.add (call $$caller2 (local.get 1)) (call_indirect (type $$t) (local.get 0) (local.get 1)))))))\n")
+        let wasm = t.assemble("${t.scratch("sel_outline")?}/m", wat)?
+        let out = t.translate(wasm, [])?
+        let code = out.file("code_0.blood")
+        assert !code.contains("@inline(never) @overflow(wrap)\npriv fn x1(")
+        assert code.contains("@inline(never) @overflow(wrap)\npriv fn x16(")
+        assert code.contains("@inline(never) @overflow(wrap)\npriv fn x17(")
+        assert !code.contains("@inline(never) @overflow(wrap)\npriv fn x18(")
+        assert code.contains("@inline(never) @overflow(wrap)\npriv fn x19(")
+    }
+}
+
 // The run that applies them takes long, so it does not start for every change of what they patch.
 test "known mistakes can still be made" {
     provide { Machine } {

@@ -185,6 +185,7 @@ priv fn has_vector(m: Module) -> bool {
 priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move choice: Choice, move shared_indices: Vec<u32>) -> Plan fails { Error } {
     let live = find_live(g, m, choice.family.funcs())
     let outlined = break_circles(g, m, live.funcs, choice.family.funcs())
+    outline_heavy_table_entries(g, m, live, choice.family.funcs(), mut outlined)
     let outlined_tables = break_table_circles(g, m, live.funcs, choice.family.funcs())
     let inlined = find_inlined(g, m, live.funcs, outlined, choice.family.funcs())
     let through_f = find_through_f(g, m, live.funcs, choice.family.funcs())
