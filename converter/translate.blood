@@ -32,6 +32,7 @@ pub struct Options {
 }
 
 pub struct Report {
+    forwarded: u64 = 0
     functions: u64
     dead: u64
     imports: u64
@@ -268,7 +269,7 @@ priv fn all_jobs(p: Plan, wasm: [u8]) -> Jobs {
 pub struct Skipped { func: u32, why: Reason }
 
 /// What one thread did.
-priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, allocations: u64 }
+priv struct Outcome { bytes: u64, skipped: Vec<Skipped>, error: Option<str>, allocations: u64, forwarded: u64 = 0 }
 
 /// Carries out jobs until there are none left.
 priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> Outcome needs { std.sys.Fs } {
@@ -305,6 +306,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
         if done.error is .Some(_) { break }
     }
     done.allocations = std.perf.heap_allocs() - before
+    done.forwarded = lower.accumulator.forwarded
     done
 }
 
@@ -367,6 +369,9 @@ priv fn write_code(mut lower: Lower, mut emit: Emit, p: Plan, wasm: [u8], funcs:
 
 /// Writes what `lower` has made, in a form that is not too deep for Blood.
 priv fn write_body(mut lower: Lower, mut emit: Emit, p: Plan, func: u32, body: ListId) {
+    if !p.shared && !p.module.wide && !p.module.heap && !p.exceptions && lower.scalar_loads > 1 {
+        lower.forward_loads(body)
+    }
     emit.reads_zeros = lower.reads_zeros
     let as_is = !p.state_machines && !p.restructure
     if as_is && emit.function(lower.ir, p.module, func, lower.locals, body, false) { return }
@@ -432,6 +437,7 @@ priv fn report(p: Plan, wasm: [u8], options: Options, outcomes: Vec<Outcome>, mo
     for o in outcomes {
         if o.error is .Some(message) { fail Error { message: message.clone() } }
         r.bytes += o.bytes
+        r.forwarded += o.forwarded
         for s in o.skipped { skipped.push(s) }
     }
     skipped.sort_by { a, b => a.func.cmp(b.func) }

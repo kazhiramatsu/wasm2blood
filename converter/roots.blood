@@ -185,7 +185,7 @@ priv fn Roots.read(mut r: Roots, ir: Arena, id: NodeId) {
 }
 
 /// Which of `a`, `b` and `c` are values, bits 0 to 2, and which are lists of values, bits 3 to 5.
-priv fn parts_of(n: Node) -> u32 {
+fn parts_of(n: Node) -> u32 {
     if n.kind >= 0x45 && n.kind <= 0xc4 { return if SIGNATURES[n.kind].count == 2 { 3 } else { 1 } }
     if n.kind >= 0x28 && n.kind <= 0x3e { return if n.kind >= 0x36 { 6 } else { 2 } }
     if n.kind >= VECTOR { return shape_at(n.kind).operands() }
