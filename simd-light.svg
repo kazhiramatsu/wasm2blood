@@ -32,34 +32,34 @@
 <text x="356.0" y="306.0" font-size="11" fill="#666666" text-anchor="middle">16</text>
 <line x1="408.0" y1="108.0" x2="408.0" y2="290.0" stroke="#e4e4e4" stroke-width="1"/>
 <text x="408.0" y="306.0" font-size="11" fill="#666666" text-anchor="middle">32</text>
-<line x1="135.1" y1="112.0" x2="135.1" y2="130.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(148.0 121.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, WAVM: 1.00</title></path>
-<path transform="translate(148.0 121.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, Wasmer: 1.00</title></path>
-<path transform="translate(150.6 121.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, Wasmtime: 1.04</title></path>
-<line x1="187.5" y1="138.0" x2="187.5" y2="156.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(220.9 147.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, WAVM: 2.64</title></path>
-<path transform="translate(306.7 147.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, Wasmer: 8.30</title></path>
-<path transform="translate(208.9 147.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, Wasmtime: 2.25</title></path>
-<line x1="149.9" y1="164.0" x2="149.9" y2="182.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(166.4 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, WAVM: 1.28</title></path>
-<path transform="translate(206.6 173.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, Wasmer: 2.18</title></path>
-<path transform="translate(159.5 173.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, Wasmtime: 1.17</title></path>
-<line x1="161.9" y1="190.0" x2="161.9" y2="208.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(136.4 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, WAVM: 0.86</title></path>
-<path transform="translate(198.0 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, Wasmer: 1.95</title></path>
-<path transform="translate(171.7 199.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, Wasmtime: 1.37</title></path>
-<line x1="166.1" y1="216.0" x2="166.1" y2="234.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(166.1 225.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, WAVM: 1.27</title></path>
-<path transform="translate(406.4 225.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, Wasmer: 31.30</title></path>
-<path transform="translate(170.8 225.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, Wasmtime: 1.36</title></path>
-<line x1="123.0" y1="242.0" x2="123.0" y2="260.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(166.3 251.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, WAVM: 1.28</title></path>
-<path transform="translate(184.8 251.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, Wasmer: 1.63</title></path>
-<path transform="translate(185.6 251.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, Wasmtime: 1.65</title></path>
-<line x1="122.9" y1="268.0" x2="122.9" y2="286.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(145.3 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, WAVM: 0.97</title></path>
-<path transform="translate(279.8 277.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, Wasmer: 5.79</title></path>
-<path transform="translate(149.7 277.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, Wasmtime: 1.02</title></path>
+<line x1="144.5" y1="112.0" x2="144.5" y2="130.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(148.3 121.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, WAVM: 1.00</title></path>
+<path transform="translate(148.2 121.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, Wasmer: 1.00</title></path>
+<path transform="translate(157.5 121.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>matmul Run time, Wasmtime: 1.14</title></path>
+<line x1="179.2" y1="138.0" x2="179.2" y2="156.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(226.1 147.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, WAVM: 2.83</title></path>
+<path transform="translate(304.3 147.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, Wasmer: 8.03</title></path>
+<path transform="translate(219.2 147.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Run time, Wasmtime: 2.58</title></path>
+<line x1="147.2" y1="164.0" x2="147.2" y2="182.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(164.8 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, WAVM: 1.25</title></path>
+<path transform="translate(206.2 173.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, Wasmer: 2.17</title></path>
+<path transform="translate(163.1 173.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Run time, Wasmtime: 1.22</title></path>
+<line x1="165.3" y1="190.0" x2="165.3" y2="208.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(143.7 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, WAVM: 0.94</title></path>
+<path transform="translate(195.2 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, Wasmer: 1.88</title></path>
+<path transform="translate(175.7 199.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Run time, Wasmtime: 1.45</title></path>
+<line x1="165.6" y1="216.0" x2="165.6" y2="234.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(165.8 225.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, WAVM: 1.27</title></path>
+<path transform="translate(405.4 225.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, Wasmer: 30.90</title></path>
+<path transform="translate(213.5 225.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>lines Run time, Wasmtime: 2.39</title></path>
+<line x1="119.2" y1="242.0" x2="119.2" y2="260.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(166.5 251.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, WAVM: 1.28</title></path>
+<path transform="translate(202.4 251.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, Wasmer: 2.07</title></path>
+<path transform="translate(188.8 251.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Run time, Wasmtime: 1.72</title></path>
+<line x1="122.2" y1="268.0" x2="122.2" y2="286.0" stroke="#191919" stroke-width="2.5"/>
+<path transform="translate(148.3 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, WAVM: 1.00</title></path>
+<path transform="translate(274.7 277.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, Wasmer: 5.41</title></path>
+<path transform="translate(149.5 277.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Run time, Wasmtime: 1.02</title></path>
 <text x="444.0" y="98.0" font-size="12" fill="#666666" text-anchor="start">Instructions (each step is twice as much)</text>
 <line x1="444.0" y1="108.0" x2="444.0" y2="290.0" stroke="#e4e4e4" stroke-width="1"/>
 <text x="444.0" y="306.0" font-size="11" fill="#666666" text-anchor="middle">0.50</text>
@@ -84,11 +84,11 @@
 <path transform="translate(557.2 147.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Instructions, Wasmer: 2.26</title></path>
 <path transform="translate(547.8 147.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>dot8 Instructions, Wasmtime: 1.99</title></path>
 <line x1="491.4" y1="164.0" x2="491.4" y2="182.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(515.1 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Instructions, WAVM: 1.29</title></path>
+<path transform="translate(515.2 173.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Instructions, WAVM: 1.29</title></path>
 <path transform="translate(533.2 173.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Instructions, Wasmer: 1.64</title></path>
 <path transform="translate(500.6 173.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mandelbrot Instructions, Wasmtime: 1.06</title></path>
 <line x1="496.4" y1="190.0" x2="496.4" y2="208.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(484.6 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Instructions, WAVM: 0.86</title></path>
+<path transform="translate(484.7 199.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Instructions, WAVM: 0.86</title></path>
 <path transform="translate(546.4 199.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Instructions, Wasmer: 1.96</title></path>
 <path transform="translate(526.3 199.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>chacha20 Instructions, Wasmtime: 1.50</title></path>
 <line x1="502.8" y1="216.0" x2="502.8" y2="234.0" stroke="#191919" stroke-width="2.5"/>
@@ -100,7 +100,7 @@
 <path transform="translate(534.9 251.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Instructions, Wasmer: 1.68</title></path>
 <path transform="translate(542.9 251.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>blend Instructions, Wasmtime: 1.87</title></path>
 <line x1="480.9" y1="268.0" x2="480.9" y2="286.0" stroke="#191919" stroke-width="2.5"/>
-<path transform="translate(503.4 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Instructions, WAVM: 1.10</title></path>
+<path transform="translate(508.3 277.0)" d="M-5 0a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Instructions, WAVM: 1.18</title></path>
 <path transform="translate(619.0 277.0)" d="M-4.5 -4.5h9v9h-9z" fill="#f47230" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Instructions, Wasmer: 5.15</title></path>
 <path transform="translate(500.3 277.0)" d="M0 -6l6 10.4h-12z" fill="#00b894" stroke="#ffffff" stroke-width="2" paint-order="stroke"><title>mesh Instructions, Wasmtime: 1.06</title></path>
 </svg>
