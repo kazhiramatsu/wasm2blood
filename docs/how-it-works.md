@@ -11,6 +11,14 @@ The translator lives in [converter](../converter/) and the embedded runtime in [
 
 Each thread has its own arena, list of calls and output buffer. The converter merges these lists at the end. We also tried sharing one arena and one list between all threads. For esbuild with four threads on Linux on ARM, that took 107 ms instead of 102 ms and 27% more instructions, but 37 MB of memory instead of 42 MB.
 
+## Lowering expressions
+
+The translator simulates the Wasm operand stack while reading a function. [`Lower.run`](../converter/lower.blood) keeps the most recent expression in an accumulator. A binary operation takes its right operand from the accumulator when available and pops the left operand from the rest of the stack. For example, in `(a + b) * (c + d)` the first sum waits on the stack while the accumulator holds the second sum. The generated Blood can use the whole expression directly.
+
+Before control flow or an instruction that needs the full stack, the translator puts the pending operand back. A shared memory read goes into a temporary immediately so that a later write cannot change its value. Deep expressions also use temporaries to stay within Blood's parser limit.
+
+In a [single-threaded comparison](https://github.com/kazhiramatsu/blood-tsrs/actions/runs/53130061214), the median time to translate the tsrs 7.1.0 Wasm fell from 207.6 to 199.1 ms on a Neoverse N2 and from 190.8 to 186.2 ms on a Xeon 6975P-C. Each converter ran 36 times in alternating order. Retired user instructions fell by 3.69% on ARM64. A separate Cachegrind run counted 4.04% fewer instructions on x64. The generated files matched byte for byte, so this saves translation time and leaves the TypeScript checker unchanged.
+
 ## Deep nesting
 
 In Wasm, every case of a `switch` ends a block of its own, so a large `switch` is nested hundreds of blocks deep. Blood 0.0.28 accepts at most 93 nested `if`s. wasm2blood therefore rebuilds functions that nest too deeply from their control flow, with a method based on Norman Ramsey's [Beyond Relooper](https://doi.org/10.1145/3547621). The cases become the arms of one `match`, and code that several of them share comes after it. This takes the largest function in SQLite from more than 190 levels down to 42. If the result is still too deep, the converter emits a state machine that uses a `match` to jump between numbered blocks.
