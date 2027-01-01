@@ -90,3 +90,14 @@ The converter indexes imported objects by their original module and field names.
 | 2,048 tables interleaved with 2,048 mutable globals | 19.83 → 4.59 | 303.68 → 27.37 | 4.72 → 4.79 |
 
 The index uses some extra memory. In a [separate comparison](https://github.com/kazhiramatsu/wasm2blood/actions/runs/52926817621/job/163859804388), indexing 4,096 distinct exception tags reduced translation from 40.97 to 2.87 ms and from 743.57 to 13.52 million instructions. Peak RSS rose from 4.45 to 4.53 MB. With 16 tags the difference in time was under 0.02 ms.
+
+### Keeping the top operand in an accumulator
+
+The [translator](how-it-works.md#lowering-expressions) can pass the result of one instruction directly to the next while reading Wasm. In a [comparison on Linux ARM64](https://github.com/kazhiramatsu/blood-tsrs/actions/runs/53132757924/job/164532774068), both converters ran on the same logical CPU with `-j 1`. The table gives medians over 36 runs each, alternating the order after two warmups.
+
+| Input | Time (ms) | Instructions (millions) | Peak RSS (MB) |
+|---|---:|---:|---:|
+| SQLite | 30.79 → 29.63 | 242.43 → 234.42 | 6.24 → 6.24 |
+| esbuild | 457.35 → 441.17 | 4,453.31 → 4,367.04 | 39.01 → 39.01 |
+
+The [same comparison](https://github.com/kazhiramatsu/blood-tsrs/actions/runs/53132757924) checked the old and new converters on 10,272 modules per CPU on ARM64 and x64. The generated files, error messages and exit codes matched. This optimization reduces translation time and leaves the generated program unchanged.
