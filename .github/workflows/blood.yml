@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Linker
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
       - name: Is there a newer one?
         id: release
         run: |

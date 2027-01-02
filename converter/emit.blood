@@ -243,7 +243,7 @@ priv fn Emit.write_function(mut e: Emit, ir: Arena, m: Module, func: u32, locals
     if e.shares(0) { e.uses_memory = false }
     e.halves.clear()
     let t = match e.hub { .Some(t) => t, .None => m.func_type(func) }
-    if e.multiplies { e.halves = halved_locals(ir, body, locals, t.params) }
+    if e.multiplies { e.halves = halved_locals(ir, body, locals, t.params, e.strict) }
     e.born.clear()
     e.round = 1
     if e.takes_lanes { for _ in 0..locals.len() { e.born.push(0) } }

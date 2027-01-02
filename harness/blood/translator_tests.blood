@@ -590,3 +590,142 @@ test "known mistakes can still be made" {
         for patch in patches { run(program("git", ["apply", "--check", "tests/mutants/$patch"]).in_dir(t.root))? }
     }
 }
+
+test "the allocator stops when the module has no memory or fills 32 bits" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("malloc-limits")?
+        let body = r#"
+            (func $inner (result i32) (i32.const 1))
+            (func $malloc (param i32) (result i32) (call $inner))
+            (func $free (param i32) (drop (call $inner)))
+            (func (export "work") (result i32) (call $malloc (i32.const 8)))
+            (func (export "release") (param i32) (call $free (local.get 0)))"#
+        let nomem = t.assemble("$dir/nomem", "(module $body)")?
+        let kept = t.translate(nomem, [])?
+        assert kept.ok && kept.out.contains("malloc: unchanged (the module has no linear memory)")
+        let fast_nomem = t.translate(nomem, ["--fast"])?
+        assert !fast_nomem.ok && fast_nomem.err.contains("the module has no linear memory")
+
+        for pages in [65535u32, 65536u32] {
+            let full = t.assemble("$dir/full_$pages", "(module (memory $pages) $body)")?
+            let unchanged = t.translate(full, [])?
+            assert unchanged.ok && unchanged.out.contains("malloc: unchanged (the initial memory leaves no room for the arena)")
+            let fast_full = t.translate(full, ["--fast"])?
+            assert !fast_full.ok && fast_full.err.contains("leaves no room for the arena")
+        }
+
+        let half = t.assemble("$dir/half", "(module (memory 32768) $body)")?
+        let made = t.translate(half, [])?
+        assert made.ok && made.out.contains(REPLACED)
+        let lib = made.file("lib.blood")
+        assert lib.contains("heap: 2147483648u32.to_i32()") && !lib.contains("-2147483648i32")
+
+        let almost = t.assemble("$dir/almost", "(module (memory 65534) $body)")?
+        let fast = t.translate(almost, ["--fast"])?
+        assert fast.ok && fast.file("lib.blood").contains("pages: 65534i32, max_pages: 65535i32")
+    }
+}
+
+test "strict and shared modes do not split vector loads into two halves" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("halves-strict")?
+        let body = r#"
+            (func (export "mix") (param $p i32) (local $x v128)
+                (local.set $x (v128.load (i32.const 0)))
+                (loop $again
+                    (local.set $x (v128.xor (i64x2.mul (local.get $x) (v128.load (local.get $p)))
+                        (v128.const i64x2 -1 5)))
+                    (v128.store offset=32 (local.get $p) (local.get $x))
+                    (br_if $again (local.tee $p (i32.sub (local.get $p) (i32.const 16))))))"#
+        let plain = t.assemble("$dir/plain", "(module (memory 1) $body)")?
+        assert t.translate(plain, [])?.file("code_0.blood").contains("ld64(")
+        let strict = t.translate(plain, ["--strict"])?.file("code_0.blood")
+        assert !strict.contains("ld64_in(") && strict.contains("v128_load_in(")
+        let shared = t.assemble("$dir/shared", "(module (memory 1 1 shared) $body)")?
+        let shared_code = t.translate(shared, ["--shared"])?.file("code_0.blood")
+        assert !shared_code.contains("ld64_in(") && shared_code.contains("v128_load_in(")
+    }
+}
+
+priv fn push_leb_u64(mut out: Vec<u8>, value: u64) {
+    let v = value
+    while true {
+        let b = (v & 0x7f).to_u8()
+        v = v >> 7
+        if v != 0 { out.push(b | 0x80) } else { out.push(b); break }
+    }
+}
+
+test "huge GC layouts, constant arrays, imported tables, wrong WASI signatures, and invalid package names are handled" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("edge-limits")?
+
+        // Constant array.new_fixed with count > 262144 is rejected immediately.
+        let huge_array: Vec<u8> = [
+            0, 97, 115, 109, 1, 0, 0, 0
+            1, 4, 1, 0x5e, 0x7f, 0x00
+            6, 11, 1, 0x64, 0x00, 0x00, 0xfb, 0x08, 0x00, 0x81, 0x80, 0x10, 0x0b
+        ]
+        write_bytes("$dir/huge_array.wasm", huge_array)?
+        let bad_array = t.translate("$dir/huge_array.wasm", [])?
+        assert !bad_array.ok && bad_array.err.contains("too many elements")
+
+        // A struct whose fields exceed the 23-bit offset mask (524,288 v128 fields = 8 MiB) is rejected
+        // both in constant expressions and in function bodies.
+        let fields = 524_288u64
+        let type_body: Vec<u8> = [2, 0x5f, 0x80, 0x80, 0x20]
+        for _ in 0..fields { type_body.push(0x7b); type_body.push(0x00) }
+        type_body.push(0x60); type_body.push(0); type_body.push(1); type_body.push(0x6e)
+        let prefix: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0, 1]
+        push_leb_u64(mut prefix, type_body.len())
+        prefix.append_move(move type_body)
+
+        let const_struct = prefix.clone()
+        const_struct.append_cloned([6u8, 8, 1, 0x64, 0x00, 0x00, 0xfb, 0x01, 0x00, 0x0b])
+        write_bytes("$dir/const_struct.wasm", const_struct)?
+        let bad_const = t.translate("$dir/const_struct.wasm", [])?
+        assert !bad_const.ok && bad_const.err.contains("too large")
+
+        let fn_struct = prefix
+        fn_struct.append_cloned([3u8, 2, 1, 1, 7, 5, 1, 1, 102, 0, 0, 10, 7, 1, 5, 0, 0xfb, 0x01, 0x00, 0x0b])
+        write_bytes("$dir/fn_struct.wasm", fn_struct)?
+        assert !t.translate("$dir/fn_struct.wasm", [])?.ok
+
+        // Unkept imported table exceeding MAX_TABLE is rejected.
+        let huge_table = t.assemble("$dir/huge_table", r#"(module (import "h" "t" (table 10000001 funcref)))"#)?
+        let bad_table = t.translate(huge_table, [])?
+        assert !bad_table.ok && bad_table.err.contains("a table is too large")
+
+        // path_open with the wrong return type does not activate WASI file support.
+        let bad_wasi = t.assemble("$dir/bad_wasi", r#"(module
+            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+            (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i64)))
+            (memory (export "memory") 1)
+            (func (export "run") (result i64)
+                (call $exit (i32.const 0))
+                (call $open (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 0))))"#)?
+        let non_files = t.translate(bad_wasi, [])?
+        assert non_files.ok && !non_files.file("lib.blood").contains("directories: Vec<Directory>")
+
+        // Active element at 0x8000_0000 emits an unsigned cast instead of -2147483648i32.
+        let high_elem = t.assemble("$dir/high_elem", r#"(module
+            (import "h" "t" (table 0 funcref))
+            (func $f)
+            (elem (i32.const -2147483648) func $f)
+            (func (export "g") (result funcref) (table.get 0 (i32.const 0))))"#)?
+        let elem_lib = t.translate(high_elem, [])?.file("lib.blood")
+        assert elem_lib.contains("2147483648u32.to_i32()") && !elem_lib.contains("-2147483648i32")
+
+        // Blood keywords and overly long package names are rejected.
+        let tiny = t.assemble("$dir/tiny", "(module)")?
+        let kw = finish(program(t.converter(), [tiny.clone(), "-o", "$dir/kw", "--name", "match"]))?
+        assert !kw.ok && kw.err.contains("package name")
+        let long_name = ""
+        for _ in 0u64..129u64 { long_name.push("a") }
+        let too_long = finish(program(t.converter(), [tiny, "-o", "$dir/long", "--name", long_name]))?
+        assert !too_long.ok && too_long.err.contains("package name")
+    }
+}

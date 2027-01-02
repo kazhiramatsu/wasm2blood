@@ -26,7 +26,11 @@ if [ "$(cat .tools/blood/version.txt 2>/dev/null)" != "$version" ]; then
   mv "$(dirname "$(find .tools/blood.new -maxdepth 2 -name blood -type f | head -n 1)")" .tools/blood
   echo "$version" >.tools/blood/version.txt
   rm -rf .tools/blood.new .tools/blood.tar.gz
-  printf '#!/bin/sh\nHOME=%s exec %s "$@"\n' "'$HARNESS_ROOT/.tools/home'" "'$HARNESS_ROOT/.tools/blood/blood'" >.tools/bin/blood
+  cat <<'EOF' >.tools/bin/blood
+#!/bin/sh
+dir=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+HOME="$dir/home" exec "$dir/blood/blood" "$@"
+EOF
   chmod +x .tools/bin/blood
 fi
 

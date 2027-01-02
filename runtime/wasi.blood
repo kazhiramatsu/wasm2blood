@@ -62,7 +62,10 @@ pub layer Wasi.Process: Wasi needs { std.sys.Clock, std.sys.Env, std.sys.Process
     all
   }
   fn now(steady: bool) -> u64 { if steady { std.sys.Clock.now() } else { std.sys.Clock.wall().ns.to_u64() } }
-  fn sleep(nanoseconds: u64) { std.sys.Clock.sleep(std.time.Duration { ns: (nanoseconds & 0x7fff_ffff_ffff_ffff).to_i64() }) }
+  fn sleep(nanoseconds: u64) {
+    let ns: i64 = if nanoseconds > 0x7fff_ffff_ffff_ffffu64 { 0x7fff_ffff_ffff_ffffi64 } else { nanoseconds.to_i64() }
+    std.sys.Clock.sleep(std.time.Duration { ns: ns })
+  }
   fn random(mut into: [u8], before: u64) {
     let bytes: Vec<u8> = []
     try { bytes = std.sys.Random.bytes(into.len())? } catch { _ => { assert false } }
@@ -237,6 +240,7 @@ priv fn wasi_fd_seek(mut m: [u8], pages: i32, fd: i32, offset: i64, whence: i32,
 priv fn wasi_sock_shutdown(mut m: [u8], pages: i32, fd: i32, how: i32) -> i32 { if fd.to_u32() < 3 { WASI_NOTSOCK } else { WASI_BADF } }
 
 /// What kind of file it is, how it was opened, and what may be done with it.
+@overflow(wrap)
 priv fn wasi_fd_fdstat_get(mut m: [u8], pages: i32, fd: i32, out: i32) -> i32 needs { Wasi } {
   if fd.to_u32() > 2 { return WASI_BADF }
   if !wasi_has(pages, out, 24) { return WASI_FAULT }
@@ -259,9 +263,17 @@ priv fn wasi_poll_oneoff(mut m: [u8], pages: i32, list: i32, events: i32, count:
 
 /// The subscriptions may be a private copy when the memory is shared.
 priv fn wasi_poll_events(mut m: [u8], first: u64, to: u64, many: u64) -> u64 needs { Wasi } {
+  if to > first && to < first + many * 48 {
+    let saved = m[first..first + many * 48].to_vec()
+    let ready = wasi_poll_events(mut saved, 0, 0, many)
+    let _ = std.slice.copy_from(mut m[to..to + ready * 32], saved[..ready * 32])
+    return ready
+  }
   let wait: u64 = 0xffff_ffff_ffff_ffff
+  let lefts: Vec<u64> = []
   for i in 0..many {
     let left = wasi_wait(m, first + i * 48)
+    lefts.push(left)
     if left < wait { wait = left }
   }
   if wait > 0 { Wasi.sleep(wait) }
@@ -269,8 +281,9 @@ priv fn wasi_poll_events(mut m: [u8], first: u64, to: u64, many: u64) -> u64 nee
   for i in 0..many {
     let from = first + i * 48
     let left = wasi_wait(m, from)
-    // A clock that stands still would never come to that moment.
-    if left > 0 && left > wait { continue }
+    // A clock that stands still would never come to that moment, while an
+    // earlier deadline must not wake a later one whose deadline is still ahead.
+    if left > 0 && lefts[i] > wait { continue }
     let user = std.bytes.load_u64_le(m, from)
     let kind = m[from + 8].to_u64()
     let at = to + ready * 32

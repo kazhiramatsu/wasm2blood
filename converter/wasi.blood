@@ -108,7 +108,7 @@ fn Module.opens_files(m: Module, wasm: [u8]) -> bool {
     for i in 0..m.imports.len() {
         if !is_text(wasm, m.imports[i].from, "wasi_snapshot_preview1") || !is_text(wasm, m.imports[i].name, "path_open") { continue }
         let t = m.func_type(i.to_u32())
-        if !t.unsupported && t.results == 1 && takes(m, t, "iiiiiIIii") { return true }
+        if !t.unsupported && t.results == 1 && m.values[t.at + t.params] == .I32 && takes(m, t, "iiiiiIIii") { return true }
     }
     false
 }

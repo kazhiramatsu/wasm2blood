@@ -101,6 +101,14 @@ priv fn Module.constant_object(mut m: Module, mut r: Reader, mut stack: Vec<Term
         0 | 1 => {
             let ty = m.object_type(mut r, .Struct)?
             let t = m.types[ty]
+            let at = FIRST_FIELD
+            for i in 0..t.params {
+                let f = m.fields[t.at + i]
+                let step = 1u32 << (if f.width(false) == 4 { 3 } else { SHIFTS[f.width(false)] })
+                at = (at + step - 1) & ~(step - 1)
+                at += 1u32 << SHIFTS[f.width(false)]
+                if at > 0x7f_fff0u32 { fail Error { message: "a constant struct is too large" } }
+            }
             for i in 0..t.params {
                 let f = m.fields[t.at + t.params - 1 - i]
                 if f.ty.is_exception() { fail Error { message: "a constant expression makes an object with an exception" } }
@@ -113,7 +121,11 @@ priv fn Module.constant_object(mut m: Module, mut r: Reader, mut stack: Vec<Term
             let f = m.element_of(ty)
             if f.ty.is_exception() { fail Error { message: "a constant expression makes an object with an exception" } }
             if op == 7 && !f.ty.has_default() { fail Fault.Mismatch }
-            if op == 8 { for _ in 0..r.u32()? { let _ = m.constant_operand(mut stack, f.ty)? } } else { let _ = m.constant_operand(mut stack, .I32)? }
+            if op == 8 {
+                let count = r.u32()?
+                if count > 1 << 18 { fail Error { message: "a constant array has too many elements" } }
+                for _ in 0..count { let _ = m.constant_operand(mut stack, f.ty)? }
+            } else { let _ = m.constant_operand(mut stack, .I32)? }
             if op == 6 { let _ = m.constant_operand(mut stack, f.ty)? }
             made.ty = m.reference(ty, false)
         }

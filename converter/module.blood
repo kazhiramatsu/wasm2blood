@@ -628,6 +628,7 @@ fn Module.settle_tables(mut m: Module, c: Calls) fails { Error } {
         if s.table == 0 { m.fixed = false }
     }
     for i in 0..m.tables.len() {
+        if m.tables[i].host && m.tables[i].size > MAX_TABLE { fail Error { message: "a table is too large" } }
         if !c.written[i] && !c.read[i] && !m.kept[i] { continue }
         if m.tables[i].size > MAX_TABLE { fail Error { message: "a table is too large" } }
         m.kept[i] = true

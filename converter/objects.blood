@@ -104,6 +104,11 @@ priv fn Module.lay_out_fields(mut m: Module, i: u64, t: FuncType) {
         at = (at + step - 1) & ~(step - 1)
         m.places[k] = at
         at += 1u32 << SHIFTS[f.width(false)]
+        // The runtime masks field offsets to 23 bits.
+        if at > 0x7f_fff0u32 {
+            m.layouts[i].known = false
+            break
+        }
     }
     m.layouts[i].size = (at + 7) & ~7u32
 }

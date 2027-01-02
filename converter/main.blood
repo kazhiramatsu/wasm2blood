@@ -125,12 +125,12 @@ priv fn directory_name(path: str) -> str {
 }
 
 priv fn is_package_name(name: str) -> bool {
-    if name.is_empty() || name.byte(0) < 'a' || name.byte(0) > 'z' { return false }
+    if name.is_empty() || name.len() > LONGEST || name.byte(0) < 'a' || name.byte(0) > 'z' { return false }
     for i in 0..name.len() {
         let c = name.byte(i)
         if !(c >= 'a' && c <= 'z' || is_digit(c) || c == '_') { return false }
     }
-    true
+    !KEYWORDS.contains(" $name ")
 }
 
 /// Files are written next to the package and moved in at the end, so a failed run leaves the old output alone.

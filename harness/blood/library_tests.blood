@@ -1391,3 +1391,210 @@ test "the loops for SIMD contain every instruction" {
         assert found.len() == 256
     }
 }
+
+test "fd_filestat_set_times respects read-only directories and file rights" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("file_times")?
+        for sub in ["rw", "ro"] { make_dir("$dir/$sub")? }
+        write_text("$dir/rw/a", "rw")?
+        write_text("$dir/ro/a", "ro")?
+        let _ = t.assemble("$dir/times", r#"(module
+            (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_filestat_get" (func $stat (param i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_filestat_set_times" (func $set_times (param i32 i64 i64 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_fdstat_set_rights" (func $set_rights (param i32 i64 i64) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (export "open" (func $open))
+            (export "stat" (func $stat))
+            (export "set_times" (func $set_times))
+            (export "set_rights" (func $set_rights))
+            (export "close" (func $close)))"#)?
+        let body = r#"
+  provide { times.Wasi.Nothing } {
+    let i = times.new([
+      times.Directory { name: "/rw", path: "DIR/rw", writable: true },
+      times.Directory { name: "/ro", path: "DIR/ro", writable: false }
+    ])
+    times.write_bytes(mut i, 0i32, b"a")
+    let set_times_right: i64 = 0x80_0000i64
+    let target: i64 = 1_700_000_000_000_000_000i64
+    // Read-only preopen: both directory fd and file fd opened inside it must return WASI_ROFS (69).
+    assert times.set_times(mut i, 4i32, target, target, 4i32) == 69i32
+    assert times.open(mut i, 4i32, 0i32, 0i32, 1i32, 0i32, 2i64 | set_times_right, 0i64, 0i32, 64i32) == 0i32
+    let ro_fd = std.bytes.load_u32_le(times.bytes(i, 64i32, 4i32), 0u64).to_i32()
+    assert times.set_times(mut i, ro_fd, target, target, 4i32) == 69i32
+    assert times.close(mut i, ro_fd) == 0i32
+
+    // Writable preopen without WASI_SET_TIMES right must return WASI_BADF (8).
+    assert times.open(mut i, 3i32, 0i32, 0i32, 1i32, 0i32, 2i64, 0i64, 0i32, 64i32) == 0i32
+    let no_right = std.bytes.load_u32_le(times.bytes(i, 64i32, 4i32), 0u64).to_i32()
+    assert times.set_times(mut i, no_right, target, target, 4i32) == 8i32
+    assert times.close(mut i, no_right) == 0i32
+
+    // Writable preopen with WASI_SET_TIMES succeeds, then fails after revoking the right.
+    assert times.open(mut i, 3i32, 0i32, 0i32, 1i32, 0i32, 2i64 | set_times_right, 0i64, 0i32, 64i32) == 0i32
+    let rw_fd = std.bytes.load_u32_le(times.bytes(i, 64i32, 4i32), 0u64).to_i32()
+    assert times.set_times(mut i, rw_fd, 0i64, target, 4i32) == 0i32
+    assert times.stat(mut i, rw_fd, 128i32) == 0i32
+    assert std.bytes.load_u64_le(times.bytes(i, 128i32, 64i32), 48u64).to_i64() == target
+    assert times.set_rights(mut i, rw_fd, 2i64, 0i64) == 0i32
+    assert times.set_times(mut i, rw_fd, 0i64, target + 1_000_000_000i64, 4i32) == 8i32
+    assert times.close(mut i, rw_fd) == 0i32
+
+    // Revoking WASI_SET_TIMES on the writable directory fd itself also returns WASI_BADF (8).
+    assert times.set_rights(mut i, 3i32, 0i64, 0i64) == 0i32
+    assert times.set_times(mut i, 3i32, 0i64, target, 4i32) == 8i32
+    times.close_files(mut i)
+  }
+"#.replace("DIR", dir)
+        run(program(t.build_app(dir, library("times"), "", body, "")?, []))?
+    }
+}
+
+test "poll_oneoff wakes only ready deadlines and handles overlapping buffers" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("poll_edge")?
+        let _ = t.assemble("$dir/poll", r#"(module
+            (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fdstat (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (export "oneoff" (func $poll))
+            (export "fdstat" (func $fdstat)))"#)?
+        let definitions = r#"
+struct FakeState { time: u64, slept: u64 }
+
+layer FakeClock(state: std.sync.Shared<std.sync.Mutex<FakeState>>): poll.Wasi {
+  fn arguments() -> Vec<std.bytes.Bytes> { [] }
+  fn environment() -> Vec<std.bytes.Bytes> { [] }
+  fn now(steady: bool) -> u64 { state.with_mutex { s => s.time } }
+  fn sleep(nanoseconds: u64) {
+    state.with_mutex { mut s =>
+      s.slept = nanoseconds
+      if nanoseconds < 1_000_000_000u64 { s.time += nanoseconds }
+    }
+  }
+  fn random(mut into: [u8], before: u64) { }
+  fn input(mut into: std.bytes.Bytes, most: u64) { }
+  fn output(is_error: bool, bytes: [u8]) -> bool { true }
+  fn is_terminal(fd: i32) -> bool { false }
+  fn exit(code: u32) { assert false }
+}
+
+priv fn put_clock_sub(mut i: poll.Instance, at: i32, user: u64, timeout: u64, flags: u16) {
+  let sub: Vec<u8> = std.Vec.zeroed_u8(48u64)
+  std.bytes.store_u64_le_slice(mut sub, 0u64, user)
+  sub[8] = 0u8
+  std.bytes.store_u32_le_slice(mut sub, 16u64, 1u32)
+  std.bytes.store_u64_le_slice(mut sub, 24u64, timeout)
+  std.bytes.store_u16_le_slice(mut sub, 40u64, flags)
+  poll.write_bytes(mut i, at, sub)
+}
+"#
+        let body = r#"
+  let state = std.sync.Shared.new_mutex(FakeState { time: 1000u64, slept: 0u64 })
+  provide { FakeClock(state) } {
+    let i = poll.new()
+    // Two absolute deadlines: 1100 (left=100) and 1150 (left=150).
+    // After sleeping 100 ns, only the first deadline is ready; the second still has 50 ns left.
+    put_clock_sub(mut i, 0i32, 0x1111u64, 1100u64, 1u16)
+    put_clock_sub(mut i, 48i32, 0x2222u64, 1150u64, 1u16)
+    assert poll.oneoff(mut i, 0i32, 256i32, 2i32, 512i32) == 0i32
+    assert state.with_mutex { s => s.slept } == 100u64
+    assert std.bytes.load_u32_le(poll.bytes(i, 512i32, 4i32), 0u64) == 1u32
+    assert std.bytes.load_u64_le(poll.bytes(i, 256i32, 32i32), 0u64) == 0x1111u64
+
+    // Overlapping subscription list [0..96) and event output [32..96).
+    put_clock_sub(mut i, 0i32, 0xaaaau64, 10u64, 0u16)
+    put_clock_sub(mut i, 48i32, 0xbbbbu64, 10u64, 0u16)
+    assert poll.oneoff(mut i, 0i32, 32i32, 2i32, 512i32) == 0i32
+    assert std.bytes.load_u32_le(poll.bytes(i, 512i32, 4i32), 0u64) == 2u32
+    assert std.bytes.load_u64_le(poll.bytes(i, 32i32, 64i32), 0u64) == 0xaaaau64
+    assert std.bytes.load_u64_le(poll.bytes(i, 32i32, 64i32), 32u64) == 0xbbbbu64
+
+    // Standard fdstat check.
+    assert poll.fdstat(mut i, 0i32, 256i32) == 0i32
+    assert poll.fdstat(mut i, 3i32, 256i32) == 8i32
+  }
+  std.sync.Shared.release_mutex_with(move state) { move _ => () }
+"#
+        let app = t.build_app(dir, library("poll"), definitions, body, "")?
+        assert read_text("$dir/poll/wasi.blood")?.contains("0x7fff_ffff_ffff_ffffi64")
+        run(program(app, []))?
+    }
+}
+
+test "strict posix_memalign traps on an out-of-bounds output pointer" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("strict_posix")?
+        let _ = t.assemble("$dir/aligned", r#"(module
+            (memory 1)
+            (func $inner (result i32) (i32.load (i32.const 16)))
+            (func $malloc (param i32) (result i32) (call $inner))
+            (func $free (param i32) (drop (call $inner)))
+            (func $posix_memalign (param i32 i32 i32) (result i32)
+                (i32.store (local.get 0) (call $malloc (local.get 2)))
+                (i32.const 0))
+            (func (export "alloc") (param i32 i32 i32) (result i32)
+                (call $posix_memalign (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "release") (param i32) (call $free (local.get 0))))"#)?
+        let body = r#"
+  let i = aligned.new()
+  assert aligned.alloc(mut i, 16i32, 16i32, 32i32) == 0i32
+  let ptr = std.bytes.load_u32_le(aligned.bytes(i, 16i32, 4i32), 0u64).to_i32()
+  assert ptr != 0i32
+  aligned.release(mut i, ptr)
+  if std.sys.Env.arg(0u64).is_some() {
+    let oob = aligned.memory_pages(i) << 16i32
+    let _ = aligned.alloc(mut i, oob, 16i32, 32i32)
+  }
+"#
+        let lib = Library { module: "aligned", options: ["--strict"] }
+        let app = t.build_app(dir, lib, "", body, ", std.sys.Env")?
+        run(program(app, []))?
+        assert !finish(program(app, ["oob"]))?.ok
+    }
+}
+
+test "negative i31 elements, aliased _initialize, and runtime-named exports work together" {
+    provide { Machine } {
+        let t = tools()
+        let dir = t.scratch("export_edge")?
+        let _ = t.assemble("$dir/edge", r#"(module
+            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+            (memory 1 1 shared)
+            (global $runs (mut i32) (i32.const 0))
+            (func $init (global.set $runs (i32.add (global.get $runs) (i32.const 1))))
+            (start $init)
+            (export "_initialize" (func $init))
+            (export "reset" (func $init))
+            (func (export "runs") (result i32) (global.get $runs))
+            (table $t 2 i31ref)
+            (elem $e (table $t) (i32.const 0) i31ref
+                (item (ref.i31 (i32.const -1)))
+                (item (ref.i31 (i32.const -1073741824))))
+            (func (export "get_i31") (param i32) (result i32) (i31.get_s (table.get $t (local.get 0))))
+            (func (export "ADD") (result i32) (i32.atomic.rmw.add (i32.const 0) (i32.const 5)))
+            (func (export "WASI_BADF") (result i32) (i32.const 77))
+            (func (export "import_wasi_snapshot_preview1_proc_exit") (result i32) (i32.const 88))
+            (func (export "bye") (call $exit (i32.const 0))))"#)?
+        let body = r#"
+  provide { edge.Wasi.Nothing } {
+    let i = edge.new()
+    assert edge.runs(mut i) == 1i32
+    edge.reset(mut i)
+    assert edge.runs(mut i) == 2i32
+    assert edge.get_i31(mut i, 0i32) == -1i32
+    assert edge.get_i31(mut i, 1i32) == -1073741824i32
+    assert edge.ADD_(mut i) == 0i32
+    assert edge.ADD_(mut i) == 5i32
+    assert edge.WASI_BADF_(mut i) == 77i32
+    assert edge.import_wasi_snapshot_preview1_proc_exit_(mut i) == 88i32
+  }
+"#
+        run(program(t.build_app(dir, library("edge"), "", body, "")?, []))?
+    }
+}

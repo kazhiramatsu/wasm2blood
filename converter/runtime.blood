@@ -2414,7 +2414,10 @@ pub layer Wasi.Process: Wasi needs { std.sys.Clock, std.sys.Env, std.sys.Process
     all
   }
   fn now(steady: bool) -> u64 { if steady { std.sys.Clock.now() } else { std.sys.Clock.wall().ns.to_u64() } }
-  fn sleep(nanoseconds: u64) { std.sys.Clock.sleep(std.time.Duration { ns: (nanoseconds & 0x7fff_ffff_ffff_ffff).to_i64() }) }
+  fn sleep(nanoseconds: u64) {
+    let ns: i64 = if nanoseconds > 0x7fff_ffff_ffff_ffffu64 { 0x7fff_ffff_ffff_ffffi64 } else { nanoseconds.to_i64() }
+    std.sys.Clock.sleep(std.time.Duration { ns: ns })
+  }
   fn random(mut into: [u8], before: u64) {
     let bytes: Vec<u8> = []
     try { bytes = std.sys.Random.bytes(into.len())? } catch { _ => { assert false } }
@@ -2589,6 +2592,7 @@ priv fn wasi_fd_seek(mut m: [u8], pages: i32, fd: i32, offset: i64, whence: i32,
 priv fn wasi_sock_shutdown(mut m: [u8], pages: i32, fd: i32, how: i32) -> i32 { if fd.to_u32() < 3 { WASI_NOTSOCK } else { WASI_BADF } }
 
 /// What kind of file it is, how it was opened, and what may be done with it.
+@overflow(wrap)
 priv fn wasi_fd_fdstat_get(mut m: [u8], pages: i32, fd: i32, out: i32) -> i32 needs { Wasi } {
   if fd.to_u32() > 2 { return WASI_BADF }
   if !wasi_has(pages, out, 24) { return WASI_FAULT }
@@ -2611,9 +2615,17 @@ priv fn wasi_poll_oneoff(mut m: [u8], pages: i32, list: i32, events: i32, count:
 
 /// The subscriptions may be a private copy when the memory is shared.
 priv fn wasi_poll_events(mut m: [u8], first: u64, to: u64, many: u64) -> u64 needs { Wasi } {
+  if to > first && to < first + many * 48 {
+    let saved = m[first..first + many * 48].to_vec()
+    let ready = wasi_poll_events(mut saved, 0, 0, many)
+    let _ = std.slice.copy_from(mut m[to..to + ready * 32], saved[..ready * 32])
+    return ready
+  }
   let wait: u64 = 0xffff_ffff_ffff_ffff
+  let lefts: Vec<u64> = []
   for i in 0..many {
     let left = wasi_wait(m, first + i * 48)
+    lefts.push(left)
     if left < wait { wait = left }
   }
   if wait > 0 { Wasi.sleep(wait) }
@@ -2621,8 +2633,9 @@ priv fn wasi_poll_events(mut m: [u8], first: u64, to: u64, many: u64) -> u64 nee
   for i in 0..many {
     let from = first + i * 48
     let left = wasi_wait(m, from)
-    // A clock that stands still would never come to that moment.
-    if left > 0 && left > wait { continue }
+    // A clock that stands still would never come to that moment, while an
+    // earlier deadline must not wake a later one whose deadline is still ahead.
+    if left > 0 && lefts[i] > wait { continue }
     let user = std.bytes.load_u64_le(m, from)
     let kind = m[from + 8].to_u64()
     let at = to + ready * 32
@@ -2706,6 +2719,7 @@ priv const WASI_READ: u64 = 2u64
 priv const WASI_WRITE: u64 = 64u64
 priv const WASI_ALLOCATE: u64 = 256u64
 priv const WASI_SET_SIZE: u64 = 0x40_0000u64
+priv const WASI_SET_TIMES: u64 = 0x80_0000u64
 priv const WASI_OF_DIRECTORIES: u64 = 0x0fb7_fe18u64
 priv const WASI_OF_FILES: u64 = 0x08e0_01ffu64
 
@@ -2964,7 +2978,7 @@ priv fn files_path_open(
   }
   let raw: i32 = 0i32
   try { raw = std.os.into_raw(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(place.path), opened, 0o666u32)?) } catch { e => return wasi_failure(e) }
-  let file = WasiFile { kind: kind, raw: raw, flags: flags.to_u32().to_u64() & 31u64, rights: base & WASI_OF_FILES, inherited: more }
+  let file = WasiFile { kind: kind, raw: raw, writable: writable, flags: flags.to_u32().to_u64() & 31u64, rights: base & WASI_OF_FILES, inherited: more }
   if cuts && kind == .File {
     let failure = wasi_cut(raw, 0)
     if failure != 0i32 {
@@ -3136,12 +3150,15 @@ priv fn files_fd_filestat_set_times(mut m: [u8], mut g: G, fd: i32, read: i64, w
   let n = fd.to_u32().to_u64()
   if kind == .Directory {
     if !g.files[n].writable { return WASI_ROFS }
+    if g.files[n].rights & WASI_SET_TIMES == 0 { return WASI_BADF }
     return try {
       std.sys.Fs.set_times("${g.files[n].path}/.", first, second)?
       0i32
     } catch { e => wasi_failure(e) }
   }
   if kind != .File { return WASI_INVAL }
+  if !g.files[n].writable { return WASI_ROFS }
+  if g.files[n].rights & WASI_SET_TIMES == 0 { return WASI_BADF }
   let file = std.os.from_raw(g.files[n].raw)
   let failure: i32 = 0i32
   try { std.sys.Fs.set_times_fd(file, first, second)? } catch { e => { failure = wasi_failure(e) } }

@@ -160,7 +160,9 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         }
         .Original => ()
     }
-    if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+    if p.allocator != .Original && p.family.has(.Posix) {
+        out.push_str(if p.strict { POSIX.replace("st32(mut m, to, 0u64, p)", "st32_in(mut m, to, 0u64, p, g.pages)") } else { POSIX })
+    }
 }
 
 priv fn write_shared_support(mut out: std.bytes.Bytes, p: Plan, wide: bool) {
@@ -389,7 +391,7 @@ priv fn allocator_fields(p: Plan) -> Vec<Field> {
     for name in zeros.split(" ") { fields.push(Field { name: name.clone(), value: "0i32" }) }
     if p.allocator == .Auto {
         let memory = p.module.first_memory()
-        fields.push(Field { name: "heap", value: if memory.host { "pages << 16i32" } else { "${(memory.pages << 16).to_i32()}i32" } })
+        fields.push(Field { name: "heap", value: if memory.host { "(pages.to_u32() << 16u32).to_i32()" } else { literal(.I32, Bits { low: memory.pages << 16 }) } })
         fields.push(Field { name: "low", value: "65536i32" })
     }
     fields
@@ -497,13 +499,14 @@ priv fn Plan.private_storage(p: Plan, i: u32) -> str {
 fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     write_header(mut out, p.name)
     let fields = allocator_fields(p)
-    // The pages that the allocator reserves after the initial memory.
-    let extra: u64 = if p.allocator == .Original { 0 } else { 1 }
+    // Auto reserves a bitmap page up front; Fast grows its first arena page in heap_init.
+    let extra: u64 = if p.allocator == .Auto { 1 } else { 0 }
+    let reserve: u64 = if p.allocator == .Original { 0 } else { 1 }
     let memory = p.module.first_memory()
     let pages = memory.pages
     // The old heap inside the initial memory is no longer touched, so the arena may use as much elsewhere.
     let max = memory.max
-    if extra > 0 { max = least(max + pages + extra, 65535) }
+    if reserve > 0 { max = least(max + pages + reserve, 65535) }
 
     let linear = if p.shared || p.host_state.is_some() { "linear " } else { "" }
     out.push_str("/// Global variables and allocator state.\npub ${linear}struct G { priv pages: i32, priv max_pages: i32")
@@ -566,7 +569,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     let storage = if p.module.heap { "std.Vec.zeroed_u8(LEN)" } else { p.private_storage(0) }
     out.push_str("  let mem: Vec<u8> = $storage\n")
     if !p.shared { write_sizes(mut out, p.module, p.imports, false) }
-    let most = if extra == 0 { "most_pages" } else { "(if most_pages > ${65535 - pages - extra}i32 { 65535i32 } else { most_pages + ${pages + extra}i32 })" }
+    if memory.host && reserve > 0 { out.push_str("  assert pages.to_u32().to_u64() < 65535u64\n") }
+    let most = if reserve == 0 { "most_pages" } else { "(if most_pages.to_u32().to_u64() + pages.to_u32().to_u64() + ${reserve}u64 > 65535u64 { 65535i32 } else { (most_pages.to_u32().to_u64() + pages.to_u32().to_u64() + ${reserve}u64).to_i32() })" }
     out.push_str(if memory.host || p.shares(0) { "  let g: G = G { pages: pages + ${extra}i32, max_pages: $most" } else { "  let g: G = G { pages: ${pages + extra}i32, max_pages: ${max}i32" })
     if p.host_state.is_some() { out.push_str(", host: move host") }
     for memory in p.shared_indices {
@@ -628,7 +632,7 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     for i in 0..p.module.elements.len() {
         let s = p.module.elements[i]
         if s.mode != .Active || !p.module.kept[s.table] || s.items.len == 0 && s.base.is_none() { continue }
-        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out) } else { "${s.at.to_i32()}i32" }
+        let at = if s.base is .Some(code) { p.module.index_text(wasm, code, p.module.tables[s.table].wide, mut out) } else { "${s.at}u32.to_i32()" }
         if s.items.len == 0 {
             out.push_str("  assert $at.to_u32().to_u64() <= g.t${s.table}.len()\n")
             continue
@@ -649,7 +653,8 @@ fn write_library(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
         }
     }
     if p.allocator == .Fast { out.push_str("  heap_init(mut mem, mut g)\n") }
-    for first in [p.module.start, initializer] {
+    let init: Option<u32> = if initializer == p.module.start { .None } else { initializer }
+    for first in [p.module.start, init] {
         if first is .Some(func) { out.push_str("  f$func(mut mem, mut g${p.asks.func(func).stack()})${if p.asks.func(func).throws { " catch { _ => { assert false } }" } else { "" }}\n") }
     }
     out.push_str("  Instance { mem: mem, g: g }\n}\n\n")
@@ -759,7 +764,12 @@ priv fn write_items(mut out: std.bytes.Bytes, m: Module) {
         out.push_str("const ITEMS_$i: [${s.ty.name()}; ${s.items.len}] = [")
         for n in 0..s.items.len {
             if n > 0 { out.push_str(if n % 32 == 0 { ",\n  " } else { ", " }) }
-            if s.ty.is_exception() { out.push_str("NO_EXCEPTION") } else { out.push_u64(m.items[s.items.at + n].to_u64()) }
+            if s.ty.is_exception() { out.push_str("NO_EXCEPTION") }
+            else if s.ty.place() == OF_HOST { out.push_u64(m.items[s.items.at + n].to_u64()) }
+            else {
+                let v = m.items[s.items.at + n]
+                if v == 0x8000_0000u32 { out.push_str("std.i32.MIN") } else { out.push_str("${v.to_i32()}i32") }
+            }
         }
         out.push_str("]\n")
     }
@@ -801,10 +811,10 @@ priv fn write_exports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8], initializer
         for name in [ty.clone(), "data", "with_data_mut", "into_data"] { let _ = reserved.insert(hash_of(name)) }
     }
     for i in 1..p.module.memories.len() { for name in ["write_bytes", "bytes", "read_bytes", "memory_pages"] { let _ = reserved.insert(hash_of("${name}_$i")) } }
-    if has_imports(p, wasm) { for name in p.imports { let _ = reserved.insert(hash_of(name)) } }
+    for name in p.imports { let _ = reserved.insert(hash_of(name)) }
     let taken: Set<str> = Set.new()
     for export in p.module.exports {
-        if initializer is .Some(func) && func == export.func { continue }
+        if initializer.is_some() && is_text(wasm, export.name, "_initialize") { continue }
         let t = p.module.func_type(export.func)
         let ident = export_name(identifier(text_of(wasm, export.name)), reserved, mut taken)
         if !is_text(wasm, export.name, ident) {
@@ -1169,6 +1179,7 @@ priv fn reserved_names(p: Plan, wasi: bool) -> Set<u64> {
         reserve_after(mut names, text, "fn ")
     }
     for text in [WASI, WASI_FILES, CALLBACKS] { reserve_after(mut names, text, "priv fn ") }
+    for text in [ATOMICS, WASI, WASI_FILES] { reserve_after(mut names, text, "const ") }
     if wasi && p.module.has_files {
         reserve_after(mut names, if p.shares(0) { FILE_SHARING } else { FILE_MEMORY }, "priv fn ")
     }

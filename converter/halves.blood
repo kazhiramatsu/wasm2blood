@@ -20,7 +20,7 @@ const I64X2_MUL: u32 = 213
 priv struct Assignment { local: u32, value: NodeId }
 
 /// Which locals to write as two numbers.
-fn halved_locals(ir: Arena, body: ListId, locals: Vec<Ty>, params: u32) -> Vec<bool> {
+fn halved_locals(ir: Arena, body: ListId, locals: Vec<Ty>, params: u32, strict: bool) -> Vec<bool> {
     let assignments: Vec<Assignment> = []
     // Those that can be, as far as the assignments go.
     let fit: Vec<bool> = []
@@ -34,7 +34,7 @@ fn halved_locals(ir: Arena, body: ListId, locals: Vec<Ty>, params: u32) -> Vec<b
                     if fit[n.a] {
                         let value = node_id(n.b)
                         assignments.push(Assignment { local: n.a, value })
-                        fit[n.a] = has_halves(ir, value)
+                        fit[n.a] = has_halves(ir, value, strict)
                     }
                 }
                 IF => {
@@ -63,17 +63,17 @@ fn halved_locals(ir: Arena, body: ListId, locals: Vec<Ty>, params: u32) -> Vec<b
 }
 
 /// Whether each half of a vector can be computed alone, and with what may be written twice.
-priv fn has_halves(ir: Arena, id: NodeId) -> bool {
+priv fn has_halves(ir: Arena, id: NodeId, strict: bool) -> bool {
     let n = ir.get(id)
     if n.kind == LOCAL { return true }
     if n.kind < VECTOR { return false }
     match n.kind & 255 {
         V128_CONST => true
-        V128_LOAD => n.c == 0 && n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
+        V128_LOAD => !strict && n.c == 0 && n.a < 0xffff_fff8 && is_simple(ir, node_id(n.b))
         I64X2_SPLAT => is_simple(ir, node_id(n.a))
-        V128_NOT => has_halves(ir, node_id(n.a))
-        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a)) && has_halves(ir, node_id(n.b))
-        SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => ir.get(node_id(n.b)).kind == I32 && has_halves(ir, node_id(n.a))
+        V128_NOT => has_halves(ir, node_id(n.a), strict)
+        V128_AND | V128_ANDNOT | V128_OR | V128_XOR | ADD_I64X2 | I64X2_SUB | I64X2_MUL => has_halves(ir, node_id(n.a), strict) && has_halves(ir, node_id(n.b), strict)
+        SHL_I64X2 | I64X2_SHR_S | I64X2_SHR_U => ir.get(node_id(n.b)).kind == I32 && has_halves(ir, node_id(n.a), strict)
         _ => false
     }
 }

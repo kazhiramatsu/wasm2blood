@@ -101,8 +101,10 @@ const STATELESS: [str; 6] = ["memcpy", "memmove", "memset", "abort", "__wasi_pro
 
 /// The family if every member is known and nothing else touches the original allocator; otherwise the reason.
 fn find_malloc(m: Module, wasm: [u8], g: Calls, given: Option<Family>) -> Family fails { Error } {
+    if m.memories.is_empty() { fail Error { message: "the module has no linear memory" } }
     if m.memories.len() > 1 { fail Error { message: "the module has several memories" } }
     if m.wide { fail Error { message: "the memory has addresses of 64 bits" } }
+    if m.memories[0].pages >= 65535 { fail Error { message: "the initial memory leaves no room for the arena" } }
     let family = match given {
         .Some(f) => f.clone()
         .None => malloc_by_name(m, wasm)?
