@@ -80,6 +80,7 @@ pub struct Lower {
     ir: Arena = Arena {}
     strict: bool = false
     shared: bool = false
+    shared_host: bool = false
     x64: bool = false
     /// Parameters, then declared locals.
     locals: Vec<Ty> = []
@@ -488,7 +489,7 @@ fn Lower.end(mut w: Lower, m: Module, dead: bool) {
                 // A branch to a block label leaves it. These first operations
                 // always run once and can use a lock opened just before the block.
                 let first = frame.first_stmt.to_u64()
-                if w.shared && frame.kind == .Block {
+                if w.shared && !w.shared_host && frame.kind == .Block {
                     let end = std.num.min(first + GROUP_LENGTH.to_u64(), w.stmts.len())
                     while first < end {
                         let item = group_item(w.ir, w.stmts[first].id)

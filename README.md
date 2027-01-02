@@ -115,7 +115,7 @@ let size = app.parse(mut i, at, len) catch {
 
 ### Threads
 
-With `--shared`, Blood workers share the linear memories the module declares as shared. Each worker owns its instance, globals and tables. Use `--shared-with` to [share memory across generated packages](docs/threads.md#sharing-one-memory-across-packages).
+With `--shared`, Blood workers share the linear memories the module declares as shared. Each worker owns its instance, globals and tables. Use `--shared-with` to [share memory across generated packages](docs/threads.md#sharing-one-memory-across-packages), or `--shared-host` to [supply a custom shared memory backend](docs/threads.md#custom-shared-memory-backends).
 
 <details>
 <summary>Increment a shared counter from two workers</summary>

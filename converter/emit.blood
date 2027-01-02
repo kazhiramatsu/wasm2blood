@@ -65,6 +65,7 @@ pub struct Emit {
     /// Accesses compare with the current size of the memory.
     strict: bool
     shared: bool = false
+    lock_groups: bool = false
     /// Wasm memory indices. The IR also counts the object heap, if present.
     shared_indices: Vec<u32> = []
     x64: bool
@@ -339,12 +340,12 @@ priv fn Emit.declare_variables(mut e: Emit, locals: Vec<Ty>, params: u32) {
 
 /// Nested statements wait in `pending`. Recursion would run out of stack: generated wasm nests thousands of blocks.
 priv fn Emit.scan_all(mut e: Emit, ir: Arena, body: ListId) {
-    if e.shared { e.groups = [0u32; 65] }
+    if e.lock_groups { e.groups = [0u32; 65] }
     e.pending.push(body)
     while (try e.pending.pop()) is .Ok(list) {
-        if e.shared { e.scan_shared(ir, list) } else { e.scan_list(ir, list) }
+        if e.lock_groups { e.scan_shared(ir, list) } else { e.scan_list(ir, list) }
     }
-    if e.shared { e.limit_groups() }
+    if e.lock_groups { e.limit_groups() }
 }
 
 priv fn Emit.scan_list(mut e: Emit, ir: Arena, list: ListId) {
@@ -1671,7 +1672,7 @@ priv fn Emit.stmts(mut e: Emit, ir: Arena, list: ListId, function_end: bool = fa
     let i = 0u32
     while i < ir.count(list) {
         if e.max_cost > e.give_up { return }
-        if e.shared && !e.held {
+        if e.lock_groups && !e.held {
             let stop = e.group(ir, list, i)
             if stop > i { i = stop; continue }
         }
@@ -1956,7 +1957,7 @@ priv fn Emit.region(mut e: Emit, ir: Arena, label: u32, is_loop: bool, body: Lis
     }
     e.put("while true {")
     e.open(WHILE_COST)
-    if !e.shared || !is_loop || !e.shared_loop(ir, label, body) {
+    if !e.lock_groups || !is_loop || !e.shared_loop(ir, label, body) {
         e.stmts(ir, body)
         let leaves = last_node(ir, body) is .Some(last) && (last.kind == BR || last.kind == RETURN || last.kind == RETURN_VOID || last.kind == FAIL)
         if !leaves {
@@ -2038,7 +2039,7 @@ priv fn Emit.state_machine(mut e: Emit, ir: Arena, body: ListId, returns: bool) 
         match task {
             .Items { list, index } => {
                 if index == ir.count(list) { continue }
-                if e.shared {
+                if e.lock_groups {
                     let stop = e.group(ir, list, index)
                     if stop > index {
                         e.ended = false

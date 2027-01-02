@@ -44,6 +44,7 @@ pub struct Plan {
     asks: Asks
     strict: bool
     shared: bool = false
+    shared_host: bool = false
     shared_indices: Vec<u32> = []
     shared_with: Option<str> = .None
     host_state: Option<str> = .None
@@ -102,12 +103,20 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
     out.push_str(if wide { MEMORY64 } else { MEMORY32 })
     write_accesses(mut out, MEMORY, wide, p.shared)
     if p.strict {
-        p.write_checked(mut out, if wide { STRICT64 } else { STRICT32 }, false)
-        p.write_checked(mut out, STRICT, wide)
-        if p.shared { write_accesses(mut out, p.held_accesses(), wide) }
+        let bounds = if wide { STRICT64 } else { STRICT32 }
+        if p.shared_host {
+            write_accesses(mut out, split_in(bounds, false), false)
+            write_accesses(mut out, split_in(STRICT, false), wide)
+            if p.module.memories.len() > p.shared_indices.len() { write_accesses(mut out, p.held_accesses(), wide) }
+        } else {
+            p.write_checked(mut out, bounds, false)
+            p.write_checked(mut out, STRICT, wide)
+            if p.shared { write_accesses(mut out, p.held_accesses(), wide) }
+        }
     }
     if p.inits {
-        if p.shared { write_copies(mut out, p.locked(SEGMENTS), wide, ["d"]) }
+        if p.shared_host { write_copies(mut out, split_in(SEGMENTS, false), wide, ["d"]) }
+        else if p.shared { write_copies(mut out, p.locked(SEGMENTS), wide, ["d"]) }
         else { write_copies(mut out, SEGMENTS, wide, ["d"]) }
     }
     if p.module.memories.len() > 1 { write_copies(mut out, MEMORIES, wide, ["d", "s", "n"]) }
@@ -118,30 +127,26 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         out.push_str(if p.x64 { SIMD_X64 } else { SIMD_ANY })
         out.push_str(if p.x64 && !p.strict { RELAXED_X64 } else { RELAXED_ANY })
     }
-    if p.vectors && p.strict { p.write_checked(mut out, STRICT_SIMD, wide) }
+    if p.vectors && p.strict {
+        if p.shared_host { write_accesses(mut out, split_in(STRICT_SIMD, false), wide) }
+        else { p.write_checked(mut out, STRICT_SIMD, wide) }
+    }
     if p.insists {
         out.push_str(REFERENCES)
         if p.exceptions { out.push_str("@inline(always) priv fn some_exception(x: Exception) -> Exception {\n  if x.tag == 0i32 { assert false }\n  x\n}\n") }
     }
     if p.module.heap { write_objects(mut out, p) }
     if p.doubles { out.push_str(DOUBLES) }
-    if p.atomics { write_accesses(mut out, ATOMICS, wide) }
-    if p.atomics && p.strict { p.write_checked(mut out, STRICT_ATOMICS, wide) }
-    if p.shared {
-        let shared_wide = p.module.memories[p.shared_indices[0]].wide
-        if p.shared_with is .None {
-            // A client can create a fresh memory with different limits. Check
-            // each module's own limits when it actually attaches in new_in.
-            let (limit, grow) = (TOO_MANY_PAGES, MAX_PAGES)
-            out.push_str("priv const SHARED_LIMIT: i32 = ${limit}i32\npriv const SHARED_GROW_LIMIT: i32 = ${grow}i32\npriv const SHARED_WIDE: bool = $shared_wide\n")
-            write_copies(mut out, SHARING, shared_wide, ["address"])
-        }
-        write_attachments(mut out, p)
-        if p.shared_indices.len() > 1 { write_copies(mut out, SHARED_COPY.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
-        if p.module.memories.len() > p.shared_indices.len() {
-            write_copies(mut out, MIXED_MEMORIES.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"])
-            if p.shared_to_slice() { write_copies(mut out, SHARED_SLICE.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
-        }
+    if p.atomics {
+        let atomics = if p.shared_host { ATOMICS.replace("@inline(always) priv fn atomic_fence() {}\n", "") } else { ATOMICS.clone() }
+        write_accesses(mut out, atomics, wide)
+    }
+    if p.atomics && p.strict {
+        if p.shared_host { write_accesses(mut out, split_in(STRICT_ATOMICS, false), wide) }
+        else { p.write_checked(mut out, STRICT_ATOMICS, wide) }
+    }
+    if p.shared && !p.shared_host {
+        write_shared_support(mut out, p, wide)
     }
     if !p.shuffles.is_empty() { write_shuffles(mut out, p.shuffles) }
     match p.allocator {
@@ -156,6 +161,76 @@ fn write_runtime(mut out: std.bytes.Bytes, p: Plan) {
         .Original => ()
     }
     if p.allocator != .Original && p.family.has(.Posix) { out.push_str(POSIX) }
+}
+
+priv fn write_shared_support(mut out: std.bytes.Bytes, p: Plan, wide: bool) {
+    let shared_wide = p.module.memories[p.shared_indices[0]].wide
+    if p.shared_with is .None {
+        // A client can create a fresh memory with different limits. Check
+        // each module's own limits when it actually attaches in new_in.
+        let (limit, grow) = (TOO_MANY_PAGES, MAX_PAGES)
+        out.push_str("priv const SHARED_LIMIT: i32 = ${limit}i32\npriv const SHARED_GROW_LIMIT: i32 = ${grow}i32\npriv const SHARED_WIDE: bool = $shared_wide\n")
+        write_copies(mut out, SHARING, shared_wide, ["address"])
+    }
+    write_attachments(mut out, p)
+    if p.shared_indices.len() > 1 { write_copies(mut out, SHARED_COPY.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
+    if p.module.memories.len() > p.shared_indices.len() {
+        write_copies(mut out, MIXED_MEMORIES.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"])
+        if p.shared_to_slice() { write_copies(mut out, SHARED_SLICE.replace("SharedMemory", "${p.owner()}SharedMemory"), wide, ["d", "s", "n"]) }
+    }
+}
+
+/// Separate the `_in` checked access wrappers from the utility functions in a runtime template.
+priv fn split_in(text: str, keep_in: bool) -> str {
+    let result = ""
+    let pending = ""
+    let inside = false
+    let is_in = false
+    let drop_line = false
+    for line in text.lines() {
+        if !inside && line.starts_with("@") && !line.contains(" fn ") {
+            pending.push(line)
+            pending.push("\n")
+            continue
+        }
+        if !inside {
+            is_in = line.contains("_in(m: [u8], ") || line.contains("_in(mut m: [u8], ")
+            // Shared wait and notify use SharedMemory methods rather than `_in` helpers.
+            drop_line = keep_in && is_in && (line.contains("fn notify_in(") || line.contains("fn wait32_in(") || line.contains("fn wait64_in("))
+            if is_in { inside = !line.ends_with("}") }
+            if is_in == keep_in && !drop_line { result.push(pending) }
+            pending = ""
+        } else if line.ends_with("}") {
+            inside = false
+        }
+        if is_in == keep_in && !drop_line {
+            result.push(line)
+            result.push("\n")
+        }
+        if !inside {
+            is_in = false
+            drop_line = false
+        }
+    }
+    assert !inside
+    if !keep_in { result.push(pending) }
+    result
+}
+
+/// Editable shared memory backend emitted by `--shared-host`.
+/// Defaults to the mutex-backed helpers so generated packages work immediately.
+fn write_shared_memory(mut out: std.bytes.Bytes, p: Plan) {
+    let wide = p.module.wide
+    out.push_str("// Shared memory backend for --shared-host. Edit or replace this file; wasm2blood does not overwrite it.\nnamespace ${p.name}\n\n")
+    write_shared_support(mut out, p, wide)
+    p.write_checked(mut out, split_in(if wide { STRICT64 } else { STRICT32 }, true), false)
+    p.write_checked(mut out, split_in(STRICT, true), wide)
+    if p.inits { write_copies(mut out, p.locked(split_in(SEGMENTS, true)), wide, ["d"]) }
+    if p.vectors { p.write_checked(mut out, split_in(STRICT_SIMD, true), wide) }
+    if p.atomics {
+        out.push_str("\n@inline(always) priv fn atomic_fence() {}\n")
+        p.write_checked(mut out, split_in(STRICT_ATOMICS, true), wide)
+    }
 }
 
 priv fn Plan.handle_suffix(p: Plan, memory: u32) -> str { if memory == p.shared_indices[0] { "" } else { "$memory" } }
@@ -862,8 +937,12 @@ fn write_imports(mut out: std.bytes.Bytes, p: Plan, wasm: [u8]) {
     if p.shared {
         for memory in p.shared_indices { out.push_str("\n// Memory $memory is shared through g.shared${p.handle_suffix(memory)}.") }
         if !p.shares(0) { out.push_str(" The argument m is the private memory 0.") }
-        out.push_str("\n// Use g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }.\n")
-        out.push_str("// Do not wait or call back into the module while holding the lock.\n")
+        if p.shared_host {
+            out.push_str("\n// Shared memory accesses are implemented in shared_memory.blood.\n")
+        } else {
+            out.push_str("\n// Use g.shared.state.with_mutex { mut lock => lock.access { mut ram, pages => use_bytes(mut ram) } }.\n")
+            out.push_str("// Do not wait or call back into the module while holding the lock.\n")
+        }
     }
     let seen: Set<str> = Set.new()
     for i in 0..p.module.imported() {

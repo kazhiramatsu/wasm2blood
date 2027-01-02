@@ -30,6 +30,16 @@ The package that owns the handle type also offers `shared_memory_for(initial, ma
 
 Even two different import names can use the same handle if it meets both declarations. In that case growth and notifications are shared, active segments run in module order and overlapping copies use a single lock. For distinct handles a copy takes both locks in a fixed order, even when another worker copies in the opposite direction. The two wait queues stay independent.
 
+## Custom shared memory backends
+
+Use `wasm2blood module.wasm --shared-host -o out` when the host supplies its own lock-free or FFI-backed shared memory instead of the built-in mutex.
+
+- `--shared-host` implies `--shared` and `--strict`, keeps the module's allocator and excludes `--shared-with`.
+- Generated functions call the `_in` memory helpers and `atomic_fence()` directly without `with_mutex` lock groups or `_held` copies for shared memories.
+- The converter writes `SharedMemory`, the `_in` access helpers and `atomic_fence()` into `shared_memory.blood`, defaulting to the standard mutex-backed implementation so the generated package compiles and runs immediately. Like `imports.blood` and `package.blood`, later runs do not overwrite `shared_memory.blood`.
+- Ordinary Wasm loads and stores call `ld*_in` and `st*_in`, while Wasm atomic loads, stores, read-modify-writes and compare-exchanges call `ald*_in`, `ast*_in`, `rmw*_in` and `cas*_in`, and `atomic.fence` calls `atomic_fence()`. A custom `shared_memory.blood` can map ordinary accesses to relaxed operations, atomic accesses and fences to sequentially consistent operations, and bulk `copy_in`/`fill_in` to lock-free routines.
+- Wait and notify instructions still call `SharedMemory.wait32_at`, `SharedMemory.wait64_at` and `SharedMemory.notify_at`.
+
 ## Access and synchronization
 
 - For memory64, addresses and lengths in `read_bytes` and `write_bytes` are `i64`. Page counts in `shared_memory` and `memory_pages` are always `i32`. Waits and notifications use the full byte address. The handle methods `wait32_at`, `wait64_at` and `notify_at` take a `u64` byte address for either memory width.

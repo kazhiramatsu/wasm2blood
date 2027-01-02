@@ -1310,8 +1310,7 @@ priv fn step(what: u8, old: i64, x: i64) -> i64 {
   if what == ADD { old + x } else if what == SUB { old - x } else if what == AND { old & x } else if what == OR { old | x } else if what == XOR { old ^ x } else { x }
 }
 
-@inline(always)
-priv fn atomic_fence() {}
+@inline(always) priv fn atomic_fence() {}
 
 @inline(always) priv fn ald32(m: [u8], address: i32, offset: u64) -> i32 { ld32(m, address, offset) }
 @inline(always) priv fn ald64(m: [u8], address: i32, offset: u64) -> i64 { ld64(m, address, offset) }

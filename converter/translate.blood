@@ -18,6 +18,7 @@ pub struct Options {
     allow_unsupported: bool
     strict: bool
     shared: bool = false
+    shared_host: bool = false
     shared_with: Option<str> = .None
     /// Write SIMD for x64 rather than ARM.
     x64: bool
@@ -208,7 +209,7 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
     let data_files = split_data(m, wasm, options.shared, mut data)
     let imports = import_names(m, wasm)
     Plan {
-        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, x64: options.x64
+        module: m, name: options.name.clone(), allocator: choice.allocator, family: choice.family, live, outlined, outlined_tables, inlined, through_f, comparing, asks, strict: options.strict, shared: options.shared, shared_host: options.shared_host, x64: options.x64
         shared_with: options.shared_with.clone(), shared_indices, host_state: options.host_state.clone()
         vectors: g.vectors || has_vector(m), atomics: g.atomics, doubles: g.doubles, insists: g.insists, inits: g.inits, exceptions: g.exceptions || m.has_exceptions(), shuffles, tests
         state_machines: options.state_machines, restructure: options.restructure, collect_often: options.collect_often, data, data_files, imports, groups
@@ -218,12 +219,13 @@ priv fn make_plan(move m: Module, wasm: [u8], g: Calls, options: Options, move c
 // ---- third step: write files ----
 
 @derive(Copy)
-priv enum Job { Manifest, Runtime, Library, Wasi, Callbacks, Imports, Data { file: u32 }, Code { file: u32, funcs: Span } }
+priv enum Job { Manifest, Runtime, SharedMemory, Library, Wasi, Callbacks, Imports, Data { file: u32 }, Code { file: u32, funcs: Span } }
 
 priv fn Job.name(job: Job) -> str {
     match job {
         .Manifest => "package.blood"
         .Runtime => "runtime.blood"
+        .SharedMemory => "shared_memory.blood"
         .Library => "lib.blood"
         .Wasi => "wasi.blood"
         .Callbacks => "callbacks.blood"
@@ -257,6 +259,7 @@ priv fn all_jobs(p: Plan, wasm: [u8]) -> Jobs {
     for file in 0..p.data_files.len().to_u32() { all.add(.Data { file }, DATA_FILE / 32) }
     all.add(.Library, 4096 + p.module.table.len() * 4)
     all.add(.Runtime, 1024)
+    if p.shared_host { all.add(.SharedMemory, 1024) }
     all.add(.Manifest, 1024)
     if has_wasi(p, wasm) { all.add(.Wasi, 1024) }
     if has_callbacks(p, wasm) { all.add(.Callbacks, 1024) }
@@ -275,9 +278,9 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
     let before = std.perf.heap_allocs()
     let done = Outcome { bytes: 0, skipped: [], error: .None, allocations: 0 }
     let shift = if p.module.heap { 1u32 } else { 0 }
-    let lower = Lower { strict: p.strict, shared: p.shared, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
+    let lower = Lower { strict: p.strict, shared: p.shared, shared_host: p.shared_host, x64: p.x64, throws: p.asks.throws.clone(), collects: p.asks.collects.clone(), shift }
     let emit = Emit {
-        out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, shared_indices: p.shared_indices.clone(), x64: p.x64, state_machines: p.state_machines
+        out: std.bytes.Bytes.new(), strict: p.strict, shared: p.shared, lock_groups: p.shared && !p.shared_host, shared_indices: p.shared_indices.clone(), x64: p.x64, state_machines: p.state_machines
         comparing: p.comparing.clone(), throws: p.asks.throws.clone()
         exception_words: p.module.exception_words, collects: p.asks.collects.clone(), shift
     }
@@ -287,6 +290,7 @@ priv fn write_files(p: Plan, wasm: [u8], dir: str, all: Jobs, queue: Queue) -> O
         match job {
             .Manifest => write_manifest(mut emit.out, p)
             .Runtime => write_runtime(mut emit.out, p)
+            .SharedMemory => write_shared_memory(mut emit.out, p)
             .Library => write_library(mut emit.out, p, wasm)
             .Wasi => write_wasi(mut emit.out, p, wasm)
             .Callbacks => write_callbacks(mut emit.out, p, wasm)
