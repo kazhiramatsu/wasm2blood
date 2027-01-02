@@ -719,10 +719,15 @@ test "huge GC layouts, constant arrays, imported tables, wrong WASI signatures, 
         let elem_lib = t.translate(high_elem, [])?.file("lib.blood")
         assert elem_lib.contains("2147483648u32.to_i32()") && !elem_lib.contains("-2147483648i32")
 
-        // Blood keywords and overly long package names are rejected.
+        // Hard Blood keywords, `std`, and overly long package names are rejected; contextual keywords like `simd` and `race` are allowed.
         let tiny = t.assemble("$dir/tiny", "(module)")?
-        let kw = finish(program(t.converter(), [tiny.clone(), "-o", "$dir/kw", "--name", "match"]))?
-        assert !kw.ok && kw.err.contains("package name")
+        for bad in ["match", "std"] {
+            let kw = finish(program(t.converter(), [tiny.clone(), "-o", "$dir/kw_$bad", "--name", bad.clone()]))?
+            assert !kw.ok && kw.err.contains("package name")
+        }
+        for good in ["simd", "race"] {
+            assert finish(program(t.converter(), [tiny.clone(), "-o", "$dir/ok_$good", "--name", good.clone()]))?.ok
+        }
         let long_name = ""
         for _ in 0u64..129u64 { long_name.push("a") }
         let too_long = finish(program(t.converter(), [tiny, "-o", "$dir/long", "--name", long_name]))?

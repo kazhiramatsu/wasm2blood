@@ -124,13 +124,16 @@ priv fn directory_name(path: str) -> str {
     path[start..end].clone()
 }
 
+/// Hard keywords of Blood 0.0.28 and `std`, which cannot name a package namespace.
+const PACKAGE_KEYWORDS: str = " break const continue else ensures enum false fn for if let loop match move mut namespace priv recur region return self std struct test true while "
+
 priv fn is_package_name(name: str) -> bool {
     if name.is_empty() || name.len() > LONGEST || name.byte(0) < 'a' || name.byte(0) > 'z' { return false }
     for i in 0..name.len() {
         let c = name.byte(i)
         if !(c >= 'a' && c <= 'z' || is_digit(c) || c == '_') { return false }
     }
-    !KEYWORDS.contains(" $name ")
+    !PACKAGE_KEYWORDS.contains(" $name ")
 }
 
 /// Files are written next to the package and moved in at the end, so a failed run leaves the old output alone.
