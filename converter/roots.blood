@@ -191,7 +191,8 @@ priv fn parts_of(n: Node) -> u32 {
     if n.kind >= VECTOR { return shape_at(n.kind).operands() }
     match n.kind {
         TUPLE | MEM_INIT | TABLE_INIT | TABLE_COPY | TABLE_FILL | TABLE_GROW | SET_ELEMENT | ARRAY_FILL | ARRAY_COPY | ARRAY_DATA | ARRAY_ITEMS => 8
-        DOUBLE | THROW | ATOMIC | CALL => 16
+        DOUBLE | THROW | CALL => 16
+        ATOMIC => if n.c == FENCE { 0 } else { 16 }
         NEW => 32
         CALL_INDIRECT => 34
         SELECT | MEM_COPY | MEM_FILL => 7

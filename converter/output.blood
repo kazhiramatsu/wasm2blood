@@ -207,13 +207,14 @@ priv fn Plan.held_accesses(p: Plan) -> str {
     let bulk = if !mixed { "" } else if p.module.wide { STRICT64 } else { STRICT32 }
     let init = if mixed && p.inits { copy_width(SEGMENTS, p.module.wide, ["d"]) } else { "" }
     for (helpers, signature) in [
-        (STRICT, "_in("), (updates, if mixed { "_in(" } else { "_in(mut m: " }), (vectors, "_in(")
+        (STRICT, "_in("), (updates, "_in("), (vectors, "_in(")
         (bulk, "_in("), (init, "_in(")
     ] {
         let inside = false
         for line in helpers.lines() {
             if !inside {
                 if !line.contains(signature) { continue }
+                if !mixed && (line.contains("fn notify_in(") || line.contains("fn wait32_in(") || line.contains("fn wait64_in(")) { continue }
                 if line.starts_with("priv fn ") { text.push("@inline(always) ") }
             }
             text.push(line.replace("_in(", "_held("))

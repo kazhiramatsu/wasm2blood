@@ -10,6 +10,20 @@ priv fn aligned64(a: i64, low: i64, last: i64) -> i64 {
   if (a + low) & last != 0i64 { assert false }
   a
 }
+@inline(always) priv fn ald32_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ald32(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ald64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ald64(m, within(address, offset, 8u64, pages), 0u64) }
+@inline(always) priv fn ald8u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ald8u(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ald16u_in(m: [u8], address: i32, offset: u64, pages: i32) -> i32 { ald16u(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ald8u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ald8u64(m, within(address, offset, 1u64, pages), 0u64) }
+@inline(always) priv fn ald16u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ald16u64(m, within(address, offset, 2u64, pages), 0u64) }
+@inline(always) priv fn ald32u64_in(m: [u8], address: i32, offset: u64, pages: i32) -> i64 { ald32u64(m, within(address, offset, 4u64, pages), 0u64) }
+@inline(always) priv fn ast32_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { ast32(mut m, within(address, offset, 4u64, pages), 0u64, value) }
+@inline(always) priv fn ast64_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { ast64(mut m, within(address, offset, 8u64, pages), 0u64, value) }
+@inline(always) priv fn ast8_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { ast8(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn ast16_in(mut m: [u8], address: i32, offset: u64, value: i32, pages: i32) { ast16(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn ast8w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { ast8w(mut m, within(address, offset, 1u64, pages), 0u64, value) }
+@inline(always) priv fn ast16w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { ast16w(mut m, within(address, offset, 2u64, pages), 0u64, value) }
+@inline(always) priv fn ast32w_in(mut m: [u8], address: i32, offset: u64, value: i64, pages: i32) { ast32w(mut m, within(address, offset, 4u64, pages), 0u64, value) }
 @inline(always) priv fn rmw32_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i32, pages: i32) -> i32 { rmw32(mut m, within(address, offset, 4u64, pages), 0u64, what, x) }
 @inline(always) priv fn rmw64_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i64, pages: i32) -> i64 { rmw64(mut m, within(address, offset, 8u64, pages), 0u64, what, x) }
 @inline(always) priv fn rmw8_in(mut m: [u8], address: i32, offset: u64, what: u8, x: i32, pages: i32) -> i32 { rmw8(mut m, within(address, offset, 1u64, pages), 0u64, what, x) }

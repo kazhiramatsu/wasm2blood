@@ -27,6 +27,8 @@ const WIDTHS: [Width; 7] = [
 const CHANGES: [str; 7] = ["rmw32", "rmw64", "rmw8", "rmw16", "rmw8w", "rmw16w", "rmw32w"]
 const EXCHANGES: [str; 7] = ["cas32", "cas64", "cas8", "cas16", "cas8w", "cas16w", "cas32w"]
 const STEPS: [str; 6] = ["ADD", "SUB", "AND", "OR", "XOR", "SWAP"]
+const ATOMIC_LOADS: [str; 7] = ["ald32", "ald64", "ald8u", "ald16u", "ald8u64", "ald16u64", "ald32u64"]
+const ATOMIC_STORES: [str; 7] = ["ast32", "ast64", "ast8", "ast16", "ast8w", "ast16w", "ast32w"]
 
 fn is_atomic(op: u32) -> bool { op <= FENCE || op >= FIRST_ACCESS && op <= LAST_ACCESS }
 
@@ -65,8 +67,11 @@ priv fn Validator.exact_argument(mut v: Validator, m: Module, mut r: Reader, log
 fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } {
     let op = r.u32()?
     if op == FENCE {
-        // The lock already puts every pair of shared accesses in order.
         let _ = r.byte()?
+        if w.shared {
+            w.spill_memory(w.stack.len())
+            w.stmt(Node { kind: ATOMIC, a: 0, b: 0, c: FENCE }, 0)
+        }
         return true
     }
     let (offset, memory) = r.storage_place(m)?
@@ -85,13 +90,26 @@ fn Lower.atomic(mut w: Lower, m: Module, mut r: Reader) -> bool fails { Fault } 
     if kind == 0 {
         let address = w.pop()
         let (id, near) = w.place(m, w.aligned(m, address.id, (offset, memory, width.log)), memory, offset)
-        w.push(Node { kind: width.load, a: near, b: id.raw }, width.ty, Deps { memory: true, ..address.deps }, address.depth + 1)
+        if w.shared && m.memories[memory].shared {
+            let operands = w.ir.list(1)
+            w.ir.set_item(operands, 0, id)
+            w.push(Node { kind: ATOMIC, a: near, b: operands.raw, c: op }, width.ty, Deps { memory: true, ..address.deps }, address.depth + 1)
+        } else {
+            w.push(Node { kind: width.load, a: near, b: id.raw }, width.ty, Deps { memory: true, ..address.deps }, address.depth + 1)
+        }
     } else if kind == 1 {
         w.before_change(memory)
         let value = w.pop().id
         let (address, near) = w.place(m, w.aligned(m, w.pop().id, (offset, memory, width.log)), memory, offset)
         w.spill_memory(w.stack.len())
-        w.stmt(Node { kind: width.store, a: near, b: address.raw, c: value.raw }, 0)
+        if w.shared && m.memories[memory].shared {
+            let operands = w.ir.list(2)
+            w.ir.set_item(operands, 0, address)
+            w.ir.set_item(operands, 1, value)
+            w.stmt(Node { kind: ATOMIC, a: near, b: operands.raw, c: op }, 0)
+        } else {
+            w.stmt(Node { kind: width.store, a: near, b: address.raw, c: value.raw }, 0)
+        }
     } else {
         w.atomic_call(m, op, (offset, memory, width.log), if kind == COMPARE { 3 } else { 2 }, width.ty)
     }
@@ -138,6 +156,10 @@ fn skip_atomic(mut r: Reader) fails { Unsupported, Fault } {
 }
 
 fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
+    if n.c == FENCE {
+        e.put("atomic_fence()")
+        return
+    }
     let operands = list_id(n.b)
     let address = ir.item(operands, 0)
     let kind = if n.c < FIRST_ACCESS { 0u32 } else { (n.c - FIRST_ACCESS) / 7 }
@@ -158,10 +180,21 @@ fn Emit.atomic(mut e: Emit, ir: Arena, n: Node) {
         e.put(")")
         return
     }
-    e.put(if kind == COMPARE { EXCHANGES[width] } else if kind > 0 { CHANGES[width] } else if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" })
+    let name = if n.c < FIRST_ACCESS {
+        if n.c == NOTIFY { "notify" } else if n.c == WAIT32 { "wait32" } else { "wait64" }
+    } else if kind == 0 {
+        ATOMIC_LOADS[width]
+    } else if kind == 1 {
+        ATOMIC_STORES[width]
+    } else if kind == COMPARE {
+        EXCHANGES[width]
+    } else {
+        CHANGES[width]
+    }
+    e.put(name)
     if kind > 0 { e.start_store(memory) } else { e.start_load(memory) }
     e.address(ir, address, n.a)
-    if kind > 0 && kind != COMPARE {
+    if kind >= 2 && kind != COMPARE {
         e.put(", ")
         e.put(STEPS[kind - 2])
     }

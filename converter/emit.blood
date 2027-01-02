@@ -428,6 +428,7 @@ priv fn Emit.scan(mut e: Emit, ir: Arena, id: NodeId) {
             e.scan_list(ir, list_id(n.a))
         }
         ATOMIC => {
+            if n.c == FENCE { return }
             if ir.memory_of(ir.item(list_id(n.b), 0)) == 0 { e.uses_memory = true }
             e.scan_list(ir, list_id(n.b))
         }
@@ -1755,6 +1756,7 @@ priv fn Emit.stmt(mut e: Emit, ir: Arena, id: NodeId) {
             e.put(" }")
         }
         EVAL => e.value(ir, node_id(n.a))
+        ATOMIC => e.atomic(ir, n)
         MEM_COPY => {
             // Compilers emit 16-byte copies in inner loops, so they get a loop-free version.
             let length = ir.get(node_id(n.c))

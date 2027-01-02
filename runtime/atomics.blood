@@ -14,6 +14,24 @@ priv fn step(what: u8, old: i64, x: i64) -> i64 {
 }
 
 @inline(always)
+priv fn atomic_fence() {}
+
+@inline(always) priv fn ald32(m: [u8], address: i32, offset: u64) -> i32 { ld32(m, address, offset) }
+@inline(always) priv fn ald64(m: [u8], address: i32, offset: u64) -> i64 { ld64(m, address, offset) }
+@inline(always) priv fn ald8u(m: [u8], address: i32, offset: u64) -> i32 { ld8u(m, address, offset) }
+@inline(always) priv fn ald16u(m: [u8], address: i32, offset: u64) -> i32 { ld16u(m, address, offset) }
+@inline(always) priv fn ald8u64(m: [u8], address: i32, offset: u64) -> i64 { ld8u64(m, address, offset) }
+@inline(always) priv fn ald16u64(m: [u8], address: i32, offset: u64) -> i64 { ld16u64(m, address, offset) }
+@inline(always) priv fn ald32u64(m: [u8], address: i32, offset: u64) -> i64 { ld32u64(m, address, offset) }
+@inline(always) priv fn ast32(mut m: [u8], address: i32, offset: u64, value: i32) { st32(mut m, address, offset, value) }
+@inline(always) priv fn ast64(mut m: [u8], address: i32, offset: u64, value: i64) { st64(mut m, address, offset, value) }
+@inline(always) priv fn ast8(mut m: [u8], address: i32, offset: u64, value: i32) { st8(mut m, address, offset, value) }
+@inline(always) priv fn ast16(mut m: [u8], address: i32, offset: u64, value: i32) { st16(mut m, address, offset, value) }
+@inline(always) priv fn ast8w(mut m: [u8], address: i32, offset: u64, value: i64) { st8w(mut m, address, offset, value) }
+@inline(always) priv fn ast16w(mut m: [u8], address: i32, offset: u64, value: i64) { st16w(mut m, address, offset, value) }
+@inline(always) priv fn ast32w(mut m: [u8], address: i32, offset: u64, value: i64) { st32w(mut m, address, offset, value) }
+
+@inline(always)
 priv fn rmw32(mut m: [u8], address: i32, offset: u64, what: u8, x: i32) -> i32 {
   let old: i32 = ld32(m, address, offset)
   st32(mut m, address, offset, step(what, old.to_i64(), x.to_i64()).to_i32())
